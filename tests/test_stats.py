@@ -736,54 +736,6 @@ def test_context_gauge() -> None:
         root.destroy()
 
 
-def test_mem_gauge() -> None:
-    """The memory bar canvas: one grey block before the scan, per-app slices after, Strata after the apps zone."""
-    import tkinter as tk
-    import graphs
-    import theme
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        print(f"[SKIP] no Tk display ({exc})")
-        return
-    try:
-        root.withdraw()
-        g = graphs.MemGauge(root)
-
-        def paint(apps, strata, slices=()):
-            g.set_data(apps, strata, slices)
-            g.delete("all")
-            g._paint(330, 8, 1.0)
-            return g
-
-        paint(0.4, 0.5)
-        sl = g.find_withtag("slice")
-        check(len(sl) == 1 and g.itemcget(sl[0], "fill") == theme.APPS_SEG,
-              "before the scan: one grey block for the apps zone")
-        check(abs(g.coords(sl[0])[2] - 0.4 * 330) <= 1, f"the block is the apps fraction wide ({g.coords(sl[0])})")
-        st = g.find_withtag("strata")
-        check(len(st) == 1 and g.itemcget(st[0], "fill") == theme.ACCENT
-              and abs(g.coords(st[0])[0] - 0.4 * 330) <= 1,
-              "Strata stays the accent green, right after the apps zone")
-        paint(0.4, 0.5, [(theme.SEGMENT_COLORS[0], 0.24), (theme.SEGMENT_COLORS[1], 0.12), (theme.APPS_SEG, 0.04)])
-        sl = g.find_withtag("slice")
-        check(len(sl) == 3, "after the scan: one slice per group")
-        fills = [g.itemcget(i, "fill") for i in sl]
-        check(fills == [theme.SEGMENT_COLORS[0], theme.SEGMENT_COLORS[1], theme.APPS_SEG],
-              f"slices in order, the rest grey ({fills})")
-        xs = [g.coords(i)[2] for i in sl]
-        check(abs(xs[0] - 0.24 * 330) <= 1 and abs(xs[2] - 0.4 * 330) <= 1,
-              f"slices fill the apps zone by share ({xs})")
-        caps = g.find_withtag("cap")
-        check(len(caps) == 1 and g.itemcget(caps[0], "fill") == theme.SEGMENT_COLORS[0],
-              "the rounded left end carries the biggest app's colour")
-        paint(0.0, 0.0)
-        check(not g.find_withtag("slice") and not g.find_withtag("cap") and not g.find_withtag("strata"),
-              "nothing used: an empty track only")
-    finally:
-        root.destroy()
-
-
 def test_version_consistency() -> None:
     import re
     import version
@@ -843,8 +795,7 @@ def test_activity() -> None:
 def main() -> int:
     for fn in (test_activity, test_rates, test_accumulation, test_live, test_stale_prefill_mean, test_parallel_live,
                test_catchup_and_model_change, test_fetch, test_vram_sampler, test_vram_energy, test_real_nvml_smoke,
-               test_graph_helpers, test_bar_graph_render, test_context_gauge, test_mem_gauge,
-               test_version_consistency):
+               test_graph_helpers, test_bar_graph_render, test_context_gauge, test_version_consistency):
         print(f"-- {fn.__name__}")
         try:
             fn()

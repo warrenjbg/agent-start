@@ -301,11 +301,6 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                                   else list(DEFAULT_PINNED))
         self._pin_btns: dict[str, Any] = {}
         self._panel_hover: str | None = None
-        self._ram_open = bool(saved.get("ram_list_open"))    # Memory panel: the per-app breakdown list is open
-        self._ram_top: list = []                     # the biggest groups (ram_breakdown.AppRam), worker -> Tk
-        self._ram_rest: list = []                      # ...and the rest
-        self._ram_tip = None                           # the hover card (tkinter.Toplevel or None)
-        self._ram_tip_id: str | None = None            # its pending close (after() id)
         self._pending_launcher: Any = None       # launcher info saved while the engine runs (applies next start)
         # Test seams for the engine's metrics poller (None = the engine's own HTTP fetchers). A test with a fake
         # metrics fetcher and no status fetcher gets no 'how did the request end' lookups at all.
@@ -707,39 +702,17 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         apps = used - strata
         self._mem = (total_mb, avail_mb, strata_mb)
         fa, fs = apps / total_mb, strata / total_mb
-        self.mem_gauge.set_data(fa, fs if fs > 0.002 else 0.0, self._gauge_slices(fa))
+        self._seg_apps.place(relx=0, rely=0, relwidth=max(fa, 0.0), relheight=1)
+        if fs > 0.002:
+            self._seg_strata.place(relx=min(fa, 0.98), rely=0, relwidth=max(fs, 0.02), relheight=1)
+        else:
+            self._seg_strata.place_forget()
         self.mem_title.configure(text=f"Memory · {_gb(total_mb, 0)}")
         vals = {"apps": apps, "strata": strata if strata_mb is not None else None, "free": avail_mb}
         for key, (lbl, label) in self.legend.items():
             v = vals[key]
             approx = "~" if key == "strata" and v is not None else ""     # Strata is an estimate
             lbl.configure(text=f"{label} {'–' if v is None else approx + _gb(v)}")
-
-    def _gauge_slices(self, apps_frac: float) -> list[tuple[str, float]]:
-        """The memory bar's per-app slices: the RAM scan's biggest groups (theme.SEGMENT_COLORS, biggest
-        first), each filling its share of the apps zone, plus one grey piece for the rest. Before the first
-        scan (or with nothing to show): no slices — the bar keeps its single grey block."""
-        if apps_frac <= 0 or not (self._ram_top or self._ram_rest):
-            return []
-        total = sum(a.mb for a in self._ram_top) + sum(a.mb for a in self._ram_rest)
-        if total <= 0:
-            return []
-        out = [(T.SEGMENT_COLORS[i % len(T.SEGMENT_COLORS)], apps_frac * a.mb / total)
-               for i, a in enumerate(self._ram_top)]
-        other = sum(a.mb for a in self._ram_rest)
-        if other > 0:
-            out.append((T.APPS_SEG, apps_frac * other / total))
-        return out
-
-    def _apply_ram_breakdown(self, top: list, rest: list) -> None:
-        """One ram_breakdown.scan() result (worker -> Tk): the Memory panel's per-app list data."""
-        if self._destroyed:
-            return
-        if not top and not rest:
-            return                                  # an empty scan is not a result: keep the last one's data
-        self._ram_top, self._ram_rest = list(top), list(rest)
-        if self._ram_open:
-            self._fill_ram_rows()
 
     def add_freed(self, mb: float | None) -> None:
         try:
@@ -866,7 +839,6 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
 
     def _memory_loop(self) -> None:
         n = 0
-        ram_n = 0
         rss: float | None = None
         while not self._stop_evt.is_set():
             try:
@@ -881,14 +853,6 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                         n += 1
                     else:
                         n, rss = 0, None
-                    if ram_n % 15 == 0:                  # per-app RAM breakdown: once at start, then every ~30 s
-                        try:
-                            import ram_breakdown
-                            top, rest = ram_breakdown.scan()
-                            self.post(self._apply_ram_breakdown, top, rest)
-                        except Exception:  # noqa: BLE001 - an extra: it must never cost the memory sample
-                            log.debug("ram breakdown scan failed", exc_info=True)
-                    ram_n += 1
                     self.post(self._apply_memory, total, avail, self.strata_estimate(avail, rss))
             except Exception:  # noqa: BLE001
                 log.debug("memory sample failed", exc_info=True)
@@ -2260,7 +2224,6 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             except Exception:  # noqa: BLE001
                 pass
             return
-        self._ram_tip_close()
         self.withdraw()
         self._iconic = True
         if not self._tray_hint_shown:

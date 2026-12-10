@@ -21,11 +21,10 @@ from typing import Any
 import customtkinter as ctk
 from customtkinter.windows.widgets.core_widget_classes import DropdownMenu
 
-import ram_breakdown
 import theme as T
 from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, PANELS, STARTING, STATS_GAP, STATS_MS, STOPPING,
                         WIDTH)
-from graphs import BarGraph, ContextGauge, LineGraph, MemGauge, StatRow, fmt_rate
+from graphs import BarGraph, ContextGauge, LineGraph, StatRow, fmt_rate
 from text_util import context_level as _ctx_level, context_readout as _ctx_readout, fmt_tokens as _fmt_tokens, short as _short
 
 log = logging.getLogger("agent_start")
@@ -33,11 +32,6 @@ log = logging.getLogger("agent_start")
 # Context panel: the gauge fill + value colour per zone (the thresholds and levels live in text_util)
 _CTX_BAR = {"normal": T.ACCENT, "amber": T.AMBER, "red": T.RED}
 _CTX_VALUE = {"normal": T.TEXT, "amber": T.AMBER, "red": T.RED_TEXT}
-
-
-def _ram_fmt(mb: float) -> str:
-    """The RAM breakdown's size label: GB with one decimal from 1 GB up, whole MB below."""
-    return f"{mb / 1024.0:.1f} GB" if mb >= 1024 else f"{mb:.0f} MB"
 
 
 PIN_GLYPH, PINNED_GLYPH = "\uE718", "\uE842"    # Segoe Fluent Icons "Pin" (outline) / "PinnedFill"
@@ -213,22 +207,13 @@ class AppView:
         self.telemetry = ctk.CTkLabel(head, text="", font=self._mono(11), text_color=T.TEXT_3, anchor="e",
                                       height=16)
         self.telemetry.grid(row=0, column=1, sticky="e")
-        self.ram_chevron = ctk.CTkButton(head, text=T.CHEVRON_DOWN, width=20, height=16, corner_radius=4,
-                                         font=ctk.CTkFont(family=T.icon_family(), size=9), fg_color="transparent",
-                                         hover_color=T.RAISED, text_color=T.TEXT_3, command=self.toggle_ram_list)
-        self.ram_chevron.grid(row=0, column=2, padx=(4, 0))
-        self._add_pin(head, "memory", column=3)
+        self._add_pin(head, "memory", column=2)
 
         self.gauge = ctk.CTkFrame(card, height=8, corner_radius=4, fg_color=T.RAISED)
         self.gauge.grid(row=1, column=0, sticky="ew")
         self.gauge.grid_propagate(False)
-        self.mem_gauge = MemGauge(self.gauge)
-        self.mem_gauge.place(x=0, y=0, relwidth=1, relheight=1)
-        # the bar (a canvas child — button events do not bubble from it to the frame) and its title
-        # toggle the per-app RAM list
-        for w in (self.mem_title, self.mem_gauge):
-            w.bind("<Button-1>", lambda _e: self.toggle_ram_list())
-            w.configure(cursor="hand2")
+        self._seg_apps = ctk.CTkFrame(self.gauge, height=8, corner_radius=4, fg_color=T.APPS_SEG)
+        self._seg_strata = ctk.CTkFrame(self.gauge, height=8, corner_radius=4, fg_color=T.ACCENT)
 
         legend = ctk.CTkFrame(card, fg_color="transparent")
         legend.grid(row=2, column=0, sticky="ew", pady=(8, 10))
@@ -242,21 +227,6 @@ class AppView:
             lbl = ctk.CTkLabel(cell, text=f"{label} –", font=self._mono(11), text_color=T.TEXT_2, height=14)
             lbl.grid(row=0, column=1)
             self.legend[key] = (lbl, label)
-
-        # The per-app RAM breakdown (the chevron / the bar / its title toggle it): the rows are made once and
-        # filled from the scan; the card grows downward and the window height follows its content.
-        self.ram_list = ctk.CTkFrame(card, fg_color="transparent")
-        self.ram_list.grid_columnconfigure(0, weight=1)
-        self._ram_rows = []
-        for _i in range(ram_breakdown.TOP_N + 1):            # the biggest groups + the "other" row
-            f = ctk.CTkFrame(self.ram_list, fg_color="transparent")
-            f.grid_columnconfigure(0, weight=1)
-            nm = ctk.CTkLabel(f, text="", font=self._font(11), text_color=T.TEXT_2, anchor="w", height=15)
-            nm.grid(row=0, column=0, sticky="w")
-            vl = ctk.CTkLabel(f, text="", font=self._mono(11), text_color=T.TEXT_2, anchor="e", height=15)
-            vl.grid(row=0, column=1, sticky="e")
-            self._ram_rows.append((f, nm, vl))
-        self.ram_list.grid_remove()                             # closed unless state.json says otherwise
 
         # Graph panels
         self.row_context = StatRow(self, "Context", ContextGauge, fg_color=T.SURFACE)
@@ -282,16 +252,12 @@ class AppView:
                                      font=ctk.CTkFont(family=T.icon_family(), size=9),
                                      fg_color="transparent", hover_color=T.SURFACE, text_color=T.TEXT_3,
                                      command=self.toggle_stats)
-        self._bind_ram_hover()
-        if self._ram_open:
-            self._apply_ram_list()
 
     def _style_toggle(self, text: str, colors: tuple[str, str, str], state: str) -> None:
         fg, hover, txt = colors
         self.toggle.configure(text=text, fg_color=fg, hover_color=hover, text_color=txt, state=state)
 
     def _apply_state(self) -> None:
-        self._ram_tip_close()              # a state change moves the panel: the hover card goes with it
         st = self.state_name
         title, led = STATUS[st]
         if st == ACTIVE and self.loaded is False:
@@ -849,167 +815,6 @@ class AppView:
             row.set_value(f"{fmt_rate(series[-1])} tok/s", T.TEXT, "last")
         else:
             row.set_value("–", T.TEXT_3)
-
-    # ------------------------------------------------------------------ per-app RAM breakdown
-    def toggle_ram_list(self) -> None:
-        """The Memory panel's per-app list (chevron / bar / title): shown under the legend, remembered."""
-        self._ram_open = not self._ram_open
-        self._save_state_later("ram_list_open", self._ram_open)
-        self._apply_ram_list()
-
-    def _apply_ram_list(self) -> None:
-        glyph = T.CHEVRON_UP if self._ram_open else T.CHEVRON_DOWN
-        if self.ram_chevron.cget("text") != glyph:
-            self.ram_chevron.configure(text=glyph)
-        if self._ram_open:
-            self.ram_list.grid(row=3, column=0, sticky="ew", pady=(0, 2))
-            self._fill_ram_rows()
-        else:
-            self.ram_list.grid_remove()
-            self._ram_tip_close()
-        self._fit_height(force=True)
-
-    def _fill_ram_rows(self) -> None:
-        """One row per group: name left, size right (the process count in parentheses when a group spans
-        several); everything left over goes into one "other" row."""
-        rows = getattr(self, "_ram_rows", [])
-        if not rows:
-            return
-        items = list(getattr(self, "_ram_top", []))
-        rest = list(getattr(self, "_ram_rest", []))
-        if not items and not rest:                      # before the first scan: one plain row, same voice as VRAM
-            f, nm, vl = rows[0]
-            nm.configure(text="Collecting…")
-            vl.configure(text="")
-            f.grid(row=0, column=0, sticky="ew", pady=(0, 1))
-            for f2, _n, _v in rows[1:]:
-                f2.grid_remove()
-            return
-        for i, (f, nm, vl) in enumerate(rows):
-            if i < len(items):
-                a = items[i]
-                nm.configure(text=a.name)
-                vl.configure(text=f"{_ram_fmt(a.mb)} · {a.count}" if a.count > 1 else _ram_fmt(a.mb))
-                f.grid(row=i, column=0, sticky="ew", pady=(0, 1))
-            elif i == len(items) and rest:
-                nm.configure(text=f"Other ({len(rest)})")
-                vl.configure(text=_ram_fmt(sum(a.mb for a in rest)))
-                f.grid(row=i, column=0, sticky="ew", pady=(0, 1))
-            else:
-                f.grid_remove()
-
-    def _bind_ram_hover(self) -> None:
-        """Enter/Leave on the Memory panel and every widget inside it: the hover card."""
-        def walk(w):
-            yield w
-            for c in w.winfo_children():
-                yield from walk(c)
-        for w in walk(self.mem_card):
-            w.bind("<Enter>", self._ram_tip_show, "+")
-            w.bind("<Leave>", self._ram_tip_leave, "+")
-
-    def _ram_tip_show(self, _event=None) -> None:
-        """The hover card: the biggest RAM users at a glance (the click's full list wins while it is open)."""
-        if self._destroyed or self._ram_open or self._ram_tip is not None:
-            return
-        if self._ram_tip_id:
-            try:
-                self.after_cancel(self._ram_tip_id)
-            except Exception:  # noqa: BLE001
-                pass
-            self._ram_tip_id = None
-        try:
-            import tkinter.font as tkfont
-            sc = ctk.ScalingTracker.get_window_scaling(self)
-            tip = tkinter.Toplevel(self)
-            tip.overrideredirect(True)
-            tip.configure(bg=T.HAIRLINE)                # the card floats outside the window: a hairline frame grounds it
-            tip.bind("<Leave>", self._ram_tip_leave, "+")
-            body = tkinter.Frame(tip, bg=T.SURFACE)
-            body.pack(padx=1, pady=1)                   # the HAIRLINE shows through as a 1 px border
-            inner = tkinter.Frame(body, bg=T.SURFACE)
-            inner.pack(padx=round(10 * sc), pady=round(8 * sc))
-            f_head = tkfont.Font(family=T.ui_family(), size=-max(8, round(9 * sc)))
-            f_name = tkfont.Font(family=T.ui_family(), size=-max(8, round(11 * sc)))
-            f_val = tkfont.Font(family=T.mono_family(), size=-max(8, round(11 * sc)))
-            hdr = tkinter.Label(inner, text="Biggest RAM users", bg=T.SURFACE, fg=T.TEXT_3, font=f_head,
-                                anchor="w")
-            hdr.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, round(3 * sc)))
-            inner.grid_columnconfigure(0, weight=1)
-            items, rest = list(self._ram_top), list(self._ram_rest)
-            r = 1
-            if not items:
-                tkinter.Label(inner, text="Collecting…", bg=T.SURFACE, fg=T.TEXT_3, font=f_name,
-                              anchor="w").grid(row=r, column=0, columnspan=2, sticky="ew")
-                r += 1
-            for a in items:
-                tkinter.Label(inner, text=a.name, bg=T.SURFACE, fg=T.TEXT_2, font=f_name,
-                              anchor="w").grid(row=r, column=0, sticky="ew", padx=(0, round(16 * sc)))
-                tkinter.Label(inner, text=f"{_ram_fmt(a.mb)} · {a.count}" if a.count > 1 else _ram_fmt(a.mb),
-                              bg=T.SURFACE, fg=T.TEXT_2, font=f_val,
-                              anchor="e").grid(row=r, column=1, sticky="e")
-                r += 1
-            if rest:
-                tkinter.Label(inner, text=f"Other ({len(rest)})", bg=T.SURFACE, fg=T.TEXT_3, font=f_name,
-                              anchor="w").grid(row=r, column=0, sticky="ew", padx=(0, round(16 * sc)))
-                tkinter.Label(inner, text=_ram_fmt(sum(a.mb for a in rest)), bg=T.SURFACE, fg=T.TEXT_3,
-                              font=f_val, anchor="e").grid(row=r, column=1, sticky="e")
-            tip.update_idletasks()
-            th = tip.winfo_reqheight()
-            x = self.mem_card.winfo_rootx()
-            y = self.mem_card.winfo_rooty() + self.mem_card.winfo_height() + round(4 * sc)
-            try:
-                if y + th > self.winfo_screenheight() - round(8 * sc):
-                    y = self.mem_card.winfo_rooty() - th - round(4 * sc)     # no room below: above the card
-            except Exception:  # noqa: BLE001
-                pass
-            tip.geometry(f"+{max(0, x)}+{max(0, y)}")
-            self._ram_tip = tip
-        except Exception:  # noqa: BLE001 - the card is an extra: it must never cost the panel
-            log.debug("ram tip failed", exc_info=True)
-            self._ram_tip = None
-
-    def _ram_tip_leave(self, _event=None) -> None:
-        """<Leave> also fires when moving onto a child: check the pointer really left the panel (or the card)."""
-        if self._ram_tip_id:
-            try:
-                self.after_cancel(self._ram_tip_id)
-            except Exception:  # noqa: BLE001
-                pass
-        self._ram_tip_id = self.after(80, self._ram_tip_leave_now)
-
-    def _ram_tip_leave_now(self) -> None:
-        self._ram_tip_id = None
-        if self._destroyed:
-            return
-        inside = False
-        try:
-            x, y = self.winfo_pointerxy()
-            for w in (self.mem_card, self._ram_tip):
-                if w is None or not w.winfo_exists():
-                    continue
-                wx, wy = w.winfo_rootx(), w.winfo_rooty()
-                if w.winfo_ismapped() and wx <= x < wx + w.winfo_width() and wy <= y < wy + w.winfo_height():
-                    inside = True
-                    break
-        except Exception:  # noqa: BLE001
-            inside = False
-        if not inside:
-            self._ram_tip_close()
-
-    def _ram_tip_close(self) -> None:
-        tip, self._ram_tip = self._ram_tip, None
-        if self._ram_tip_id:
-            try:
-                self.after_cancel(self._ram_tip_id)
-            except Exception:  # noqa: BLE001
-                pass
-            self._ram_tip_id = None
-        if tip is not None:
-            try:
-                tip.destroy()
-            except Exception:  # noqa: BLE001
-                pass
 
 
 def _work_area(win) -> tuple[int, int, int, int] | None:
