@@ -25,7 +25,7 @@ import ram_breakdown
 import theme as T
 from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, PANELS, STARTING, STATS_GAP, STATS_MS, STOPPING,
                         WIDTH)
-from graphs import BarGraph, ContextGauge, LineGraph, StatRow, fmt_rate
+from graphs import BarGraph, ContextGauge, LineGraph, MemGauge, StatRow, fmt_rate
 from text_util import context_level as _ctx_level, context_readout as _ctx_readout, fmt_tokens as _fmt_tokens, short as _short
 
 log = logging.getLogger("agent_start")
@@ -222,11 +222,11 @@ class AppView:
         self.gauge = ctk.CTkFrame(card, height=8, corner_radius=4, fg_color=T.RAISED)
         self.gauge.grid(row=1, column=0, sticky="ew")
         self.gauge.grid_propagate(False)
-        self._seg_apps = ctk.CTkFrame(self.gauge, height=8, corner_radius=4, fg_color=T.APPS_SEG)
-        self._seg_strata = ctk.CTkFrame(self.gauge, height=8, corner_radius=4, fg_color=T.ACCENT)
-        # the bar and its title toggle the per-app RAM list: the segments get their own binding because button
-        # events do not bubble from a child frame to the parent's binding in Tk
-        for w in (self.mem_title, self.gauge, self._seg_apps, self._seg_strata):
+        self.mem_gauge = MemGauge(self.gauge)
+        self.mem_gauge.place(x=0, y=0, relwidth=1, relheight=1)
+        # the bar (a canvas child — button events do not bubble from it to the frame) and its title
+        # toggle the per-app RAM list
+        for w in (self.mem_title, self.mem_gauge):
             w.bind("<Button-1>", lambda _e: self.toggle_ram_list())
             w.configure(cursor="hand2")
 

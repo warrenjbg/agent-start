@@ -1828,47 +1828,52 @@ def test_settings_dialog(dialogs: Dialogs) -> None:
 def test_ram_list(app, det, ep) -> None:
     """The Memory panel's per-app RAM list: the toggle, the rows, and the hover card."""
     import ram_breakdown
-    app._set_state("IDLE")
-    app._apply_state()
-    pump(app, 0.2)
-    items = [ram_breakdown.AppRam(name="brave", mb=3072.0, count=16),
-             ram_breakdown.AppRam(name="Discord", mb=512.0, count=1)]
-    rest = [ram_breakdown.AppRam(name=f"x{i}", mb=100.0, count=1) for i in range(3)]
-    app._apply_ram_breakdown(items, rest)
-    app.toggle_ram_list()
-    pump(app, 0.2)
-    check(app._ram_open and bool(app.ram_list.winfo_manager()), "the toggle opens the list under the legend")
-    rows = app._ram_rows
-    check(rows[0][1].cget("text") == "brave" and rows[0][2].cget("text") == "3.0 GB (16)",
-          f"a row: name + size + process count ({rows[0][1].cget('text')} {rows[0][2].cget('text')})")
-    check(rows[1][2].cget("text") == "512 MB", "sizes below 1 GB read in MB")
-    others = [r for r in rows if r[1].cget("text").startswith("Other")]
-    check(len(others) == 1 and others[0][2].cget("text") == "300 MB",
-          f"the leftover groups are one row ({[r[1].cget('text') for r in others]})")
-    app._ram_tip_show()
-    pump(app, 0.1)
-    check(app._ram_tip is None, "no hover card while the list is open")
-    app.toggle_ram_list()
-    pump(app, 0.2)
-    check(not app._ram_open and not app.ram_list.winfo_manager(), "the toggle closes it again")
-    app._ram_tip_show()
-    pump(app, 0.1)
-    tip = app._ram_tip
-    check(tip is not None and tip.winfo_exists(), "hovering the panel shows the card")
-    texts = []
+    old_scan = ram_breakdown.scan
+    ram_breakdown.scan = lambda **kw: ([], [])     # the app's own scan worker must not race these rows
+    try:
+        app._set_state("IDLE")
+        app._apply_state()
+        pump(app, 0.2)
+        items = [ram_breakdown.AppRam(name="brave", mb=3072.0, count=16),
+                 ram_breakdown.AppRam(name="Discord", mb=512.0, count=1)]
+        rest = [ram_breakdown.AppRam(name=f"x{i}", mb=100.0, count=1) for i in range(3)]
+        app._apply_ram_breakdown(items, rest)
+        app.toggle_ram_list()
+        pump(app, 0.2)
+        check(app._ram_open and bool(app.ram_list.winfo_manager()), "the toggle opens the list under the legend")
+        rows = app._ram_rows
+        check(rows[0][1].cget("text") == "brave" and rows[0][2].cget("text") == "3.0 GB (16)",
+              f"a row: name + size + process count ({rows[0][1].cget('text')} {rows[0][2].cget('text')})")
+        check(rows[1][2].cget("text") == "512 MB", "sizes below 1 GB read in MB")
+        others = [r for r in rows if r[1].cget("text").startswith("Other")]
+        check(len(others) == 1 and others[0][2].cget("text") == "300 MB",
+              f"the leftover groups are one row ({[r[1].cget('text') for r in others]})")
+        app._ram_tip_show()
+        pump(app, 0.1)
+        check(app._ram_tip is None, "no hover card while the list is open")
+        app.toggle_ram_list()
+        pump(app, 0.2)
+        check(not app._ram_open and not app.ram_list.winfo_manager(), "the toggle closes it again")
+        app._ram_tip_show()
+        pump(app, 0.1)
+        tip = app._ram_tip
+        check(tip is not None and tip.winfo_exists(), "hovering the panel shows the card")
+        texts = []
 
-    def walk(w):
-        try:
-            texts.append(str(w.cget("text")))
-        except Exception:  # noqa: BLE001 - frames have no text
-            pass
-        for c in w.winfo_children():
-            walk(c)
-    if tip is not None:
-        walk(tip)
-    check("brave" in texts and "Biggest RAM users" in texts, f"the card lists the biggest users ({texts[:5]})")
-    app._ram_tip_close()
-    check(app._ram_tip is None, "closing removes the card")
+        def walk(w):
+            try:
+                texts.append(str(w.cget("text")))
+            except Exception:  # noqa: BLE001 - frames have no text
+                pass
+            for c in w.winfo_children():
+                walk(c)
+        if tip is not None:
+            walk(tip)
+        check("brave" in texts and "Biggest RAM users" in texts, f"the card lists the biggest users ({texts[:5]})")
+        app._ram_tip_close()
+        check(app._ram_tip is None, "closing removes the card")
+    finally:
+        ram_breakdown.scan = old_scan
 
 
 def run() -> int:

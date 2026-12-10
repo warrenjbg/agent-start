@@ -126,6 +126,13 @@ class _Graph(tk.Canvas):
             self.create_text(0, y_top, anchor="w", text=self._max_label, fill=T.TEXT_3, font=font)
         return x0, y_top, y_bot
 
+    def _rounded_pill(self, x0: float, y0: float, x1: float, y1: float, fill: str, tag: str | None = None) -> None:
+        """A horizontal pill (rounded ends) — the gauge-bar track and its end caps."""
+        r = (y1 - y0) / 2.0
+        pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+               x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+        self.create_polygon(pts, smooth=True, fill=fill, outline="", tags=(tag,) if tag else ())
+
 
 class LineGraph(_Graph):
     """Time series over a rolling window; `spans` (the time Strata was running) are drawn in the accent."""
@@ -261,12 +268,6 @@ class ContextGauge(_Graph):
         self._empty = empty
         self.redraw()
 
-    def _pill(self, x0: float, y0: float, x1: float, y1: float, fill: str, tag: str) -> None:
-        r = (y1 - y0) / 2.0
-        pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
-               x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-        self.create_polygon(pts, smooth=True, fill=fill, outline="", tags=(tag,))
-
     def _paint(self, w: int, h: int, s: float) -> None:
         track_h = max(6.0, round(8 * s))
         y0 = (h - track_h) / 2.0
@@ -278,12 +279,57 @@ class ContextGauge(_Graph):
         for a, b, color in zones:
             self.create_rectangle(x0 + a * span, y0, x0 + b * span, y0 + track_h,
                                   fill=color, outline="", tags=("track",))
-        self._pill(x0, y0, x0 + track_h, y0 + track_h, zones[0][2], "track")    # rounded ends …
-        self._pill(x1 - track_h, y0, x1, y0 + track_h, zones[2][2], "track")    # … over the square joins
+        self._rounded_pill(x0, y0, x0 + track_h, y0 + track_h, zones[0][2], "track")   # rounded ends …
+        self._rounded_pill(x1 - track_h, y0, x1, y0 + track_h, zones[2][2], "track")   # … over the square joins
         frac = min(1.0, self._frac) if self._frac is not None else 0.0
         if frac > 0:                                                            # last: the fill covers what it passed
             fx = x0 + frac * span
-            self._pill(x0, y0, max(x0 + track_h, fx), y0 + track_h, self._color, "fill")
+            self._rounded_pill(x0, y0, max(x0 + track_h, fx), y0 + track_h, self._color, "fill")
+
+
+class MemGauge(_Graph):
+    """The memory bar: apps · Strata · free, as fractions of RAM. The apps zone is one grey block until the
+    RAM scan arrives, then one slice per app (biggest first, `slices`); Strata stays the accent green and the
+    free memory is the track showing through at the right."""
+
+    def __init__(self, master) -> None:
+        super().__init__(master)
+        self._empty = None                                 # the bar always has something to draw
+        self._apps = 0.0
+        self._strata = 0.0
+        self._slices: tuple[tuple[str, float], ...] = ()   # (colour, fraction of the whole bar)
+
+    def set_data(self, apps: float, strata: float, slices=()) -> None:
+        self._apps = max(0.0, float(apps or 0.0))
+        self._strata = max(0.0, float(strata or 0.0))
+        self._slices = tuple((str(c), max(0.0, float(f))) for c, f in slices)
+        self.redraw()
+
+    def _paint(self, w: int, h: int, s: float) -> None:
+        track_h = max(6.0, round(8 * s))
+        y0 = (h - track_h) / 2.0
+        y1 = y0 + track_h
+        self._rounded_pill(0, y0, w, y1, T.RAISED, "track")            # free memory shows through at the right
+        pieces = self._slices or ((T.APPS_SEG, self._apps),)
+        total = sum(f for _c, f in pieces)
+        x = 0.0
+        for color, f in pieces:
+            if total <= 0:
+                break
+            sw = f / total * self._apps * w                            # the slices fill the apps zone by share
+            if sw <= 0:
+                continue
+            self.create_rectangle(x, y0, x + sw, y1, fill=color, outline="", tags=("slice",))
+            x += sw
+        if x > 0:
+            cap = min(track_h, x)                                      # rounded left end in the first app's colour
+            if cap >= track_h:
+                self._rounded_pill(0, y0, cap, y1, pieces[0][0], "cap")
+            else:
+                self.create_rectangle(0, y0, cap, y1, fill=pieces[0][0], outline="", tags=("cap",))
+        if self._strata > 0:
+            sx = self._apps * w
+            self.create_rectangle(sx, y0, sx + self._strata * w, y1, fill=T.ACCENT, outline="", tags=("strata",))
 
 
 class StatRow(ctk.CTkFrame):
