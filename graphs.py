@@ -244,8 +244,8 @@ class BarGraph(_Graph):
 class ContextGauge(_Graph):
     """Horizontal fill pill: how much of the engine's window the held context fills. The owner passes the zone
     colour (text_util.context_level -> a palette colour). The unfilled track is a zone map — dim green / amber /
-    red segments with the threshold ticks in their zone colours — so the warning zones are visible ahead of the
-    fill; the fill itself is the bright colour of the current zone."""
+    red segments — so the warning zones are visible ahead of the fill; the fill itself is the bright colour of
+    the current zone."""
 
     ZONE_MIX = 0.45              # how strongly the unfilled track carries its zone colour (0 = neutral, 1 = solid)
 
@@ -280,10 +280,6 @@ class ContextGauge(_Graph):
                                   fill=color, outline="", tags=("track",))
         self._pill(x0, y0, x0 + track_h, y0 + track_h, zones[0][2], "track")    # rounded ends …
         self._pill(x1 - track_h, y0, x1, y0 + track_h, zones[2][2], "track")    # … over the square joins
-        for t, color in ((CONTEXT_AMBER, T.AMBER), (CONTEXT_RED, T.RED)):       # the thresholds, in zone colours
-            tx = x0 + t * span
-            self.create_line(tx, y0 - 2 * s, tx, y0 + track_h + 2 * s,
-                             fill=color, width=max(1.0, round(s)), tags=("tick",))
         frac = min(1.0, self._frac) if self._frac is not None else 0.0
         if frac > 0:                                                            # last: the fill covers what it passed
             fx = x0 + frac * span

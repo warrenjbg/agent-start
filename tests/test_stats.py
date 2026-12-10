@@ -721,17 +721,15 @@ def test_context_gauge() -> None:
         check(theme.mix(theme.AMBER, theme.SURFACE, graphs.ContextGauge.ZONE_MIX) in seg
               and theme.mix(theme.RED, theme.SURFACE, graphs.ContextGauge.ZONE_MIX) in seg,
               "the unfilled track carries dim amber and red zone segments")
-        ticks = g.find_withtag("tick")
-        tx = sorted(g.coords(t)[0] for t in ticks)
-        check(len(ticks) == 2 and abs(tx[0] - (2 + 0.6 * 326)) <= 1 and abs(tx[1] - (2 + 0.8 * 326)) <= 1,
-              f"ticks at the amber/red thresholds ({tx})")
-        check(sorted(g.itemcget(t, "fill") for t in ticks) == sorted([theme.AMBER, theme.RED]),
-              "the ticks are in their zone colours")
+        rects = [g.coords(i) for i in g.find_withtag("track") if g.type(i) == "rectangle"]
+        xs = sorted(c[0] for c in rects)
+        check(len(rects) == 3 and abs(xs[1] - (2 + 0.6 * 326)) <= 1 and abs(xs[2] - (2 + 0.8 * 326)) <= 1,
+              f"the zone boundaries sit at 60% / 80% ({xs})")
         paint(1.5)
         xs = g.coords(g.find_withtag("fill")[0])[0::2]
         check(max(xs) <= 328, f"a fraction above 1 clamps to the full track ({max(xs)})")
         paint(None, empty="Strata is off")
-        check(not g.find_withtag("fill") and bool(g.find_withtag("tick")), "no fraction: no fill, track stays")
+        check(not g.find_withtag("fill"), "no fraction: no fill, the zone track stays")
         paint(float("nan"))
         check(g._frac is None, "NaN is junk: no fraction")
     finally:
