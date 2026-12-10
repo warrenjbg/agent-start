@@ -1139,7 +1139,8 @@ def test_pins(app, det, ep) -> None:
     app._pin_btns["decode"].invoke(); pump(app, 0.2)
     app.chevron.invoke(); pump(app, 0.4)
     cards = {k: card_of(app, k) for k in main.PANELS}
-    check(not app.expanded and cards == {"memory": "pin", "vram": None, "decode": "pin", "prompt": None}
+    check(not app.expanded and cards == {"memory": "pin", "context": None, "vram": None,
+                                         "decode": "pin", "prompt": None}
           and not app.more_card.winfo_ismapped(), f"collapsed: memory + decode share the pinned card ({cards})")
     check(abs(app.winfo_height() - expected_h(app) * scale) <= 2, f"height fits ({app.winfo_height()} vs {expected_h(app)})")
     ph = app.pin_card.winfo_height()
@@ -1149,7 +1150,7 @@ def test_pins(app, det, ep) -> None:
     shot(app, "pins_memory_decode")
     app.chevron.invoke(); pump(app, 0.4)
     cards = {k: card_of(app, k) for k in main.PANELS}
-    check(cards == {"memory": "pin", "vram": "more", "decode": "pin", "prompt": "more"},
+    check(cards == {"memory": "pin", "context": "more", "vram": "more", "decode": "pin", "prompt": "more"},
           f"expanded: unpinned VRAM + prompt in the second card ({cards})")
     gap = app.more_card.winfo_rooty() - (app.pin_card.winfo_rooty() + app.pin_card.winfo_height())
     check(abs(gap - main.STATS_GAP * scale) <= 2 and abs(app.winfo_height() - expected_h(app) * scale) <= 2,
@@ -1180,7 +1181,7 @@ def test_pins(app, det, ep) -> None:
           f"VRAM alone sits where memory was ({gap})")
     shot(app, "pins_vram")
     # everything pinned: no bar, 16 px margin
-    for k in ("memory", "decode", "prompt"):
+    for k in ("memory", "context", "decode", "prompt"):
         app._pin_btns[k].invoke()
     pump(app, 0.4)
     check(not app.chevron.winfo_ismapped() and abs(app.winfo_height() - expected_h(app) * scale) <= 2,
@@ -1190,7 +1191,7 @@ def test_pins(app, det, ep) -> None:
           "all pinned: one card, 16 px bottom margin")
     shot(app, "pins_all")
     # back to the default for later tests
-    for k in ("vram", "decode", "prompt"):
+    for k in ("vram", "context", "decode", "prompt"):
         app._pin_btns[k].invoke()
     pump(app, 0.3)
     check(app.pinned == ["memory"] and abs(app.winfo_height() - main.HEIGHT * scale) <= 2, "restored default")
