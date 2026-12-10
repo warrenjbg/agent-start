@@ -1831,19 +1831,24 @@ def test_ram_list(app, det, ep) -> None:
     old_scan = ram_breakdown.scan
     ram_breakdown.scan = lambda **kw: ([], [])     # the app's own scan worker must not race these rows
     try:
+        pump(app, 1.5)                                 # let any in-flight real post land (new scans are patched off)
+        app._ram_top, app._ram_rest = [], []           # forget what landed: this test owns the rows now
         app._set_state("IDLE")
         app._apply_state()
         pump(app, 0.2)
+        app.toggle_ram_list()          # open before any data: the list must not be blank
+        pump(app, 0.1)
+        check(app._ram_rows[0][1].cget("text") == "Collecting…",
+              "the empty list says Collecting… instead of showing nothing")
         items = [ram_breakdown.AppRam(name="brave", mb=3072.0, count=16),
                  ram_breakdown.AppRam(name="Discord", mb=512.0, count=1)]
         rest = [ram_breakdown.AppRam(name=f"x{i}", mb=100.0, count=1) for i in range(3)]
-        app._apply_ram_breakdown(items, rest)
-        app.toggle_ram_list()
+        app._apply_ram_breakdown(items, rest)     # refills while the list is open
         pump(app, 0.2)
         check(app._ram_open and bool(app.ram_list.winfo_manager()), "the toggle opens the list under the legend")
         rows = app._ram_rows
-        check(rows[0][1].cget("text") == "brave" and rows[0][2].cget("text") == "3.0 GB (16)",
-              f"a row: name + size + process count ({rows[0][1].cget('text')} {rows[0][2].cget('text')})")
+        check(rows[0][1].cget("text") == "brave" and rows[0][2].cget("text") == "3.0 GB · 16",
+              f"a row: name + size · process count ({rows[0][1].cget('text')} {rows[0][2].cget('text')})")
         check(rows[1][2].cget("text") == "512 MB", "sizes below 1 GB read in MB")
         others = [r for r in rows if r[1].cget("text").startswith("Other")]
         check(len(others) == 1 and others[0][2].cget("text") == "300 MB",

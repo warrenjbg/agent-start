@@ -35,9 +35,10 @@ APPS_SEG = "#55555B"    # "other apps" gauge segment
 
 LED = {"IDLE": TEXT_3, "STARTING": AMBER, "STOPPING": AMBER, "LOADING": AMBER, "ACTIVE": ACCENT, "ERROR": RED}
 
-# Muted categorical ramp: the memory bar's per-app slices (biggest first); anything past the ramp and the
-# "other" piece stay APPS_SEG grey. Desaturated + mid-lightness so they sit in the graphite palette.
-SEGMENT_COLORS = ("#5B7C99", "#8A7A4E", "#5E8B6E", "#8E6B7A", "#4E7D80", "#96695E", "#6E7CA8", "#7E8A50")
+# Muted categorical ramp: the memory bar's per-app slices (assigned by rank, biggest first); anything past the
+# ramp and the "other" piece stay APPS_SEG grey. Desaturated + mid-lightness so they sit in the graphite
+# palette; ordered so neighbouring slices contrast (the smallest adjacent hue gap is ~110°).
+SEGMENT_COLORS = ("#8A7A4E", "#5B7C99", "#8E6B7A", "#5E8B6E", "#96695E", "#4E7D80", "#7E8A50", "#6E7CA8")
 
 # --- radii (nested: card 12 → control 10; small icon buttons 8) ----------------------------------------------------------------------------
 R_CARD = 12

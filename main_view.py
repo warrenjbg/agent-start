@@ -877,11 +877,19 @@ class AppView:
             return
         items = list(getattr(self, "_ram_top", []))
         rest = list(getattr(self, "_ram_rest", []))
+        if not items and not rest:                      # before the first scan: one plain row, same voice as VRAM
+            f, nm, vl = rows[0]
+            nm.configure(text="Collecting…")
+            vl.configure(text="")
+            f.grid(row=0, column=0, sticky="ew", pady=(0, 1))
+            for f2, _n, _v in rows[1:]:
+                f2.grid_remove()
+            return
         for i, (f, nm, vl) in enumerate(rows):
             if i < len(items):
                 a = items[i]
                 nm.configure(text=a.name)
-                vl.configure(text=f"{_ram_fmt(a.mb)} ({a.count})" if a.count > 1 else _ram_fmt(a.mb))
+                vl.configure(text=f"{_ram_fmt(a.mb)} · {a.count}" if a.count > 1 else _ram_fmt(a.mb))
                 f.grid(row=i, column=0, sticky="ew", pady=(0, 1))
             elif i == len(items) and rest:
                 nm.configure(text=f"Other ({len(rest)})")
@@ -915,34 +923,36 @@ class AppView:
             sc = ctk.ScalingTracker.get_window_scaling(self)
             tip = tkinter.Toplevel(self)
             tip.overrideredirect(True)
-            tip.configure(bg=T.SURFACE)
+            tip.configure(bg=T.HAIRLINE)                # the card floats outside the window: a hairline frame grounds it
             tip.bind("<Leave>", self._ram_tip_leave, "+")
             body = tkinter.Frame(tip, bg=T.SURFACE)
-            body.pack(padx=round(10 * sc), pady=round(8 * sc))
+            body.pack(padx=1, pady=1)                   # the HAIRLINE shows through as a 1 px border
+            inner = tkinter.Frame(body, bg=T.SURFACE)
+            inner.pack(padx=round(10 * sc), pady=round(8 * sc))
             f_head = tkfont.Font(family=T.ui_family(), size=-max(8, round(9 * sc)))
             f_name = tkfont.Font(family=T.ui_family(), size=-max(8, round(11 * sc)))
             f_val = tkfont.Font(family=T.mono_family(), size=-max(8, round(11 * sc)))
-            hdr = tkinter.Label(body, text="Biggest RAM users", bg=T.SURFACE, fg=T.TEXT_3, font=f_head,
+            hdr = tkinter.Label(inner, text="Biggest RAM users", bg=T.SURFACE, fg=T.TEXT_3, font=f_head,
                                 anchor="w")
             hdr.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, round(3 * sc)))
-            body.grid_columnconfigure(0, weight=1)
+            inner.grid_columnconfigure(0, weight=1)
             items, rest = list(self._ram_top), list(self._ram_rest)
             r = 1
             if not items:
-                tkinter.Label(body, text="No readings yet", bg=T.SURFACE, fg=T.TEXT_3, font=f_name,
+                tkinter.Label(inner, text="Collecting…", bg=T.SURFACE, fg=T.TEXT_3, font=f_name,
                               anchor="w").grid(row=r, column=0, columnspan=2, sticky="ew")
                 r += 1
             for a in items:
-                tkinter.Label(body, text=a.name, bg=T.SURFACE, fg=T.TEXT_2, font=f_name,
+                tkinter.Label(inner, text=a.name, bg=T.SURFACE, fg=T.TEXT_2, font=f_name,
                               anchor="w").grid(row=r, column=0, sticky="ew", padx=(0, round(16 * sc)))
-                tkinter.Label(body, text=f"{_ram_fmt(a.mb)} ({a.count})" if a.count > 1 else _ram_fmt(a.mb),
+                tkinter.Label(inner, text=f"{_ram_fmt(a.mb)} · {a.count}" if a.count > 1 else _ram_fmt(a.mb),
                               bg=T.SURFACE, fg=T.TEXT_2, font=f_val,
                               anchor="e").grid(row=r, column=1, sticky="e")
                 r += 1
             if rest:
-                tkinter.Label(body, text=f"Other ({len(rest)})", bg=T.SURFACE, fg=T.TEXT_3, font=f_name,
+                tkinter.Label(inner, text=f"Other ({len(rest)})", bg=T.SURFACE, fg=T.TEXT_3, font=f_name,
                               anchor="w").grid(row=r, column=0, sticky="ew", padx=(0, round(16 * sc)))
-                tkinter.Label(body, text=_ram_fmt(sum(a.mb for a in rest)), bg=T.SURFACE, fg=T.TEXT_3,
+                tkinter.Label(inner, text=_ram_fmt(sum(a.mb for a in rest)), bg=T.SURFACE, fg=T.TEXT_3,
                               font=f_val, anchor="e").grid(row=r, column=1, sticky="e")
             tip.update_idletasks()
             th = tip.winfo_reqheight()
