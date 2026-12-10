@@ -690,9 +690,11 @@ def test_bar_graph_render() -> None:
 
 
 def test_context_gauge() -> None:
-    """The context gauge's drawing: fill width tracks the fraction, ticks mark the zone thresholds, junk clamps."""
+    """The context gauge's drawing: fill width tracks the fraction, the track is a dim zone map with colored
+    threshold ticks, junk clamps."""
     import tkinter as tk
     import graphs
+    import theme
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -710,20 +712,26 @@ def test_context_gauge() -> None:
 
         paint(0.5, color="#123456")
         fills = g.find_withtag("fill")
-        check(len(fills) == 1 and len(g.find_withtag("track")) == 1, "one fill pill over one track")
+        check(len(fills) == 1 and len(g.find_withtag("track")) == 5, "one fill pill over the 5-piece zone track")
         xs = g.coords(fills[0])[0::2]
         width = max(xs) - min(xs)
         check(abs(width - 0.5 * 326) <= 6, f"half full: fill width ~ half the track ({width} of 326)")
         check(g.itemcget(fills[0], "fill") == "#123456", "the owner's zone colour is the fill")
+        seg = [g.itemcget(i, "fill") for i in g.find_withtag("track")]
+        check(theme.mix(theme.AMBER, theme.SURFACE, graphs.ContextGauge.ZONE_MIX) in seg
+              and theme.mix(theme.RED, theme.SURFACE, graphs.ContextGauge.ZONE_MIX) in seg,
+              "the unfilled track carries dim amber and red zone segments")
         ticks = g.find_withtag("tick")
         tx = sorted(g.coords(t)[0] for t in ticks)
         check(len(ticks) == 2 and abs(tx[0] - (2 + 0.6 * 326)) <= 1 and abs(tx[1] - (2 + 0.8 * 326)) <= 1,
               f"ticks at the amber/red thresholds ({tx})")
+        check(sorted(g.itemcget(t, "fill") for t in ticks) == sorted([theme.AMBER, theme.RED]),
+              "the ticks are in their zone colours")
         paint(1.5)
         xs = g.coords(g.find_withtag("fill")[0])[0::2]
         check(max(xs) <= 328, f"a fraction above 1 clamps to the full track ({max(xs)})")
         paint(None, empty="Strata is off")
-        check(not g.find_withtag("fill") and bool(g.find_withtag("tick")), "no fraction: no fill, ticks still there")
+        check(not g.find_withtag("fill") and bool(g.find_withtag("tick")), "no fraction: no fill, track stays")
         paint(float("nan"))
         check(g._frac is None, "NaN is junk: no fraction")
     finally:

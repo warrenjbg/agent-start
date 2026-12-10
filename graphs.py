@@ -243,7 +243,11 @@ class BarGraph(_Graph):
 
 class ContextGauge(_Graph):
     """Horizontal fill pill: how much of the engine's window the held context fills. The owner passes the zone
-    colour (text_util.context_level -> a palette colour); two ticks mark the amber/red thresholds."""
+    colour (text_util.context_level -> a palette colour). The unfilled track is a zone map — dim green / amber /
+    red segments with the threshold ticks in their zone colours — so the warning zones are visible ahead of the
+    fill; the fill itself is the bright colour of the current zone."""
+
+    ZONE_MIX = 0.45              # how strongly the unfilled track carries its zone colour (0 = neutral, 1 = solid)
 
     def __init__(self, master) -> None:
         super().__init__(master)
@@ -267,15 +271,23 @@ class ContextGauge(_Graph):
         track_h = max(6.0, round(8 * s))
         y0 = (h - track_h) / 2.0
         x0, x1 = round(2 * s), float(w - round(2 * s))
-        self._pill(x0, y0, x1, y0 + track_h, T.RAISED, "track")
-        frac = min(1.0, self._frac) if self._frac is not None else 0.0
-        if frac > 0:
-            fx = x0 + frac * (x1 - x0)
-            self._pill(x0, y0, max(x0 + track_h, fx), y0 + track_h, self._color, "fill")
-        for t in (CONTEXT_AMBER, CONTEXT_RED):                    # the zone thresholds, a touch taller than the track
-            tx = x0 + t * (x1 - x0)
+        span = x1 - x0
+        zones = ((0.0, CONTEXT_AMBER, T.mix(T.ACCENT, T.SURFACE, self.ZONE_MIX)),
+                 (CONTEXT_AMBER, CONTEXT_RED, T.mix(T.AMBER, T.SURFACE, self.ZONE_MIX)),
+                 (CONTEXT_RED, 1.0, T.mix(T.RED, T.SURFACE, self.ZONE_MIX)))
+        for a, b, color in zones:
+            self.create_rectangle(x0 + a * span, y0, x0 + b * span, y0 + track_h,
+                                  fill=color, outline="", tags=("track",))
+        self._pill(x0, y0, x0 + track_h, y0 + track_h, zones[0][2], "track")    # rounded ends …
+        self._pill(x1 - track_h, y0, x1, y0 + track_h, zones[2][2], "track")    # … over the square joins
+        for t, color in ((CONTEXT_AMBER, T.AMBER), (CONTEXT_RED, T.RED)):       # the thresholds, in zone colours
+            tx = x0 + t * span
             self.create_line(tx, y0 - 2 * s, tx, y0 + track_h + 2 * s,
-                             fill=T.TEXT_3, width=max(1.0, round(s)), tags=("tick",))
+                             fill=color, width=max(1.0, round(s)), tags=("tick",))
+        frac = min(1.0, self._frac) if self._frac is not None else 0.0
+        if frac > 0:                                                            # last: the fill covers what it passed
+            fx = x0 + frac * span
+            self._pill(x0, y0, max(x0 + track_h, fx), y0 + track_h, self._color, "fill")
 
 
 class StatRow(ctk.CTkFrame):

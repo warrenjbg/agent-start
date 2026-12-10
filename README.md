@@ -344,7 +344,7 @@ is open is remembered.
 
 | Panel | Shows |
 |---|---|
-| Context | The tokens the engine holds over its window: a fill bar in the zone colour — green below 60%, amber from 60%, red above 80% (the ticks on the track mark those thresholds) — with *192K / 1M (18%)* beside it and the window in the title (*Context · 1M*; it follows a launcher switch to the 512K twin) |
+| Context | The tokens the engine holds over its window: a fill bar in the zone colour — green below 60%, amber from 60%, red above 80% — over a track tinted with the same zones (dim green/amber/red segments, threshold ticks in their zone colours), so the warning zones are visible ahead of the fill. *192K / 1M (18%)* sits beside it and the window is in the title (*Context · 1M*; it follows a launcher switch to the 512K twin) |
 | VRAM · 5 min | GPU memory used vs total over the last 5 minutes (whole card, sampled every 2 s via NVIDIA NVML). The stretch where Strata was running is green, the rest grey. "VRAM unavailable" without an NVIDIA driver |
 | Decode · per request | Generation speed (tok/s) of the last 30 finished requests, newest right. While a reply is being generated its live speed is the green bar and the value marked *live*; otherwise the value is the *last* request |
 | Prompt reading · per request | Prompt-reading speed (tokens read ÷ reading time) of the last 30 requests; live while a prompt is being read. Requests answered from the prompt cache (fewer than 64 tokens read) are left out so they do not distort the scale |
