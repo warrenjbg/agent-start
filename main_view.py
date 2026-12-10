@@ -24,10 +24,14 @@ from customtkinter.windows.widgets.core_widget_classes import DropdownMenu
 import theme as T
 from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, PANELS, STARTING, STATS_GAP, STATS_MS, STOPPING,
                         WIDTH)
-from graphs import BarGraph, LineGraph, StatRow, fmt_rate
-from text_util import context_level as _ctx_level, context_readout as _ctx_readout, short as _short
+from graphs import BarGraph, ContextGauge, LineGraph, StatRow, fmt_rate
+from text_util import context_level as _ctx_level, context_readout as _ctx_readout, fmt_tokens as _fmt_tokens, short as _short
 
 log = logging.getLogger("agent_start")
+
+# Context panel: the gauge fill + value colour per zone (the thresholds and levels live in text_util)
+_CTX_BAR = {"normal": T.ACCENT, "amber": T.AMBER, "red": T.RED}
+_CTX_VALUE = {"normal": T.TEXT, "amber": T.AMBER, "red": T.RED_TEXT}
 
 
 PIN_GLYPH, PINNED_GLYPH = "\uE718", "\uE842"    # Segoe Fluent Icons "Pin" (outline) / "PinnedFill"
@@ -225,12 +229,14 @@ class AppView:
             self.legend[key] = (lbl, label)
 
         # Graph panels
+        self.row_context = StatRow(self, "Context", ContextGauge, fg_color=T.SURFACE)
         self.row_vram = StatRow(self, "VRAM · 5 min", lambda m: LineGraph(m, window_s=self.vram.window_s),
                                 fg_color=T.SURFACE)
         self.row_decode = StatRow(self, "Decode · per request", BarGraph, fg_color=T.SURFACE)
         self.row_prompt = StatRow(self, "Prompt reading · per request", BarGraph, fg_color=T.SURFACE)
-        self._rows = {"vram": self.row_vram, "decode": self.row_decode, "prompt": self.row_prompt}
-        # hairlines between panels: up to 3 per card
+        self._rows = {"context": self.row_context, "vram": self.row_vram, "decode": self.row_decode,
+                      "prompt": self.row_prompt}
+        # hairlines between panels: up to 4 per card
         self._hairs = {c: [ctk.CTkFrame(self, height=1, fg_color=T.HAIRLINE, bg_color=T.HAIRLINE, corner_radius=0)
                            for _ in range(len(PANELS) - 1)] for c in ("pin", "more")}
         self.stats = self.more_card              # the card that the expand bar opens
@@ -601,7 +607,7 @@ class AppView:
         return list(PANELS) if self.expanded else [p for p in PANELS if p in self.pinned]
 
     def _graphs_shown(self) -> bool:
-        return any(p in self._visible_panels() for p in ("vram", "decode", "prompt"))
+        return any(p in self._visible_panels() for p in ("context", "vram", "decode", "prompt"))
 
     def _apply_expanded(self) -> None:
         """Lay out the panels: pinned ones in the first card (always shown), the others in the second card (shown
@@ -754,12 +760,30 @@ class AppView:
                 self._stats_id = self.after(STATS_MS, self._stats_tick)
 
     def _refresh_stats(self) -> None:
-        """Main thread: redraw the three graphs from the sampler / metrics store."""
+        """The graphs and the context gauge, from the metrics store / the VRAM sampler."""
         if not self._graphs_shown():
             return
         polling = self.state_name in (ACTIVE, STOPPING)
         if not polling:
             self.metrics.clear_live()                     # nothing is generating once Strata is not serving
+        row = self.row_context
+        window = self.metrics.context_window
+        title = f"Context · {_fmt_tokens(window)}" if window else "Context"
+        if row.title.cget("text") != title:
+            row.title.configure(text=title)
+        ro = self.metrics.context_readout()
+        if not polling or self._metrics_fails >= METRICS_FAILS_SHOWN:
+            row.graph.set_data(None, empty="Metrics unavailable" if polling else f"{self.engine.name} is off")
+            row.set_value("–", T.TEXT_3)
+        elif ro is None:
+            row.graph.set_data(None, empty="No requests yet")
+            row.set_value("–", T.TEXT_3)
+        else:
+            used, window = ro
+            frac = used / window
+            level = _ctx_level(frac)
+            row.graph.set_data(frac, color=_CTX_BAR[level])
+            row.set_value(f"{_fmt_tokens(used)} / {_fmt_tokens(window)} ({100 * frac:.0f}%)", _CTX_VALUE[level])
         snap = self.vram.snapshot()
         row = self.row_vram
         if snap.available and snap.total_mb and snap.samples:

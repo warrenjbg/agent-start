@@ -13,8 +13,8 @@ BASE_H = 110
 MEM_CARD_H = 73
 BAR_BLOCK = 24                           # BAR_PAD + BAR_H + BAR_PAD
 WIDTH, HEIGHT = 360, BASE_H + 14 + MEM_CARD_H + BAR_BLOCK
-STATS_H = 3 * 82 + 2                     # three StatRows + two hairlines (logical px)
-PANELS = ("memory", "vram", "decode", "prompt")   # top to bottom; pinned ones stay visible while collapsed
+STATS_H = 4 * 82 + 3                     # four StatRows + three hairlines (logical px)
+PANELS = ("memory", "context", "vram", "decode", "prompt")   # top to bottom; pinned ones stay visible while collapsed
 STATS_GAP = 8                            # between the memory card and the stats card when expanded
 HEIGHT_EXPANDED = HEIGHT + STATS_GAP + STATS_H
 

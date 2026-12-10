@@ -375,7 +375,8 @@ def expected_h(app) -> int:
 
 def card_of(app, key: str):
     """The card a panel is gridded into (pinned card / more card), or None when hidden."""
-    f = {"memory": app.mem_card, "vram": app.row_vram, "decode": app.row_decode, "prompt": app.row_prompt}[key]
+    f = {"memory": app.mem_card, "context": app.row_context, "vram": app.row_vram, "decode": app.row_decode,
+         "prompt": app.row_prompt}[key]
     if not f.winfo_manager():
         return None
     inn = str(f.grid_info().get("in"))

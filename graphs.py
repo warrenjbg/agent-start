@@ -17,6 +17,7 @@ import tkinter as tk
 import customtkinter as ctk
 
 import theme as T
+from text_util import CONTEXT_AMBER, CONTEXT_RED
 
 ROW_H = 82            # logical px: 10 pad + 16 header + 6 gap + 40 canvas + 10 pad
 CANVAS_H = 40
@@ -238,6 +239,43 @@ class BarGraph(_Graph):
             if v > self.scale_max:                            # off-scale: a light cap says "taller than shown"
                 self.create_rectangle(x, top, x + bar_w, top + cap, fill=T.mix(T.TEXT, color, 0.6), outline="",
                                       tags=("cap",))
+
+
+class ContextGauge(_Graph):
+    """Horizontal fill pill: how much of the engine's window the held context fills. The owner passes the zone
+    colour (text_util.context_level -> a palette colour); two ticks mark the amber/red thresholds."""
+
+    def __init__(self, master) -> None:
+        super().__init__(master)
+        self._frac: float | None = None
+        self._color: str = T.ACCENT
+
+    def set_data(self, frac: float | None, color: str | None = None, empty: str | None = None) -> None:
+        self._frac = frac if frac is not None and math.isfinite(frac) and frac >= 0 else None
+        if color:
+            self._color = color
+        self._empty = empty
+        self.redraw()
+
+    def _pill(self, x0: float, y0: float, x1: float, y1: float, fill: str, tag: str) -> None:
+        r = (y1 - y0) / 2.0
+        pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+               x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+        self.create_polygon(pts, smooth=True, fill=fill, outline="", tags=(tag,))
+
+    def _paint(self, w: int, h: int, s: float) -> None:
+        track_h = max(6.0, round(8 * s))
+        y0 = (h - track_h) / 2.0
+        x0, x1 = round(2 * s), float(w - round(2 * s))
+        self._pill(x0, y0, x1, y0 + track_h, T.RAISED, "track")
+        frac = min(1.0, self._frac) if self._frac is not None else 0.0
+        if frac > 0:
+            fx = x0 + frac * (x1 - x0)
+            self._pill(x0, y0, max(x0 + track_h, fx), y0 + track_h, self._color, "fill")
+        for t in (CONTEXT_AMBER, CONTEXT_RED):                    # the zone thresholds, a touch taller than the track
+            tx = x0 + t * (x1 - x0)
+            self.create_line(tx, y0 - 2 * s, tx, y0 + track_h + 2 * s,
+                             fill=T.TEXT_3, width=max(1.0, round(s)), tags=("tick",))
 
 
 class StatRow(ctk.CTkFrame):

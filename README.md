@@ -137,7 +137,7 @@ script); the Settings dialog and the log show the same number.
 | ⚙ | **Settings**: Strata launcher, the Strata dashboard link + API address, Protected apps, Usage history, *Reopen closed apps after Turn off* (see below). Disabled while starting/stopping |
 | Detail line | Optional: idle = which apps would be closed; serving = *Context: 491K / 1M (49%) · Up 12 min · last reply 85 tok/s* — the context indicator is the tokens the engine holds over its window (from `/metrics`), amber from 60% and red above 80%, and red is always shown unasked. Always shown when it matters: loading (phase, *usually 0:58*, progress bar), Low-RAM mode, errors (click opens the log), notes such as *Stopped · freed 47 GB*, and the one-click *Reopen …* offer |
 | Button | **Turn on** · **Cancel** (while starting) · **Turn off** |
-| Panels | **Memory** (bar + legend of physical RAM: other apps · Strata · free; "Freed" total for the session), **VRAM**, **Decode**, **Prompt reading** (see Stats). Each has a pin (shown on hover; filled when pinned): pinned panels stay visible while collapsed, in this order. Default: Memory pinned. Nothing pinned = just the status line and the button |
+| Panels | **Memory** (bar + legend of physical RAM: other apps · Strata · free; "Freed" total for the session), **Context** (the tokens the engine holds over its window — see Stats), **VRAM**, **Decode**, **Prompt reading** (see Stats). Each has a pin (shown on hover; filled when pinned): pinned panels stay visible while collapsed, in this order. Default: Memory pinned. Nothing pinned = just the status line and the button |
 | ⌄ bar (bottom) | Shows / hides the panels that are not pinned; the window grows downward. Hidden when every panel is pinned. Pins and the open/closed state are remembered |
 
 ## Settings (⚙)
@@ -339,17 +339,20 @@ How the engines plug in: `docs/engines.md`; the llama.cpp module: `docs/llama_se
 
 ## Stats section
 
-Three compact graphs (drawn by the app itself, no extra libraries). Whether the section is open is remembered.
+Three compact graphs and the context gauge (all drawn by the app itself, no extra libraries). Whether the section
+is open is remembered.
 
-| Graph | Shows |
+| Panel | Shows |
 |---|---|
+| Context | The tokens the engine holds over its window: a fill bar in the zone colour — green below 60%, amber from 60%, red above 80% (the ticks on the track mark those thresholds) — with *192K / 1M (18%)* beside it and the window in the title (*Context · 1M*; it follows a launcher switch to the 512K twin) |
 | VRAM · 5 min | GPU memory used vs total over the last 5 minutes (whole card, sampled every 2 s via NVIDIA NVML). The stretch where Strata was running is green, the rest grey. "VRAM unavailable" without an NVIDIA driver |
 | Decode · per request | Generation speed (tok/s) of the last 30 finished requests, newest right. While a reply is being generated its live speed is the green bar and the value marked *live*; otherwise the value is the *last* request |
 | Prompt reading · per request | Prompt-reading speed (tokens read ÷ reading time) of the last 30 requests; live while a prompt is being read. Requests answered from the prompt cache (fewer than 64 tokens read) are left out so they do not distort the scale |
 
-The two speed graphs come from Strata's own `GET /metrics`, polled every 2 s **only** while Strata is serving and
-the section is open; the label on the left of each graph is its scale maximum. Strata reports just its 12 newest
-requests per poll, so the bars build up while the section is open; they stay after OFF and reset at the next ON.
+The two speed graphs and the gauge come from Strata's own `GET /metrics`, polled every 2 s **only** while Strata is
+serving and the section is open; the label on the left of each speed graph is its scale maximum. Strata reports just
+its 12 newest requests per poll, so the bars build up while the section is open; they stay after OFF and reset at
+the next ON.
 
 ## Closing apps (the sweep)
 

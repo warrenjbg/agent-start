@@ -689,6 +689,47 @@ def test_bar_graph_render() -> None:
           and theme.mix(theme.ACCENT, theme.SURFACE, 1) == theme.ACCENT, "theme.mix blends two tokens")
 
 
+def test_context_gauge() -> None:
+    """The context gauge's drawing: fill width tracks the fraction, ticks mark the zone thresholds, junk clamps."""
+    import tkinter as tk
+    import graphs
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        print(f"[SKIP] no Tk display ({exc})")
+        return
+    try:
+        root.withdraw()
+        g = graphs.ContextGauge(root)
+
+        def paint(frac, color=None, empty=None):
+            g.set_data(frac, color=color, empty=empty)
+            g.delete("all")
+            g._paint(330, 40, 1.0)
+            return g
+
+        paint(0.5, color="#123456")
+        fills = g.find_withtag("fill")
+        check(len(fills) == 1 and len(g.find_withtag("track")) == 1, "one fill pill over one track")
+        xs = g.coords(fills[0])[0::2]
+        width = max(xs) - min(xs)
+        check(abs(width - 0.5 * 326) <= 6, f"half full: fill width ~ half the track ({width} of 326)")
+        check(g.itemcget(fills[0], "fill") == "#123456", "the owner's zone colour is the fill")
+        ticks = g.find_withtag("tick")
+        tx = sorted(g.coords(t)[0] for t in ticks)
+        check(len(ticks) == 2 and abs(tx[0] - (2 + 0.6 * 326)) <= 1 and abs(tx[1] - (2 + 0.8 * 326)) <= 1,
+              f"ticks at the amber/red thresholds ({tx})")
+        paint(1.5)
+        xs = g.coords(g.find_withtag("fill")[0])[0::2]
+        check(max(xs) <= 328, f"a fraction above 1 clamps to the full track ({max(xs)})")
+        paint(None, empty="Strata is off")
+        check(not g.find_withtag("fill") and bool(g.find_withtag("tick")), "no fraction: no fill, ticks still there")
+        paint(float("nan"))
+        check(g._frac is None, "NaN is junk: no fraction")
+    finally:
+        root.destroy()
+
+
 def test_version_consistency() -> None:
     import re
     import version
@@ -748,7 +789,7 @@ def test_activity() -> None:
 def main() -> int:
     for fn in (test_activity, test_rates, test_accumulation, test_live, test_stale_prefill_mean, test_parallel_live,
                test_catchup_and_model_change, test_fetch, test_vram_sampler, test_vram_energy, test_real_nvml_smoke,
-               test_graph_helpers, test_bar_graph_render, test_version_consistency):
+               test_graph_helpers, test_bar_graph_render, test_context_gauge, test_version_consistency):
         print(f"-- {fn.__name__}")
         try:
             fn()
