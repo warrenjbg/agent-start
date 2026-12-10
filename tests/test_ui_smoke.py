@@ -1139,7 +1139,8 @@ def test_pins(app, det, ep) -> None:
     app._pin_btns["decode"].invoke(); pump(app, 0.2)
     app.chevron.invoke(); pump(app, 0.4)
     cards = {k: card_of(app, k) for k in main.PANELS}
-    check(not app.expanded and cards == {"memory": "pin", "vram": None, "decode": "pin", "prompt": None}
+    check(not app.expanded and cards == {"memory": "pin", "context": None, "vram": None, "decode": "pin",
+                                            "prompt": None}
           and not app.more_card.winfo_ismapped(), f"collapsed: memory + decode share the pinned card ({cards})")
     check(abs(app.winfo_height() - expected_h(app) * scale) <= 2, f"height fits ({app.winfo_height()} vs {expected_h(app)})")
     ph = app.pin_card.winfo_height()
@@ -1149,7 +1150,7 @@ def test_pins(app, det, ep) -> None:
     shot(app, "pins_memory_decode")
     app.chevron.invoke(); pump(app, 0.4)
     cards = {k: card_of(app, k) for k in main.PANELS}
-    check(cards == {"memory": "pin", "vram": "more", "decode": "pin", "prompt": "more"},
+    check(cards == {"memory": "pin", "context": "more", "vram": "more", "decode": "pin", "prompt": "more"},
           f"expanded: unpinned VRAM + prompt in the second card ({cards})")
     gap = app.more_card.winfo_rooty() - (app.pin_card.winfo_rooty() + app.pin_card.winfo_height())
     check(abs(gap - main.STATS_GAP * scale) <= 2 and abs(app.winfo_height() - expected_h(app) * scale) <= 2,
@@ -1180,7 +1181,7 @@ def test_pins(app, det, ep) -> None:
           f"VRAM alone sits where memory was ({gap})")
     shot(app, "pins_vram")
     # everything pinned: no bar, 16 px margin
-    for k in ("memory", "decode", "prompt"):
+    for k in ("memory", "context", "decode", "prompt"):
         app._pin_btns[k].invoke()
     pump(app, 0.4)
     check(not app.chevron.winfo_ismapped() and abs(app.winfo_height() - expected_h(app) * scale) <= 2,
@@ -1190,7 +1191,7 @@ def test_pins(app, det, ep) -> None:
           "all pinned: one card, 16 px bottom margin")
     shot(app, "pins_all")
     # back to the default for later tests
-    for k in ("vram", "decode", "prompt"):
+    for k in ("vram", "context", "decode", "prompt"):
         app._pin_btns[k].invoke()
     pump(app, 0.3)
     check(app.pinned == ["memory"] and abs(app.winfo_height() - main.HEIGHT * scale) <= 2, "restored default")
@@ -1824,6 +1825,52 @@ def test_settings_dialog(dialogs: Dialogs) -> None:
             app.destroy()
 
 
+def test_ram_list(app, det, ep) -> None:
+    """The Memory panel's per-app RAM list: the toggle, the rows, and the hover card."""
+    import ram_breakdown
+    app._set_state("IDLE")
+    app._apply_state()
+    pump(app, 0.2)
+    items = [ram_breakdown.AppRam(name="brave", mb=3072.0, count=16),
+             ram_breakdown.AppRam(name="Discord", mb=512.0, count=1)]
+    rest = [ram_breakdown.AppRam(name=f"x{i}", mb=100.0, count=1) for i in range(3)]
+    app._apply_ram_breakdown(items, rest)
+    app.toggle_ram_list()
+    pump(app, 0.2)
+    check(app._ram_open and bool(app.ram_list.winfo_manager()), "the toggle opens the list under the legend")
+    rows = app._ram_rows
+    check(rows[0][1].cget("text") == "brave" and rows[0][2].cget("text") == "3.0 GB (16)",
+          f"a row: name + size + process count ({rows[0][1].cget('text')} {rows[0][2].cget('text')})")
+    check(rows[1][2].cget("text") == "512 MB", "sizes below 1 GB read in MB")
+    others = [r for r in rows if r[1].cget("text").startswith("Other")]
+    check(len(others) == 1 and others[0][2].cget("text") == "300 MB",
+          f"the leftover groups are one row ({[r[1].cget('text') for r in others]})")
+    app._ram_tip_show()
+    pump(app, 0.1)
+    check(app._ram_tip is None, "no hover card while the list is open")
+    app.toggle_ram_list()
+    pump(app, 0.2)
+    check(not app._ram_open and not app.ram_list.winfo_manager(), "the toggle closes it again")
+    app._ram_tip_show()
+    pump(app, 0.1)
+    tip = app._ram_tip
+    check(tip is not None and tip.winfo_exists(), "hovering the panel shows the card")
+    texts = []
+
+    def walk(w):
+        try:
+            texts.append(str(w.cget("text")))
+        except Exception:  # noqa: BLE001 - frames have no text
+            pass
+        for c in w.winfo_children():
+            walk(c)
+    if tip is not None:
+        walk(tip)
+    check("brave" in texts and "Biggest RAM users" in texts, f"the card lists the biggest users ({texts[:5]})")
+    app._ram_tip_close()
+    check(app._ram_tip is None, "closing removes the card")
+
+
 def run() -> int:
     main.TOGGLE_DEBOUNCE_S = 0.0                 # tests click on purpose faster than a human; test_review_fixes re-enables it
     dialogs = Dialogs()
@@ -1839,7 +1886,8 @@ def run() -> int:
                              (test_stats_section, (app, det, ep)), (test_notes_and_stale_status, (app, det, ep)),
                              (test_low_ram, (app, det, ep)), (test_review_fixes, (app, det, ep)),
                              (test_model_state, (app, det, ep)), (test_pins, (app, det, ep)),
-                             (test_reopen_flow, (app, det, ep)), (test_metrics_wiring, (app, det, ep))):
+                             (test_reopen_flow, (app, det, ep)), (test_metrics_wiring, (app, det, ep)),
+                             (test_ram_list, (app, det, ep))):
                 print(f"-- {fn.__name__}")
                 try:
                     fn(*args)

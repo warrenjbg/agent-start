@@ -301,6 +301,11 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                                   else list(DEFAULT_PINNED))
         self._pin_btns: dict[str, Any] = {}
         self._panel_hover: str | None = None
+        self._ram_open = bool(saved.get("ram_list_open"))    # Memory panel: the per-app breakdown list is open
+        self._ram_top: list = []                     # the biggest groups (ram_breakdown.AppRam), worker -> Tk
+        self._ram_rest: list = []                      # ...and the rest
+        self._ram_tip = None                           # the hover card (tkinter.Toplevel or None)
+        self._ram_tip_id: str | None = None            # its pending close (after() id)
         self._pending_launcher: Any = None       # launcher info saved while the engine runs (applies next start)
         # Test seams for the engine's metrics poller (None = the engine's own HTTP fetchers). A test with a fake
         # metrics fetcher and no status fetcher gets no 'how did the request end' lookups at all.
@@ -714,6 +719,14 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             approx = "~" if key == "strata" and v is not None else ""     # Strata is an estimate
             lbl.configure(text=f"{label} {'–' if v is None else approx + _gb(v)}")
 
+    def _apply_ram_breakdown(self, top: list, rest: list) -> None:
+        """One ram_breakdown.scan() result (worker -> Tk): the Memory panel's per-app list data."""
+        if self._destroyed:
+            return
+        self._ram_top, self._ram_rest = list(top), list(rest)
+        if self._ram_open:
+            self._fill_ram_rows()
+
     def add_freed(self, mb: float | None) -> None:
         try:
             self.freed_mb += max(0.0, float(mb or 0.0))
@@ -839,6 +852,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
 
     def _memory_loop(self) -> None:
         n = 0
+        ram_n = 0
         rss: float | None = None
         while not self._stop_evt.is_set():
             try:
@@ -853,6 +867,14 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                         n += 1
                     else:
                         n, rss = 0, None
+                    if ram_n % 15 == 0:                  # per-app RAM breakdown: once at start, then every ~30 s
+                        try:
+                            import ram_breakdown
+                            top, rest = ram_breakdown.scan()
+                            self.post(self._apply_ram_breakdown, top, rest)
+                        except Exception:  # noqa: BLE001 - an extra: it must never cost the memory sample
+                            log.debug("ram breakdown scan failed", exc_info=True)
+                    ram_n += 1
                     self.post(self._apply_memory, total, avail, self.strata_estimate(avail, rss))
             except Exception:  # noqa: BLE001
                 log.debug("memory sample failed", exc_info=True)
@@ -2224,6 +2246,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             except Exception:  # noqa: BLE001
                 pass
             return
+        self._ram_tip_close()
         self.withdraw()
         self._iconic = True
         if not self._tray_hint_shown:

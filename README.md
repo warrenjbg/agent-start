@@ -137,7 +137,7 @@ script); the Settings dialog and the log show the same number.
 | ⚙ | **Settings**: Strata launcher, the Strata dashboard link + API address, Protected apps, Usage history, *Reopen closed apps after Turn off* (see below). Disabled while starting/stopping |
 | Detail line | Optional: idle = which apps would be closed; serving = *Context: 491K / 1M (49%) · Up 12 min · last reply 85 tok/s* — the context indicator is the tokens the engine holds over its window (from `/metrics`), amber from 60% and red above 80%, and red is always shown unasked. Always shown when it matters: loading (phase, *usually 0:58*, progress bar), Low-RAM mode, errors (click opens the log), notes such as *Stopped · freed 47 GB*, and the one-click *Reopen …* offer |
 | Button | **Turn on** · **Cancel** (while starting) · **Turn off** |
-| Panels | **Memory** (bar + legend of physical RAM: other apps · Strata · free; "Freed" total for the session), **Context** (the tokens the engine holds over its window — see Stats), **VRAM**, **Decode**, **Prompt reading** (see Stats). Each has a pin (shown on hover; filled when pinned): pinned panels stay visible while collapsed, in this order. Default: Memory pinned. Nothing pinned = just the status line and the button |
+| Panels | **Memory** (bar + legend of physical RAM: other apps · Strata · free; "Freed" total for the session; hover the panel for the biggest RAM users, click the bar or its title for the full per-app list), **Context** (the tokens the engine holds over its window — see Stats), **VRAM**, **Decode**, **Prompt reading** (see Stats). Each has a pin (shown on hover; filled when pinned): pinned panels stay visible while collapsed, in this order. Default: Memory pinned. Nothing pinned = just the status line and the button |
 | ⌄ bar (bottom) | Shows / hides the panels that are not pinned; the window grows downward. Hidden when every panel is pinned. Pins and the open/closed state are remembered |
 
 ## Settings (⚙)
@@ -435,7 +435,8 @@ started*, then *Reopened 3 apps*.
 | `resume_confirm_s`, `resume_expire_s` | When that app closes: how long the game or app must be gone before it counts as closed (10), and when the watch gives up (21600), in seconds |
 
 To serve another Strata model, pick its `run-*.bat` in ⚙ Settings — no hand-editing needed. `state.json` (next to
-`config.json`) remembers the last cold-load time, whether the stats section is open and the Behaviour switches
+`config.json`) remembers the last cold-load time, whether the stats section is open, whether the Memory panel's
+RAM list is open and the Behaviour switches
 (among them `idle_off_min`: 0, 15, 30, 60 or 120, anything else means off; and `hermes_alias`: on only when
 `true`).
 
@@ -535,6 +536,7 @@ notification area on a runner). *Local* suites open the real window and take scr
 | `tests\test_engine_find.py` | Local | After a switch: automatic set-up with one clear choice, else Build / Model dropdowns (opens windows) |
 | `tests\test_llama_cpp.py` | CI | The llama.cpp engine on fakes only (nothing started or contacted): identity, launch checks and Save, `/health` and `/slots`, log parsing, load phases, the GPU-fit pre-check arguments, and stop/adopt through the real supervisor |
 | `tests\test_metrics_sample.py` | CI | Engine-neutral metrics samples: the Strata converter, old-vs-new store equivalence, a non-Strata sample, the Strata poller with fake fetchers |
+| `tests\test_ram_breakdown.py` | CI | The Memory panel's per-app RAM list: grouping by executable, engine exclusion, the top/other split |
 | `tests\test_usage_history.py` | CI | Usage history store: per-day / per-model totals, local midnight, each request counted once (also across an app restart), token-weighted speed, time served, atomic writes, corrupt or unreadable `usage.json`, dropping old days, threads; temp files only |
 | `tests\test_server_manager.py` | CI | Fake Strata on a random port: start/ready/timeout/lazy-load/adopt/busy+force/cancel/foreign-listener/launcher topology/launch from a parsed `.bat` (shows one real toast) |
 | `tests\test_detector.py` | Advisory | Real-system scan + dry run (asserts nothing protected is ever listed), synthetic graph rules, kill test on its own throwaway process only |
