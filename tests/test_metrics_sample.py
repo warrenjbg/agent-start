@@ -14,6 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import metrics_store as ms  # noqa: E402
+import text_util as tu  # noqa: E402
 from engines.base import LiveSample, MetricsPoller, MetricsSample, RequestEnd, RequestSample  # noqa: E402
 from metrics_store import MetricsStore, StrataPoller, strata_sample  # noqa: E402
 
@@ -124,11 +125,59 @@ def test_strata_sample_garbage() -> None:
           f"untrackable requests dropped, id 0 kept ({[r.key for r in s.requests]})")
 
 
+# ------------------------------------------------------------------------------------------ context indicator
+def test_context_indicator() -> None:
+    d = doc([req(1)], live={"state": "reading", "prompt_tokens": 512920, "prompt_read": 8284,
+                            "prompt_total": 512920}, engine={"model": "m", "max_context": 1048576})
+    s = strata_sample(d)
+    check(s.context_tokens == 512920 and s.context_window == 1048576,
+          f"busy live -> the running prompt's size; window from engine.max_context ({s.context_tokens})")
+    s = strata_sample(doc([req(1)], live={"state": "generating", "prompt_total": 40000},
+                          engine={"model": "m", "max_context": 524288}))
+    check(s.context_tokens == 40000, "busy without prompt_tokens -> prompt_total (the 512K twin's window)")
+    s = strata_sample(doc([req(1, prompt_tokens=30366, prompt_total=30366),
+                           req(2, prompt_tokens=512166, prompt_total=512166)],
+                          live={"state": "idle"}, engine={"model": "m", "max_context": 1048576}))
+    check(s.context_tokens == 512166, f"idle -> the newest finished request's prompt size ({s.context_tokens})")
+    s = strata_sample(doc([], live={"state": "idle"}, engine={"model": "m", "max_context": 1048576}))
+    check(s.context_tokens is None and s.context_window == 1048576,
+          "idle with no history -> tokens None, window still known")
+    s = strata_sample(doc([req(1, prompt_tokens=1500)], live={"state": "generating", "phase": "thinking"},
+                          engine={"model": "m"}))
+    check(s.context_tokens == 1500 and s.context_window is None,
+          "busy live without prompt fields -> newest request; missing max_context -> window None")
+    s = strata_sample({"engine": "x", "live": 5, "requests": "x"})
+    check(s.context_tokens is None and s.context_window is None, "junk everywhere -> no context figures, no raise")
+    st = MetricsStore()
+    st.ingest(doc([req(1)], live={"state": "reading", "prompt_tokens": 512920},
+                  engine={"model": "m", "max_context": 1048576}))
+    check(st.context_readout() == (512920, 1048576), f"store: readout after ingest ({st.context_readout()})")
+    st.ingest(doc([], live={"state": "idle"}, engine={"model": "other", "max_context": 524288}))
+    check(st.context_readout() is None, "a model change resets the store: readout None until the next poll fills it")
+    st.ingest(doc([], live={"state": "idle"}, engine={"model": "other", "max_context": 524288}))
+    check(st.context_readout() is None, "window known but nothing has run: readout stays None")
+    st.ingest(doc([req(1, prompt_tokens=300000)], live={"state": "idle"},
+                  engine={"model": "other", "max_context": 524288}))
+    check(st.context_readout() == (300000, 524288), "the next poll fills it: 300K of the 512K twin")
+    st.reset()
+    check(st.context_readout() is None, "reset clears both figures")
+    check(tu.fmt_tokens(512920) == "513K" and tu.fmt_tokens(524288) == "524K" and tu.fmt_tokens(1048576) == "1M"
+          and tu.fmt_tokens(1500000) == "1.5M" and tu.fmt_tokens(999) == "999" and tu.fmt_tokens(None) == "?",
+          "fmt_tokens: K/M rounding")
+    check(tu.context_level(0.5) == "normal" and tu.context_level(0.6) == "amber"
+          and tu.context_level(0.8) == "amber" and tu.context_level(0.81) == "red" and tu.context_level(None) == "normal",
+          "context_level: amber from 60%, red above 80%")
+    check(tu.context_readout(512920, 1048576) == "Context: 513K / 1M (49%)",
+          f"the readout string ({tu.context_readout(512920, 1048576)})")
+    check(tu.context_readout(None, 1048576) is None and tu.context_readout(512920, None) is None
+          and tu.context_readout(512920, 0) is None, "missing or zero window -> no readout")
+
+
 # ------------------------------------------------------------------------------------------ ingest equivalence
 def _snap(st: MetricsStore) -> tuple:
     return (dict(st.live), st.live_state, st.live_decode, st.live_prompt, st.hw_vram, st.polls, st.model, len(st),
             st.decode_series(), st.prompt_series(), list(st._reqs.items()), st.activity(), st._read_prev,
-            st._read_seen, st._read_fresh)
+            st._read_seen, st._read_fresh, st.context_tokens, st.context_window)
 
 
 def _sequence() -> list[tuple[dict | None, float | None]]:
@@ -423,7 +472,8 @@ def test_engine_wiring() -> None:
 
 
 def main() -> int:
-    for fn in (test_strata_sample_mapping, test_strata_sample_garbage, test_ingest_equivalence, test_neutral_sample,
+    for fn in (test_strata_sample_mapping, test_strata_sample_garbage, test_context_indicator,
+               test_ingest_equivalence, test_neutral_sample,
                test_activity_tool_keys, test_poller, test_engine_wiring):
         print(f"-- {fn.__name__}")
         try:

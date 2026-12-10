@@ -154,6 +154,24 @@ def _prompt_read(req: dict[str, Any]) -> int | None:
     return max(0, total - (_count(req.get("reused")) or 0))
 
 
+def _context_used(live: Any, reqs: Any) -> int | None:
+    """How much context the engine holds right now (tokens): the running request's prompt size while a request is
+    busy (`live.prompt_tokens` - the figure the engine log's "prompt N tokens" line reports), else the newest
+    finished request's prompt size, the KV the engine still holds between turns. None = nothing known yet
+    (a server that just came up, or one that does not report prompt sizes)."""
+    if isinstance(live, dict) and live.get("state") in ("reading", "generating"):
+        n = _count(live.get("prompt_tokens"), live.get("prompt_total"))
+        if n is not None:
+            return n
+    if isinstance(reqs, list):                              # Strata lists the newest finished request first
+        for req in reqs:
+            if isinstance(req, dict):
+                n = _count(req.get("prompt_tokens"), req.get("prompt_total"))
+                if n is not None:
+                    return n
+    return None
+
+
 def strata_sample(doc: Any) -> MetricsSample | None:
     """One Strata GET /metrics JSON document -> MetricsSample (None for a non-dict). Pure; never raises on junk.
 
@@ -185,7 +203,9 @@ def strata_sample(doc: Any) -> MetricsSample | None:
         live=_strata_live(doc.get("live")),
         clock=_num(doc.get("time")),
         vram_mb=(used / _MB, total / _MB) if used is not None and total and total > 0 else None,
-        last_end=strata_request_end(end.get("phase"), end.get("tool")) if isinstance(end, dict) else None)
+        last_end=strata_request_end(end.get("phase"), end.get("tool")) if isinstance(end, dict) else None,
+        context_tokens=_context_used(doc.get("live"), reqs),
+        context_window=_count(engine.get("max_context")) if isinstance(engine, dict) else None)
 
 
 # ------------------------------------------------------------------------------------------------ neutral store
@@ -205,6 +225,8 @@ class MetricsStore:
         self.live_prompt: float | None = None
         self.model: str | None = None
         self.hw_vram: tuple[float, float] | None = None      # (used MB, total MB) as the engine reports the GPU
+        self.context_tokens: int | None = None               # context the engine holds right now (tokens)
+        self.context_window: int | None = None               # the engine's context window (its reported max_context)
         self.polls = 0
         self._read_prev: tuple[float, float, float] | None = None      # (clock, prompt_read, prompt_total)
         self._read_seen: tuple[float | None, float | None] | None = None  # (prompt_read, prompt_total) of the last
@@ -215,6 +237,7 @@ class MetricsStore:
         self._reqs.clear()
         self.polls = 0
         self.model = None
+        self.context_tokens = self.context_window = None
         self.clear_live()
 
     def clear_live(self) -> None:
@@ -259,6 +282,8 @@ class MetricsStore:
         added = sum(1 for k in new if k in self._reqs)
         self._ingest_live(sample.live, _num(sample.clock) if now is None else now)
         self.hw_vram = self._vram(sample.vram_mb)
+        self.context_tokens = sample.context_tokens
+        self.context_window = sample.context_window
         return added
 
     @staticmethod
@@ -332,6 +357,14 @@ class MetricsStore:
             return {"kind": "queued", "queued": queued, "frac": None, "read": None, "total": None, "tokens": None,
                     "rate": None, "phase": None, "tool_call": False, "tool": None}
         return None
+
+    def context_readout(self) -> tuple[int, int] | None:
+        """(context tokens the engine holds, its window) for the indicator, or None when it reports neither or
+        only one of them (engine off, a server without context figures, or nothing has run on it yet)."""
+        used, window = self.context_tokens, self.context_window
+        if used is None or window is None or window <= 0:
+            return None
+        return (used, window)
 
     def __len__(self) -> int:
         return len(self._reqs)

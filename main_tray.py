@@ -90,6 +90,9 @@ class AppTray:
         try:
             led = self.led.cget("fg_color")
             tip = f"{APP_TITLE} · {self.pill.cget('text')}" + (f" · {self._summary_text}" if self._summary_text else "")
+            ctx = self._context_readout()
+            if ctx:
+                tip += f" · {ctx}"               # the context indicator rides along while the engine serves
             label = self.toggle.cget("text")
             enabled = str(self.toggle.cget("state")) == "normal" and not label.endswith("…")
             key = (led, tip, label, enabled)

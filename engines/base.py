@@ -161,6 +161,9 @@ class MetricsSample:
     vram_mb   (used MB, total MB) as the engine sees the GPU, if it reports it
     last_end  set on the poll where a request was seen to have just finished AND the engine could tell how
               (needs CAP_REQUEST_END); otherwise None
+    context_tokens  the context the engine holds right now (tokens): the running request's prompt size while busy,
+                    the newest finished request's while idle; None = the engine does not report it
+    context_window  the engine's context window (the max_context it reports); None = unknown
     """
     model: str | None = None
     requests: tuple[RequestSample, ...] = ()
@@ -168,6 +171,8 @@ class MetricsSample:
     clock: float | None = None
     vram_mb: tuple[float, float] | None = None
     last_end: RequestEnd | None = None
+    context_tokens: int | None = None
+    context_window: int | None = None
 
 
 @dataclass(frozen=True)

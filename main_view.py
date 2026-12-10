@@ -25,7 +25,7 @@ import theme as T
 from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, PANELS, STARTING, STATS_GAP, STATS_MS, STOPPING,
                         WIDTH)
 from graphs import BarGraph, LineGraph, StatRow, fmt_rate
-from text_util import short as _short
+from text_util import context_level as _ctx_level, context_readout as _ctx_readout, short as _short
 
 log = logging.getLogger("agent_start")
 
@@ -353,7 +353,9 @@ class AppView:
         self.pill.configure(text=title)
         self.led.configure(fg_color=led)
         self._set_act_bar(frac)
-        self._set_status(summary, detail, color=color, link=link)
+        # the detail line carries the context indicator's warning colour unless a state warning already colours it
+        detail_color = self._context_color() if color == T.TEXT_2 else None
+        self._set_status(summary, detail, color=color, link=link, detail_color=detail_color)
         self._sync_tray()
 
     @staticmethod
@@ -396,6 +398,9 @@ class AppView:
 
     def _serving_line(self) -> str:
         parts = []
+        ctx = self._context_readout()
+        if ctx:
+            parts.append(ctx)
         if self._ready_mono is not None:
             mins = int((time.monotonic() - self._ready_mono) // 60)
             parts.append("Up <1 min" if mins < 1 else f"Up {mins} min" if mins < 60
@@ -404,6 +409,22 @@ class AppView:
         if series:
             parts.append(f"last reply {series[-1]:.0f} tok/s")
         return " · ".join(parts)
+
+    def _context_readout(self) -> str | None:
+        """'Context: 513K / 1M (49%)' while the engine reports its window and the context it holds, else None."""
+        m = getattr(self, "metrics", None)
+        ro = m.context_readout() if m is not None else None
+        return _ctx_readout(*ro) if ro else None
+
+    def _context_color(self) -> str | None:
+        """The context indicator's warning colour for the detail line: amber from 60% of the window, red above
+        80% (the engine rejects prompt + max_tokens before 100%); None while normal or unknown."""
+        m = getattr(self, "metrics", None)
+        ro = m.context_readout() if m is not None else None
+        if not ro:
+            return None
+        level = _ctx_level(ro[0] / ro[1])
+        return T.AMBER if level == "amber" else T.RED_TEXT if level == "red" else None
 
     def _gpu_fit_slow(self) -> bool:
         """Serving, and the model does not (or will not) fully fit on the GPU."""
@@ -458,14 +479,17 @@ class AppView:
             text = text[:-1]
         return text.rstrip(" ·,") + "…"
 
-    def _set_status(self, summary: str, detail: str = "", color: str = T.TEXT_2, link: bool = False) -> None:
-        """Status-line summary (short) + the detail line (shown when opened or when the state needs it)."""
+    def _set_status(self, summary: str, detail: str = "", color: str = T.TEXT_2, link: bool = False,
+                    detail_color: str | None = None) -> None:
+        """Status-line summary (short) + the detail line (shown when opened or when the state needs it).
+        detail_color overrides the detail line's colour: the context indicator warns there while the summary
+        keeps the state colour."""
         self._summary_text = summary or ""
         self.summary.configure(text=self._ellipsize(self._summary_text) if summary else "", text_color=color)
         self._detail_text = detail or ""
-        self._detail_color = color
+        self._detail_color = detail_color or color
         self._detail_link = bool(link and detail)
-        self.preview.configure(text=self._detail_text, text_color=color,
+        self.preview.configure(text=self._detail_text, text_color=self._detail_color,
                                font=self._detail_link_font if self._detail_link else self._detail_font,
                                cursor="hand2" if self._detail_link else "")
         self._layout()
@@ -477,6 +501,8 @@ class AppView:
             return True
         if time.monotonic() < self._note_until:
             return True
+        if st == ACTIVE and self._context_color() == T.RED_TEXT:
+            return True                             # the context indicator's red zone: show the number unasked
         return st == ACTIVE and (self.loaded is False or self._pending_launcher is not None or self._is_low_ram()
                                  or self._gpu_fit_slow())
 
