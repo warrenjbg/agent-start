@@ -22,7 +22,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol
 
 import psutil
 
@@ -59,6 +59,16 @@ IGNORED_SEGMENTS: frozenset[str] = frozenset({"_commonredist"})
 # Container folders that game_install_key may stop at (GOG Galaxy\\Games\\<Game>): go one level deeper.
 _GENERIC_FOLDERS: frozenset[str] = frozenset({"games", "common"})
 
+# Not everything under a game folder is a game (mod managers, map editors, dedicated servers, a game's own small
+# launcher). Before an install is reported, its processes must together hold GAME_MIN_RAM_MB of RAM: a real game
+# passes that within seconds of starting (graphics device, engine, first assets), a tool usually never does, and
+# turning the engine off only helps something that needs memory. RAM rather than "has a visible window" because
+# the watcher already measures it for every candidate on its own thread (no extra system call, none on the Tk
+# thread), and because tools have windows too. An install still below it QUALIFY_S after it started is reported
+# with small=True: the app then asks instead of turning the engine off.
+GAME_MIN_RAM_MB = 400.0
+QUALIFY_S = 30.0
+
 
 @dataclass
 class GameStart:
@@ -68,6 +78,7 @@ class GameStart:
     create_time: float
     exe: str
     ram_mb: float       # summed RSS of this install's reportable processes at report time
+    small: bool = False  # still below the RAM floor when its wait ran out: maybe not a game (ask, never turn off)
 
 
 # --------------------------------------------------------------------------------------------- pure helpers
@@ -173,6 +184,41 @@ def _exclusions(game_exclude: Iterable[str] | None) -> frozenset[str]:
     return frozenset(norm(n) for n in (game_exclude or ()) if isinstance(n, str) and n) | LAUNCHER_NAMES
 
 
+def _exclude_list(cfg: Mapping[str, Any] | None) -> list[str]:
+    v = cfg.get("game_exclude") if isinstance(cfg, Mapping) else None
+    return [n for n in v if isinstance(n, str) and n.strip()] if isinstance(v, (list, tuple)) else []
+
+
+def _exe_name(exe_name: str | None) -> str:
+    """The file name of an exe name or path ('C:\\x\\Tool.exe' -> 'Tool.exe'); '' when there is none."""
+    raw = str(exe_name or "").strip().strip('"').strip()
+    return os.path.basename(raw.replace("/", os.sep)).strip()
+
+
+def exclude_add(cfg: Mapping[str, Any], exe_name: str) -> dict:
+    """A copy of cfg whose "game_exclude" ("not a game" list) also names exe_name. Pure: cfg is not changed.
+
+    Only the file name is kept (a path is cut to it). Names match like every exclude: case-insensitive, '.exe'
+    optional, so a name already listed in any spelling is not added twice. A blank name changes nothing. The
+    caller puts the result's "game_exclude" into the live config and saves it; the watchers read it on their next
+    pass."""
+    out = dict(cfg) if isinstance(cfg, Mapping) else {}
+    cur = _exclude_list(cfg)
+    name = _exe_name(exe_name)
+    if name and norm(name) not in {norm(n) for n in cur}:
+        cur.append(name)
+    out["game_exclude"] = cur
+    return out
+
+
+def exclude_remove(cfg: Mapping[str, Any], exe_name: str) -> dict:
+    """A copy of cfg whose "game_exclude" no longer names exe_name in any spelling (case, '.exe', a path). Pure."""
+    out = dict(cfg) if isinstance(cfg, Mapping) else {}
+    key = norm(_exe_name(exe_name))
+    out["game_exclude"] = [n for n in _exclude_list(cfg) if not key or norm(n) != key]
+    return out
+
+
 def current_session_filter() -> Callable[[int], bool]:
     """pid -> True iff pid is in this process's terminal-services session (unknown session -> False)."""
     ours = session_id_of(os.getpid())
@@ -206,13 +252,17 @@ def baseline_keys(game_dirs: list[str], game_exclude: Iterable[str] = (), before
 def scan_once(baseline_keys: Iterable[str], game_dirs: list[str], game_exclude: Iterable[str],
               now: float, min_age_s: float, procs: Iterable | None = None, *,
               session_ok: Callable[[int], bool] | None = None,
-              pending: list | None = None, arm_time: float | None = None) -> list[GameStart]:
+              pending: list | None = None, arm_time: float | None = None,
+              min_ram_mb: float = 0.0, qualify_s: float = 0.0) -> list[GameStart]:
     """Games to report now: one GameStart per install key not in baseline_keys whose earliest live process
     is at least min_age_s old (now - create_time). Pure for fake procs (dicts with pid/name/exe/create_time
     and optional 'ram_mb' / 'proc').
 
     * arm_time (wall clock, like create_time): an install whose earliest dated process started at or before it
       is never reported - it was running before the watch began, whatever the baseline missed.
+    * min_ram_mb: an install whose live processes hold less RAM in total waits (counted as pending) until it does,
+      or until qualify_s more seconds than min_age_s have passed since its first process started; then it is
+      reported with small=True.
 
     * procs=None -> one real psutil snapshot, current-session filter by default.
     * Fake procs -> no session filter unless session_ok is given.
@@ -253,11 +303,17 @@ def scan_once(baseline_keys: Iterable[str], game_dirs: list[str], game_exclude: 
             alive.append((ct, info, title, ram))
         if not alive:
             continue
+        total = sum(a[3] for a in alive)
+        small = total < min_ram_mb
+        if small and now - min(d[0] for d in dated) < min_age_s + qualify_s:
+            if pending is not None:
+                pending.append(key)                        # maybe a game still loading: measure again next pass
+            continue
         ct, info, title, _ = alive[0]
         exe = str(info.get("exe"))
         name = info.get("name") or os.path.basename(exe)
         out.append(GameStart(name=name, title=title, pid=int(info["pid"]), create_time=ct, exe=exe,
-                             ram_mb=round(sum(a[3] for a in alive), 1)))
+                             ram_mb=round(total, 1), small=small))
     out.sort(key=lambda g: (g.create_time, g.pid))
     return out
 
@@ -319,8 +375,11 @@ class GameWatcher:
 
     def __init__(self, game_dirs: NameList, game_exclude: NameList = (), interval_s: float = 3.0,
                  on_game: Callable[[GameStart], None] | None = None, min_age_s: float = 2.0,
-                 co_scan: CoScanner | None = None) -> None:
+                 co_scan: CoScanner | None = None, min_ram_mb: float = GAME_MIN_RAM_MB,
+                 qualify_s: float = QUALIFY_S) -> None:
         self._dirs_src = game_dirs
+        self.min_ram_mb = max(0.0, float(min_ram_mb))
+        self.qualify_s = max(0.0, float(qualify_s))
         self._exclude_src = game_exclude
         self.interval_s = max(0.2, float(interval_s))
         self.min_age_s = max(0.0, float(min_age_s))
@@ -475,7 +534,8 @@ class GameWatcher:
                     self._seen = seen
                 log.info("game_watch: baseline %d game install(s)", len(seen))
             found = scan_once(seen, dirs, excl, time.time(), self.min_age_s, procs,
-                              session_ok=self._session_ok, pending=pending, arm_time=arm_time)
+                              session_ok=self._session_ok, pending=pending, arm_time=arm_time,
+                              min_ram_mb=self.min_ram_mb, qualify_s=self.qualify_s)
             for g in found:
                 key = install_of(g.exe, dirs)
                 with self._lock:
@@ -503,7 +563,8 @@ class GameWatcher:
             with self._lock:
                 if self._gen != gen or not self._armed or self._stop.is_set():
                     break
-            log.info("game_watch: game started: %s (%s, pid %d, %.0f MB)", g.title, g.name, g.pid, g.ram_mb)
+            log.info("game_watch: game started: %s (%s, pid %d, %.0f MB%s)", g.title, g.name, g.pid, g.ram_mb,
+                     ", below the game RAM floor" if g.small else "")
             cb = self.on_game
             if cb is not None:
                 try:

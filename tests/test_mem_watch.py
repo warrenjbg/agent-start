@@ -514,7 +514,7 @@ def test_shared_pass() -> None:
     section("7. one shared pass: game check + memory check, both orders")
     exe = STEAM + r"\Big Game\bin\biggame.exe"
     try:
-        gp = [{"pid": 500, "name": "biggame.exe", "exe": exe, "create_time": NOW + 1}]
+        gp = [{"pid": 500, "name": "biggame.exe", "exe": exe, "create_time": NOW + 1, "ram_mb": 8000.0}]
         avail = [9000.0]
         clock, gw, mw, games, reps = shared_setup(2.0, gp, {500: SysProc(10, NOW + 1, 1, 8000 * MB)}, avail)
         check("GameWatcher(co_scan=) attaches the memory check", mw._watcher is gw)

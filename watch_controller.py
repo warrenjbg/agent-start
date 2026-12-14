@@ -282,7 +282,13 @@ class WatchController:
         self.remember_target(title, src, "game")
         st = h.state()
         name = h.engine_name()
-        if st == STARTING and h.start_phase() == "server" and self.game_action == "off" and not h.exit_pending():
+        action = self.game_action
+        if action == "off" and getattr(src, "small", False) is True:
+            # below game_watch's RAM floor long after it started: maybe a tool in a game folder, not a game. The
+            # engine is never turned off for that by itself; the user is asked (the toast's button still works).
+            log.info("game started: %s holds only %.0f MB; asking instead of turning %s off", title, ram_mb, name)
+            action = "ask"
+        if st == STARTING and h.start_phase() == "server" and action == "off" and not h.exit_pending():
             log.info("game started during the load (%s): cancelling the start", title)
             h.toast(f"{name} start cancelled",
                     f"{_short(title, 40)} started, so {name} stopped loading and left the memory to it.", [])
@@ -299,8 +305,8 @@ class WatchController:
             return
         mb = h.engine_mb()
         free = f"~{mb / 1024:.0f} GB" if mb else "its memory"
-        log.info("game started while serving: %s (action: %s)", title, self.game_action)
-        if self.game_action == "off":
+        log.info("game started while serving: %s (action: %s)", title, action)
+        if action == "off":
             self.stop_for(title)                 # the stop's own toast says why
             return
         # ask: a real Windows toast (tray balloons are not shown on Windows 11, and during a full-screen game toasts
