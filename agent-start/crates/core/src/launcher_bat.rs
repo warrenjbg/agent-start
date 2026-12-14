@@ -6,7 +6,7 @@
 //!
 //! This crate does no I/O: every file-system or OS query (abspath, isfile, stat, reading the --config file, the
 //! drive type, environment variables, `shutil.which`) goes through [`BatFs`], which the caller supplies.
-//! Reading the .bat file (`read_bat_text` / `parse_bat`, the size limit) and `list_launchers` stay with the caller;
+//! Reading the .bat file and `list_launchers` stay with the caller ([`check_bat_path`] holds parse_bat's checks);
 //! the decoding step is [`decode_bat_bytes`].
 //!
 //! The regular expressions are hand-written matchers. `re.IGNORECASE` is matched exactly as Python's `re` does for
@@ -15,7 +15,13 @@
 //!
 //! Where this port differs from Python (inputs no launcher contains; each difference refuses or ignores more):
 //! - `\d` (`%N`, the python3.12 / -3.12 version forms), `str.isdigit()` (the handle number of `2>`, `>&1`) and
-//!   `int()` (--port) accept every Unicode decimal digit in Python; here only ASCII 0-9 are digits.
+//!   `int()` (--port) accept every Unicode decimal digit in Python; here only ASCII 0-9 are digits. Where that
+//!   would make this port read a line differently (a non-ASCII digit after '%', right before '>' / '<' or right
+//!   after '>&'), the line is refused (stricter than Python and cmd); elsewhere such a digit is plain text, so a
+//!   version form or a --port with one is refused.
+//! - The %VAR:~a,b% / %VAR:x=y% / !VAR! refusal also runs on the tokens (Python checks only the flat line, so
+//!   `serve\server.p""y !X!` slips through there).
+//! - Reading the file is the caller's: [`check_bat_path`] before the read, [`bat_text_from_bytes`] after it.
 //! - The --config JSON (model name) is read with serde_json: Python's json also accepts NaN / Infinity, numbers
 //!   beyond f64, lone surrogate escapes and nesting deeper than 128; for those this port uses the file name.
 //! - `configured_bat` / `same_launch`: a list or object in launcher_bat / strata_dir / launch_cwd is turned into its
@@ -1191,7 +1197,66 @@ pub fn model_name_for(config_path: Option<&str>, bat_path: &str, safe: bool, fs:
     if stem.to_lowercase().starts_with("run-") && stem.chars().count() > 4 { chars_after(stem, 4) } else { stem.into() }
 }
 
+/// A digit other than ASCII 0-9 (Unicode Nd and the other numeric chars Python's `isdigit()` accepts, e.g. '²').
+fn odd_digit(c: char) -> bool {
+    c.is_numeric() && !c.is_ascii_digit()
+}
+
+/// Stricter than Python and cmd: true when a non-ASCII digit follows '%' in the raw line (Python's `\d` reads
+/// `%٣` as an argument reference, this port would read a variable name), or stands right before '>' / '<' or
+/// right after '>&' in the raw or expanded line (Python's `isdigit()` takes it as a handle number).
+fn digit_trap(raw: &str, expanded: &str) -> bool {
+    let pct = |s: &str| s.chars().zip(s.chars().skip(1)).any(|(a, b)| a == '%' && odd_digit(b));
+    let redir = |s: &str| {
+        let c: Vec<char> = s.chars().collect();
+        (0..c.len()).any(|i| {
+            if matches!(c[i], '>' | '<') && i > 0 && odd_digit(c[i - 1]) {
+                return true;
+            }
+            if c[i] == '&' && c.get(i + 1).is_some_and(|n| odd_digit(*n)) {
+                let mut k = i;
+                while k > 0 && matches!(c[k - 1], ' ' | '\t') {
+                    k -= 1;
+                }
+                return k > 0 && c[k - 1] == '>';
+            }
+            false
+        })
+    };
+    pct(raw) || redir(raw) || redir(expanded)
+}
+
+/// What `parse_bat` checks before it reads the file: a .bat / .cmd name, in safe mode a vetted path (UNC, device
+/// paths, reserved names, non-fixed drives are refused before anything is read), and the 256 KB size limit (by
+/// `stat`; a file that cannot be stat'ed is left to the read, which fails). Call it before reading the file.
+pub fn check_bat_path(path: &str, safe: bool, fs: &dyn BatFs) -> Res<()> {
+    let lower = path.to_lowercase();
+    if !(lower.ends_with(".bat") || lower.ends_with(".cmd")) {
+        return fail("Choose a .bat file".into());
+    }
+    if safe {
+        require_safe(&fs.abspath(path), "Launcher", fs)?;
+    }
+    if fs.stat(path).is_some_and(|st| st.size > MAX_BAT_BYTES as u64) {
+        return fail(format!("{} is too large to be a launcher", basename(path)));
+    }
+    Ok(())
+}
+
+/// `read_bat_text` after the read: `raw` is the first MAX_BAT_BYTES + 1 bytes of the file; refuses a larger file,
+/// then decodes (see [`decode_bat_bytes`]).
+pub fn bat_text_from_bytes(raw: &[u8], path: &str, ansi: impl Fn(&[u8]) -> Option<String>) -> Res<String> {
+    if raw.len() > MAX_BAT_BYTES {
+        return fail(format!("{} is too large to be a launcher", basename(path)));
+    }
+    Ok(decode_bat_bytes(raw, ansi))
+}
+
 /// Parse the launcher text (bat_path gives %~dp0 and the starting directory).
+///
+/// Callers that read a file must call [`check_bat_path`] first (and read through [`bat_text_from_bytes`]): this
+/// function only sees text, so the extension, the size limit and safe mode's check of the .bat path BEFORE the read
+/// are theirs.
 ///
 /// safe: see the module docs - every path is vetted (string checks + the drive type) before any is touched.
 pub fn parse_bat_text(text: &str, bat_path: &str, safe: bool, fs: &dyn BatFs) -> Res<LauncherInfo> {
@@ -1211,7 +1276,12 @@ pub fn parse_bat_text(text: &str, bat_path: &str, safe: bool, fs: &dyn BatFs) ->
         if line.is_empty() || skip_re(line) {
             continue;
         }
+        let raw_line = line;
         let line = expand_vars(line, &bat_path, &variables, &cwd, fs);
+        if digit_trap(raw_line, &line) {
+            return fail(format!("{bat_name}: a digit other than 0-9 follows % or stands next to a redirection \
+                                 (> < >&); write it with 0-9"));
+        }
         let in_block = depth > 0;
         let mut cond_rest = false; // the rest of this line is an if / for / else body
         for (op, seg) in split_ops(&line, true) {
@@ -1288,6 +1358,13 @@ pub fn parse_bat_text(text: &str, bat_path: &str, safe: bool, fs: &dyn BatFs) ->
             let tokens = tokenize(&rest);
             if tokens.is_empty() {
                 continue;
+            }
+            // stricter than Python: the same check on the tokens, so quotes cannot hide "server.py"
+            // (python serve\server.p""y !X!)
+            let joined = tokens.join(" ");
+            if joined.to_lowercase().contains("server.py") && (joined.contains(EXPR_MARK) || has_delayed(&joined)) {
+                return fail(format!("{bat_name}: the launch line uses %VAR:~a,b%, %VAR:x=y% or !VAR!, which \
+                                     Agent Start does not evaluate; write the paths out instead"));
             }
             if is_python(&tokens[0]) {
                 if let Some(j) = &jumped
@@ -1809,6 +1886,89 @@ mod tests {
         apply_to_config(&mut old, &a);
         assert!(same_launch(&old, &a) && old["launch_cwd"] == json!(S) && old["user_whitelist"] == json!(["x.exe"]));
         assert_eq!(configured_bat(json!({"launcher_bat": "x.bat"}).as_object().unwrap()), None);
+    }
+
+    #[test]
+    fn non_ascii_digits_next_to_percent_or_redirections_are_refused() {
+        let launch = format!("\"{PYEXE}\" \"{SERVER}\"");
+        for text in [
+            // Python's \d reads %٣ as an argument reference (""); a variable-name reading would drop "-c x"
+            "python.exe %٣ -c x% serve\\server.py".to_string(),
+            format!("\"{PYEXE}\" %٣ -c x% \"{SERVER}\""),
+            format!("%٣ & goto skip%\n{launch}\n:skip"),
+            format!("%٣ & if 1==1 (%\n{launch}\n)"),
+            format!("{launch} ٣>nul"),
+            format!("{launch} ²>nul"),
+            format!("{launch} ٣<nul"),
+            format!("{launch} 2>&٣"),
+            format!("{launch} > &٣"),
+            format!("set H=٣\n{launch} %H%>nul"),
+        ] {
+            rejects(&text, "a digit other than 0-9");
+        }
+        // elsewhere such a digit is plain text
+        let ok = parse(&format!("{launch} --name ٣x")).unwrap();
+        assert_eq!(ok.argv.last().map(String::as_str), Some("٣x"));
+    }
+
+    #[test]
+    fn delayed_and_substring_expansions_are_refused_after_tokenizing_too() {
+        rejects(&format!("\"{PYEXE}\" serve\\server.p\"\"y !X!"), "does not evaluate");
+        rejects(&format!("set A=x\n\"{PYEXE}\" serve\\server.p\"\"y %A:~0,1%"), "does not evaluate");
+    }
+
+    /// FakeFs that counts the stat / read calls.
+    struct Counting(FakeFs, std::cell::Cell<usize>);
+
+    impl BatFs for Counting {
+        fn abspath(&self, p: &str) -> String {
+            self.0.abspath(p)
+        }
+        fn isfile(&self, p: &str) -> bool {
+            self.0.isfile(p)
+        }
+        fn drive_is_fixed(&self, l: char) -> bool {
+            self.0.drive_is_fixed(l)
+        }
+        fn env_var(&self, k: &str) -> Option<String> {
+            self.0.env_var(k)
+        }
+        fn which(&self, n: &str) -> Option<String> {
+            self.0.which(n)
+        }
+        fn stat(&self, p: &str) -> Option<FileStat> {
+            self.1.set(self.1.get() + 1);
+            self.0.stat(p)
+        }
+        fn read_file(&self, p: &str, m: usize) -> Option<Vec<u8>> {
+            self.1.set(self.1.get() + 1);
+            self.0.read_file(p, m)
+        }
+    }
+
+    #[test]
+    fn check_bat_path_runs_before_any_read() {
+        let mut big = world();
+        big.stat.insert(normcase(&normpath(r"C:\Strata\big.bat")),
+                        FileStat { regular: true, size: MAX_BAT_BYTES as u64 + 1, attributes: 0 });
+        big.stat.insert(normcase(&normpath(r"C:\Strata\edge.bat")),
+                        FileStat { regular: true, size: MAX_BAT_BYTES as u64, attributes: 0 });
+        let fs = Counting(big, std::cell::Cell::new(0));
+        assert_eq!(check_bat_path(r"C:\Strata\run.txt", false, &fs).unwrap_err().0, "Choose a .bat file");
+        let e = check_bat_path(r"\\evil\share\run.bat", true, &fs).unwrap_err();
+        assert_eq!(e.0, r"Launcher rejected (network (UNC) or device path): \\evil\share\run.bat");
+        let e = check_bat_path(r"\\?\C:\Strata\run.bat", true, &fs).unwrap_err();
+        assert!(e.0.starts_with("Launcher rejected"), "{e}");
+        assert!(check_bat_path(r"E:\x\run.bat", true, &fs).unwrap_err().0.contains("not on a local fixed drive"));
+        assert_eq!(fs.1.get(), 0, "nothing stat'ed or read for a refused path");
+        let e = check_bat_path(r"C:\Strata\big.bat", false, &fs).unwrap_err();
+        assert_eq!(e.0, "big.bat is too large to be a launcher");
+        assert!(check_bat_path(r"C:\Strata\edge.bat", true, &fs).is_ok());
+        assert!(check_bat_path(r"C:\Strata\RUN-X.CMD", true, &fs).is_ok());
+        assert!(check_bat_path(r"\\evil\share\run.bat", false, &fs).is_ok(), "only safe mode vets the path");
+        let raw = vec![b' '; MAX_BAT_BYTES + 1];
+        assert!(bat_text_from_bytes(&raw, r"C:\x\run.bat", |_| None).unwrap_err().0.contains("too large"));
+        assert_eq!(bat_text_from_bytes(b"\xef\xbb\xbfecho", r"C:\x\run.bat", |_| None).unwrap(), "echo");
     }
 }
 
