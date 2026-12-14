@@ -189,6 +189,43 @@ fn start_ram_worker(
     tx
 }
 
+#[cfg(debug_assertions)]
+fn review_cycle(ctl: Rc<RefCell<EngineCtl>>) -> Option<Timer> {
+    let home = std::env::var_os("AGENT_START_HOME").filter(|h| !h.is_empty())?;
+    if std::env::var("AGENT_START_REVIEW_CYCLE").ok().as_deref() != Some("1") {
+        return None;
+    }
+    let out = std::path::PathBuf::from(home).join("review_cycle.txt");
+    let t0 = Instant::now();
+    let mut step = 0;
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+        let mut c = ctl.borrow_mut();
+        let secs = t0.elapsed().as_secs_f64();
+        let line = format!("{secs:.1}s {:?} {:?} {:?} {:.0} MB\n", c.ui, c.model, c.note, c.engine_mb);
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(&out).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(line.as_bytes())
+        });
+        match (step, c.ui) {
+            (0, Ui::Idle) if t0.elapsed() > Duration::from_secs(2) => {
+                c.toggle();
+                step = 1;
+            }
+            (1, Ui::Serving) if c.engine_mb > 0.0 => {
+                c.toggle();
+                step = 2;
+            }
+            (2, Ui::Idle) => {
+                step = 3;
+                let _ = slint::quit_event_loop();
+            }
+            _ => {}
+        }
+    });
+    Some(timer)
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let mem = WinMemory;
@@ -328,6 +365,13 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     tick();
     let data_timer = Timer::default();
+
+    // Debug builds only (compiled out of release): AGENT_START_REVIEW_CYCLE=1 with AGENT_START_HOME set presses Turn
+    // on, waits for Ready, then presses Turn off, and writes each state to <home>\review_cycle.txt. For checking the
+    // window against a fake engine in a test folder; it never runs against the real data folder.
+    #[cfg(debug_assertions)]
+    let _review = review_cycle(ctl.clone());
+
     data_timer.start(TimerMode::Repeated, Duration::from_secs(1), tick);
 
     // keep the tray's icon and menu text in step with the state

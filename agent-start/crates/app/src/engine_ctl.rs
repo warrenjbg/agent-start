@@ -150,7 +150,7 @@ impl EngineCtl {
                         self.ui = Ui::Idle;
                         self.model = None;
                         self.engine_mb = 0.0;
-                        self.note = (r.ram_freed_mb > 0.0).then(|| format!("Freed {:.1} GB", r.ram_freed_mb / 1024.0));
+                        self.note = (r.ram_freed_mb >= 100.0).then(|| format!("Freed {:.1} GB", r.ram_freed_mb / 1024.0));
                     } else if r.error.as_deref() == Some("busy") {
                         self.ui = Ui::Serving;
                         self.busy_at = Some(Instant::now());
