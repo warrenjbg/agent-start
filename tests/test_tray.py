@@ -585,6 +585,26 @@ def test_close_requests() -> None:
         t.stop()
     check("stop() ends it; no on_lost", not th.is_alive() and not win32gui.IsWindow(hwnd) and not icon_alive(hwnd)
           and rec.count("lost") == 0)
+    # with on_end_session (the app's bounded, box-free save): it replaces on_quit for the session end
+    rec = Recorder()
+    ends: list[tuple[bool, str]] = []
+    t = make(rec, class_name=CLASS + "_endsess",
+             on_end_session=lambda final: ends.append((final, threading.current_thread().name)))
+    check("start (on_end_session)", t.start())
+    hwnd = t._hwnd
+    try:
+        r = win32gui.SendMessage(hwnd, tray.WM_QUERYENDSESSION, 0, 0)
+        check("WM_QUERYENDSESSION -> on_end_session(False) on the tray thread, still TRUE",
+              r == 1 and ends == [(False, "tray")], f"returned {r}, {ends}")
+        win32gui.PostMessage(hwnd, tray.WM_ENDSESSION, 0, 0)
+        check("WM_ENDSESSION(FALSE) -> nothing", sync(t) and len(ends) == 1)
+        win32gui.PostMessage(hwnd, tray.WM_ENDSESSION, 1, 0)
+        check("WM_ENDSESSION(TRUE) -> on_end_session(True), not on_quit",
+              wait_until(lambda: len(ends) == 2) and ends[-1][0] is True and rec.count("quit") == 0)
+        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+        check("WM_CLOSE still -> on_quit", wait_until(lambda: rec.count("quit") == 1))
+    finally:
+        t.stop()
 
 
 def test_post_failure() -> None:

@@ -27,6 +27,10 @@ THREADING RULES - READ BEFORE WIRING THIS INTO TK
   tray keeps retrying slowly; a later successful re-add makes is_running True again.
 * Window-close requests aimed at the hidden window (WM_CLOSE from taskkill without /F, an installer's Restart
   Manager, WM_ENDSESSION at logoff) call on_quit and never destroy the window; only stop() does that.
+* on_end_session(final: bool) (optional) replaces on_quit for the session end: called on the tray thread for
+  WM_QUERYENDSESSION (final False) and WM_ENDSESSION(TRUE) (final True), and it MAY block briefly (a bounded wait
+  for the app to save): Windows ends the process soon after the handler returns. WM_QUERYENDSESSION is never
+  vetoed either way.
 
 Behaviour: left click / double click -> on_open. Right click -> popup menu at the cursor:
     "Open <title>" (default, bold) | toggle item (hidden when label None, greyed when disabled) |
@@ -186,7 +190,8 @@ class TrayIcon:
                  on_toggle: Callable[[], None] | None, on_quit: Callable[[], None] | None,
                  class_name: str = "AgentStartTray", on_lost: Callable[[], None] | None = None,
                  on_switch: Callable[[str], None] | None = None,
-                 on_balloon_click: Callable[[str | None], None] | None = None) -> None:
+                 on_balloon_click: Callable[[str | None], None] | None = None,
+                 on_end_session: Callable[[bool], None] | None = None) -> None:
         self.title = str(title)
         self.icon_png = icon_png
         self.on_open = on_open
@@ -195,6 +200,7 @@ class TrayIcon:
         self.on_lost = on_lost
         self.on_switch = on_switch                # (key) on the tray thread
         self.on_balloon_click = on_balloon_click  # (key | None) on the tray thread; None -> on_open
+        self.on_end_session = on_end_session      # (final) on the tray thread; None -> on_quit at WM_ENDSESSION
         self.class_name = class_name          # base name; each run registers "<base>_<pid>_<n>" (see _run_class)
         # Seconds during which a second left-click "up" is folded into the first (a double click = 2 ups).
         self.open_debounce_s = max(0.2, min(win32gui.GetDoubleClickTime() / 1000.0, 0.8))
@@ -865,9 +871,14 @@ class TrayIcon:
                 self._call("on_quit", self.on_quit)
                 return 0
             if msg == WM_QUERYENDSESSION:
+                if self.on_end_session is not None:        # save now, without asking anything (bounded)
+                    self._call("on_end_session", self.on_end_session, False)
                 return 1                                   # never veto logoff / shutdown / Restart Manager
             if msg == WM_ENDSESSION:
-                if wparam:                                 # the session (or a Restart Manager close) is happening
+                if wparam and self.on_end_session is not None:
+                    log.info("tray: WM_ENDSESSION (lParam 0x%x) -> on_end_session", lparam & 0xFFFFFFFF)
+                    self._call("on_end_session", self.on_end_session, True)
+                elif wparam:                               # the session (or a Restart Manager close) is happening
                     log.info("tray: WM_ENDSESSION (lParam 0x%x) -> on_quit", lparam & 0xFFFFFFFF)
                     self._call("on_quit", self.on_quit)
                 return 0

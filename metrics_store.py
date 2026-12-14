@@ -154,22 +154,34 @@ def _prompt_read(req: dict[str, Any]) -> int | None:
     return max(0, total - (_count(req.get("reused")) or 0))
 
 
+CONTEXT_RECENT_S = 120.0      # finished requests this close to the newest one count toward the held context
+
+
 def _context_used(live: Any, reqs: Any) -> int | None:
-    """How much context the engine holds right now (tokens): the running request's prompt size while a request is
-    busy (`live.prompt_tokens` - the figure the engine log's "prompt N tokens" line reports), else the newest
-    finished request's prompt size, the KV the engine still holds between turns. None = nothing known yet
-    (a server that just came up, or one that does not report prompt sizes)."""
+    """An ESTIMATE of the context the engine holds (tokens): the largest prompt + output of the running request
+    (while one is busy) and of the requests that finished within CONTEXT_RECENT_S of the newest finished one.
+
+    /metrics does not say what the KV cache holds. An agent's main conversation is the large request; the small
+    side requests it sends in between (titles, summaries) must not make the figure drop from 490K to 2K, so the
+    maximum over that recent window is taken, not the newest request alone. The window is measured from the newest
+    finished request (not from now), so the figure stays while the engine idles with that conversation loaded.
+    None = nothing known yet (a server that just came up, or one that does not report prompt sizes)."""
+    best: int | None = None
     if isinstance(live, dict) and live.get("state") in ("reading", "generating"):
         n = _count(live.get("prompt_tokens"), live.get("prompt_total"))
         if n is not None:
-            return n
-    if isinstance(reqs, list):                              # Strata lists the newest finished request first
-        for req in reqs:
-            if isinstance(req, dict):
-                n = _count(req.get("prompt_tokens"), req.get("prompt_total"))
-                if n is not None:
-                    return n
-    return None
+            best = n + (_count(live.get("generated")) or 0)
+    done = [r for r in reqs if isinstance(r, dict)] if isinstance(reqs, list) else []
+    times = [t for t in (_num(r.get("time")) for r in done) if t is not None]
+    newest = max(times) if times else None
+    for i, req in enumerate(done):                          # Strata lists the newest finished request first
+        t = _num(req.get("time"))
+        recent = (t is not None and newest - t <= CONTEXT_RECENT_S) if newest is not None else i == 0
+        n = _count(req.get("prompt_tokens"), req.get("prompt_total"))
+        if recent and n is not None:
+            n += _count(req.get("engine_generated"), req.get("output_tokens")) or 0
+            best = n if best is None else max(best, n)
+    return best
 
 
 def strata_sample(doc: Any) -> MetricsSample | None:
@@ -209,6 +221,13 @@ def strata_sample(doc: Any) -> MetricsSample | None:
 
 
 # ------------------------------------------------------------------------------------------------ neutral store
+def context_visible(state: str | None, metrics_fails: int) -> bool:
+    """Whether the context indicator may be shown at all (the tray tooltip, the serving detail line and its red-zone
+    forcing): only while the engine serves (state "ACTIVE") and its latest poll answered. Off, stopping or not
+    answering, the last figure would be stale."""
+    return state == "ACTIVE" and not metrics_fails
+
+
 class MetricsStore:
     """Accumulated per-request speeds + the live values of the latest poll. Main-thread only (no locking).
 
@@ -237,10 +256,12 @@ class MetricsStore:
         self._reqs.clear()
         self.polls = 0
         self.model = None
-        self.context_tokens = self.context_window = None
         self.clear_live()
 
     def clear_live(self) -> None:
+        """Forget what the latest poll said (a failed poll, the engine stopped): the live state and rates, the
+        engine's VRAM figure and the context it holds - none of them may outlive the poll that reported them."""
+        self.context_tokens = self.context_window = None
         self.live_state = None
         self.live = {}
         self.live_decode = None

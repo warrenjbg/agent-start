@@ -9,6 +9,8 @@ import gc
 import os
 import sys
 import threading
+import time
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -264,6 +266,294 @@ def test_reopen_keeps_what_was_not_started() -> None:
         app.destroy()
 
 
+def test_turn_on_stops_reopen() -> None:
+    """Review finding: Turn on while the apps closed for the engine are still being reopened stops the reopening
+    before the next app (they would take back the RAM the load needs); the rest stay pending for the next Turn off
+    and no Reopen offer is put over the start."""
+    app, det, ep = U.new_app()
+    orig = (reopen.load_pending, reopen.classify, reopen.reopen, reopen.save_pending, reopen.clear_pending)
+    saved: list[list[str]] = []
+    seen: dict = {}
+    try:
+        recs = [reopen.LaunchRecord(name=n, exe=f"C:\\Apps\\{n}.exe") for n in ("a", "b", "c")]
+        reopen.load_pending = lambda *a, **k: list(recs)
+        reopen.classify = lambda records: (list(recs), [], [])
+        reopen.save_pending = lambda rs: saved.append([r.name for r in rs])
+        reopen.clear_pending = lambda: saved.append([])
+
+        def slow(records, stop_evt=None, **k):           # 'a' started, then waits before 'b' (the stagger)
+            seen["evt"] = stop_evt
+            stopped = stop_evt is not None and stop_evt.wait(5.0)
+            rest = {"ok": False, "reason": "cancelled", "status": "cancelled"} if stopped else \
+                {"ok": True, "reason": "started", "status": "started"}
+            return [{"name": "a", "ok": True, "reason": "started", "status": "started"},
+                    dict(rest, name="b"), dict(rest, name="c")]
+        reopen.reopen = slow
+        app._reopen_stop = threading.Event()             # as _on_stopped does for each reopen run
+        app._reopening = True
+        app._run_worker("t-reopen", app._reopen_worker, True)
+        check(U.pump_until(app, lambda: "evt" in seen, 3.0), "the reopen run is under way")
+        n = len(ep.start_calls)
+        app.turn_on(skip_sweep=True)
+        check(seen["evt"] is not None and seen["evt"].is_set() and not app._stop_evt.is_set(),
+              "Turn on sets this reopen run's stop event (not the app's)")
+        check(U.pump_until(app, lambda: not app._reopening, 5.0), "the reopen run ends")
+        check(saved == [["b", "c"]], f"the apps not reopened yet stay pending ({saved})")
+        check(app._reopen_offer == [] and app.state_name == main.STARTING and len(ep.start_calls) == n + 1,
+              f"no Reopen offer over the start; the start goes on ({app._reopen_offer}, {app.state_name})")
+        fresh = app._reopen_stop
+        app._reopen_done([], [{"name": "late", "exe": "C:\\x.exe"}])
+        check(app._reopen_offer == [], "an offer that arrives while not idle is not set")
+        check(fresh is app._reopen_stop, "the run's event is replaced only when the next reopen run begins")
+    finally:
+        (reopen.load_pending, reopen.classify, reopen.reopen, reopen.save_pending, reopen.clear_pending) = orig
+        app.destroy()
+
+
+def test_system_reads_off_the_tk_thread() -> None:
+    """Review finding: the port probe + process scan behind a pending launcher, the launcher-file parsing of the
+    automatic model-menu refresh and the pending-reopen file read no longer run on the Tk thread."""
+    app, det, ep = U.new_app()
+    tk_thread = threading.current_thread()
+    asked: list[str] = []
+    real = (ep.is_running, ep.protected_pids, app.engine.apply_launcher, reopen.load_pending)
+    applied: list = []
+    try:
+        ep.is_running = lambda: (asked.append(threading.current_thread().name), real[0]())[1]
+        ep.protected_pids = lambda: (asked.append(threading.current_thread().name), {4242})[1]
+        app.engine.apply_launcher = lambda cfg, info: applied.append(info.file_name)
+        info = SimpleNamespace(file_name="run-x.bat", path=r"C:\x\run-x.bat", model_name="m", port=8081,
+                               summary=lambda: "m · port 8081")
+        # 1. IDLE with a pending launcher: asked on a worker, applied when the answer lands
+        app._pending_launcher = info
+        app._set_state("ERROR")
+        check(not applied and app._pending_launcher is info, "nothing applied inside _set_state itself")
+        check(U.pump_until(app, lambda: bool(applied), 3.0) and app._pending_launcher is None
+              and asked and tk_thread.name not in asked, f"asked on a worker, then applied ({asked}, {applied})")
+        # 2. a stale answer (the state changed meanwhile) is dropped; Strata on the old port: it waits
+        applied.clear()
+        app._pending_launcher = info
+        app._set_state("IDLE")
+        app._state_seq += 1                               # as if the state changed before the answer landed
+        U.pump(app, 0.5)
+        check(not applied and app._pending_launcher is info, "an answer for an earlier state is not used")
+        ep.status_value = U.active_status()
+        app._set_state("ERROR")
+        U.pump(app, 0.5)
+        check(not applied and app._pending_launcher is info, "Strata on the old port: the launcher waits")
+        ep.status_value = dict(U.IDLE_STATUS)
+        # 3. a stop that released the port applies it at once, without asking
+        asked.clear()
+        app.state_name = main.STOPPING
+        app._set_state(main.IDLE, port_free=True)
+        check(applied == ["run-x.bat"] and app._pending_launcher is None and not asked,
+              f"a released stop: applied at once, nothing probed ({asked})")
+        # 4. Turn on with a launcher still pending: the check runs on a worker, the scan follows its answer
+        applied.clear()
+        asked.clear()
+        app._pending_launcher = info
+        app.turn_on(skip_sweep=True)
+        check(app.state_name == main.STARTING and not applied and not asked, "Turn on returns before the check")
+        check(U.pump_until(app, lambda: bool(applied), 3.0) and tk_thread.name not in asked,
+              f"...which runs on a worker; applied before the start ({asked})")
+        app._start_token += 1
+        app._start_phase = None
+        app._set_state("IDLE")
+        U.pump(app, 0.3)
+        # 5. the automatic model-menu refresh parses on a worker; an older answer never overwrites a newer one
+        parsed: list[str] = []
+        real_list = main._launcher_list
+        main._launcher_list = lambda eng, cfg, found: (parsed.append(threading.current_thread().name),
+                                                       ([("a  ·  run-a.bat", "a"), ("b  ·  run-b.bat", "b")], {}))[1]
+        try:
+            app._launchers = []
+            app._refresh_launchers(wait=False)
+            seq = app._launchers_seq
+            check(app._launchers == [], "wait=False returns before the list is read")
+            check(U.pump_until(app, lambda: len(app._launchers) == 2, 3.0) and parsed and tk_thread.name not in parsed,
+                  f"read on a worker ({parsed})")
+            app._launchers_seq = seq + 5                  # a newer request: the late answer must be dropped
+            app._launchers = []
+            app._refresh_launchers(wait=False)
+            app._launchers_seq += 1
+            U.pump(app, 0.5)
+            check(app._launchers == [], "a stale list answer is dropped")
+        finally:
+            main._launcher_list = real_list
+        # 6. idle auto-off and a game stop say whether closed apps wait without reading state.json
+        def no_read(*a, **k):
+            raise AssertionError("state.json read on the Tk thread")
+        reopen.load_pending = no_read
+        app._reopen_pending = True
+        U.to_active(app, ep)
+        app._busy_activity = lambda: None
+        app._metrics_fails = 0
+        check(app._idle_off(30) and app._stop_toast is None and "(Reopen)" in str(ep.next_toast or ""),
+              f"idle auto-off: the toast names the waiting apps, no file read ({getattr(ep, 'next_toast', None)!r})")
+        del app._busy_activity
+    finally:
+        ep.is_running, ep.protected_pids, app.engine.apply_launcher, reopen.load_pending = real
+        app._pending_launcher = None
+        app.destroy()
+
+
+def test_cancel_start_waits_for_the_arm() -> None:
+    """Review finding: cancelling a start (a game started) while the start dialog has only just opened must not
+    close it in its first 0.4 s; it closes once armed, and its late answer does not touch a newer dialog."""
+    app, det, ep = U.new_app()
+    real_arm = sweep_dialog.ARM_S
+    try:
+        sweep_dialog.ARM_S = 0.4
+        app.turn_on()
+        check(U.pump_until(app, lambda: isinstance(app.dialog, sweep_dialog.SweepDialog), 3.0), "the start dialog")
+        dlg = app.dialog
+        dlg._armed_at = time.monotonic() + 0.4                  # as if it had just opened
+        app.cancel_start()
+        check(app.state_name == main.IDLE and not dlg._decided and dlg.winfo_exists(),
+              "cancelled at once, but the fresh dialog is not closed inside its first 0.4 s")
+        newer = SimpleNamespace(winfo_exists=lambda: True, lift=lambda: None, focus_force=lambda: None)
+        app.dialog = newer                                       # e.g. a dialog opened meanwhile
+        check(U.pump_until(app, lambda: dlg._decided, 2.0), "it closes once armed")
+        U.pump(app, 0.2)
+        check(app.dialog is newer, "its late answer leaves the newer dialog alone")
+        app.dialog = None
+    finally:
+        sweep_dialog.ARM_S = real_arm
+        app.destroy()
+
+
+def test_dialog_does_not_hide_a_dead_engine() -> None:
+    """Review finding: with a dialog open the monitor's readings were ignored, so an engine that crashed under
+    Settings kept saying Serving; and the engine switch assumed Settings closed when it was asked to."""
+    app, det, ep = U.new_app()
+    alive = [True]
+    closes = [0]
+
+    def close() -> None:                                     # the first close is deferred (still arming)
+        closes[0] += 1
+        if closes[0] >= 2:
+            alive[0] = False
+    fake = SimpleNamespace(winfo_exists=lambda: alive[0], close=close, lift=lambda: None, focus_force=lambda: None)
+    try:
+        U.to_active(app, ep)
+        app.dialog = fake
+        app.on_status(U.active_status(model="other-model"))
+        check(app.state_name == main.ACTIVE and app.model_id != "other-model",
+              "under a dialog a serving engine's changes still wait for it")
+        app.on_status(dict(U.IDLE_STATUS))
+        app.on_status(dict(U.IDLE_STATUS))
+        check(app.state_name == main.IDLE, f"...but an engine that went away is shown as off ({app.state_name})")
+        saves: list = []
+        app._engine_switch_save = lambda: saves.append(1)
+        app._switch_to, app._switch_at = "llama_cpp", time.monotonic()
+        app._engine_switch_begin()
+        check(not saves and closes[0] == 1, "Settings did not close yet: the switch waits for it")
+        check(U.pump_until(app, lambda: bool(saves), 3.0) and closes[0] >= 2, "it goes on once Settings has closed")
+    finally:
+        app.dialog = None
+        app._switch_to = None
+        del app._engine_switch_save
+        app.destroy()
+
+
+def test_launcher_save_is_one_locked_update() -> None:
+    """Review finding: saving a launcher did load -> change -> save of config.json by hand, so a save by another
+    thread in between was overwritten. It now goes through config_store.update (one locked step), on a worker."""
+    app, det, ep = U.new_app()
+    calls: list = []
+    got: list = []
+    had = hasattr(config_store, "update")
+    real_update = getattr(config_store, "update", None)
+
+    def update(fn, **k):
+        disk = {"other_key": "kept"}
+        fn(disk)
+        calls.append((disk, threading.current_thread().name))
+        return disk
+    config_store.update = update
+    info = SimpleNamespace(path="run-x.bat", file_name="run-x.bat")
+    try:
+        app.engine.apply_launcher = lambda d, i: d.update(launcher_bat=i.path)
+        app._launcher_saved = lambda *a: got.append(a)
+        app.save_launcher(info, lambda err: None)
+        check(U.pump_until(app, lambda: bool(got), 3.0), "the save reports back")
+        check(len(calls) == 1 and calls[0][0] == {"other_key": "kept", "launcher_bat": "run-x.bat"}
+              and calls[0][1] != "MainThread", f"one config_store.update, on a worker, keeps the other keys ({calls})")
+        check(got and got[0][1] is None, f"no error ({got[:1]})")
+    finally:
+        if had:
+            config_store.update = real_update
+        else:
+            del config_store.update
+        del app.engine.apply_launcher
+        del app._launcher_saved
+        app.destroy()
+
+
+def test_not_a_game_button() -> None:
+    """The game toast's "Not a game" button (agentstart://not-game): a fresh alert's exe goes on the not-a-game list,
+    live and in config.json (one config_store.update on a worker); a stale one only opens the window."""
+    app, det, ep = U.new_app()
+    calls: list = []
+    had = hasattr(config_store, "update")
+    real_update = getattr(config_store, "update", None)
+
+    def update(fn, **k):
+        disk = {"game_exclude": ["Other.exe"], "port": 1}
+        fn(disk)
+        calls.append((disk, threading.current_thread().name))
+        return disk
+    config_store.update = update
+    try:
+        U.to_active(app, ep)
+        app.cfg["game_exclude"] = []
+        app.watch.game_alert = (time.monotonic(), app._start_token, "ModTool", "game", "ModTool.exe")
+        app.not_game_requested()
+        check(app.cfg["game_exclude"] == ["ModTool.exe"] and app.watch.game_alert is None,
+              f"live list has it, the alert is dropped ({app.cfg['game_exclude']})")
+        check(U.pump_until(app, lambda: bool(calls), 3.0) and calls[0][1] != "MainThread"
+              and calls[0][0] == {"game_exclude": ["Other.exe", "ModTool.exe"], "port": 1},
+              f"saved on a worker, added to what is on disk ({calls})")
+        check("ModTool" in U.status(app) and "not treated as a game" in U.status(app), f"said so ({U.status(app)!r})")
+        app.watch.game_alert = (time.monotonic(), app._start_token + 9, "Doom", "game", "Doom.exe")
+        app.not_game_requested()
+        U.pump(app, 0.3)
+        check(len(calls) == 1 and "Doom.exe" not in app.cfg["game_exclude"], "another session's toast: nothing")
+    finally:
+        if had:
+            config_store.update = real_update
+        else:
+            del config_store.update
+        app.destroy()
+
+
+def test_hung_own_engine_offers_turn_off() -> None:
+    """Review finding (kill path): our own spawned engine alive but not answering made status() say idle, so the
+    window offered Turn on (which the supervisor refuses) instead of Turn off (which it accepts)."""
+    app, det, ep = U.new_app()
+    alive = [True]
+    ep.own_spawn_alive = lambda: alive[0]
+    try:
+        ep.status_value = dict(U.IDLE_STATUS)
+        check(U.pump_until(app, lambda: app.state_name == main.ACTIVE, 4.0),
+              f"our engine alive but silent: not shown as off ({app.state_name})")
+        check(app.loaded is False and app.toggle.cget("text") == "Turn off" and "not answering" in U.status(app),
+              f"shown as loading, the button offers Turn off, the line says why ({U.status(app)!r})")
+        n = len(ep.stop_calls)
+        app._toggle_at = 0.0
+        app.on_toggle()
+        check(U.pump_until(app, lambda: len(ep.stop_calls) > n, main.IDLE_GRACE_S + 3), "Turn off stops it")
+        alive[0] = False                                     # the stop ended it
+        U.fire(ep.stop_calls[-1][0], U.stop_result())
+        check(U.pump_until(app, lambda: app.state_name == main.IDLE, 4.0) and app.toggle.cget("text") == "Turn on",
+              f"gone: off again ({app.state_name})")
+        U.pump(app, 1.5)
+        check(app.state_name == main.IDLE, "a dead engine stays off")
+    finally:
+        del ep.own_spawn_alive
+        app.destroy()
+
+
 # ------------------------------------------------------------------------------------------------ sweep dialog
 def test_sweep_dialog_clicks() -> None:
     app, det, ep = U.new_app()
@@ -295,7 +585,11 @@ def test_sweep_dialog_clicks() -> None:
 def run() -> int:
     for t in (test_memory_watch_arming, test_tick_collects_after_an_error, test_ready_status_off_the_tk_thread,
               test_switch_waits_for_pending_stop, test_switch_restarts_after_reopen,
-              test_reopen_keeps_what_was_not_started, test_sweep_dialog_clicks):
+              test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen,
+              test_system_reads_off_the_tk_thread, test_cancel_start_waits_for_the_arm,
+              test_dialog_does_not_hide_a_dead_engine, test_launcher_save_is_one_locked_update, test_not_a_game_button,
+              test_hung_own_engine_offers_turn_off,
+              test_sweep_dialog_clicks):
         print(f"-- {t.__name__}")
         try:
             t()

@@ -126,7 +126,7 @@ class WatchController:
         self.game_queued: tuple[str, float] | None = None   # a game started while the engine was still loading
         self.mem_queued: tuple[str, float] | None = None    # reported while a dialog / box was open
         self._requeue_at: float | None = None    # deliver_queued: a re-queued alert keeps its first queue time
-        self.game_alert: tuple | None = None     # (monotonic, start token, title[, "memory"]): last "Ask me"
+        self.game_alert: tuple | None = None     # (monotonic, token, title[, "memory" | "game", exe]): last "Ask me"
         self.resume_targets: dict[str, Any] = {}             # alert title -> ResumeTarget (what to watch for)
         self.resume_alert: tuple[float, str] | None = None   # (monotonic, title) of the last "closed" toast
         self.resume_auto_at: dict[str, float] = {}           # title -> monotonic time of its automatic turn-on
@@ -391,8 +391,11 @@ class WatchController:
             return
         # ask: a real Windows toast (tray balloons are not shown on Windows 11, and during a full-screen game toasts
         # wait in the notification centre) with a button that works from there
-        self.game_alert = (time.monotonic(), h.start_token(), title)
+        exe = str(getattr(src, "name", "") or "")   # the game's exe file name (game_watch.GameStart), for "Not a game"
+        self.game_alert = (time.monotonic(), h.start_token(), title, "game", exe)
         buttons = self._buttons(f"Turn off {name}", "game-off")
+        if buttons and exe:
+            buttons += self._buttons("Not a game", "not-game")
         h.toast("Game started",
                 f"{_short(title, 40)} started while {name} is running ({free})."
                 + ("" if buttons else " Open Agent Start to turn it off."), buttons)
@@ -414,6 +417,20 @@ class WatchController:
         assert alert is not None
         self.game_alert = None
         self.stop_for(alert[2], reason=alert[3] if len(alert) > 3 else "game")
+
+    def take_not_game(self) -> str | None:
+        """The game toast's "Not a game" button (agentstart://not-game): the exe name of the alert it belongs to,
+        which is dropped - only for a game alert of this serving session within GAME_ALERT_VALID_S (else None and
+        the window opens). The caller puts the name on the not-a-game list (game_watch.exclude_add)."""
+        h = self.host
+        alert = self.game_alert
+        fresh = alert is not None and time.monotonic() - alert[0] < GAME_ALERT_VALID_S and alert[1] == h.start_token()
+        if not fresh or alert is None or len(alert) < 5 or not alert[4]:
+            log.info("not-a-game button: %s; opening the window", "stale" if alert else "no alert")
+            h.show_window()
+            return None
+        self.game_alert = None
+        return str(alert[4])
 
     # ------------------------------------------------------------------ back on when that app closes
     def remember_target(self, title: str, src: Any, kind: str) -> None:

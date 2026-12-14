@@ -213,7 +213,8 @@ def _app(**over):
     """A stand-in for the app with only what the worker reads, wired to a real MetricsWorker the way main.py wires
     it: every host callable looks the attribute up when it is called. Serving a loaded model by default."""
     a = types.SimpleNamespace(
-        state_name=MW.ACTIVE, _metrics_epoch=1, cfg={"endpoint_url": URL}, engine=Engine(), endpoint=Endpoint(),
+        state_name=MW.ACTIVE, _metrics_epoch=1, cfg={"endpoint_url": URL, "port": 50999}, engine=Engine(),
+        endpoint=Endpoint(),
         vram=types.SimpleNamespace(), usage=Usage(), _energy=None, loaded=True, model_id="Qwen-App",
         _fetch_metrics=None, _fetch_status=None, _stop_evt=StopEvt(), posted=[])
     for k, v in over.items():
@@ -375,12 +376,31 @@ def t_no_reports() -> None:
 
 
 def t_no_root() -> None:
-    a = _app(cfg={"endpoint_url": ""}, engine=Engine(watch_gpu_fit=True))
-    Probe.seen = []
+    # changed on purpose (kill-path review): the root is 127.0.0.1:<port>, never endpoint_url - an empty
+    # endpoint_url no longer means "no address"; an unusable port does
+    for port in ("bogus", 0, 70000):
+        a = _app(cfg={"endpoint_url": URL, "port": port}, engine=Engine(watch_gpu_fit=True))
+        Probe.seen = []
+        _run(a)
+        check(not a.engine.poller.polls and _applied(a) == [(1, None)],
+              f"no usable port ({port!r}): not polled, a failed poll (None) is handed on")
+        check(not a.usage.records and not Probe.seen, "...and nothing is recorded or checked for GPU fit")
+
+
+def t_loopback_root() -> None:
+    """Review finding (kill path): the poll went to endpoint_url's root - a remote or mismatched endpoint_url would
+    be polled instead of the local engine. It now always goes to 127.0.0.1 on the configured port."""
+    for url in ("http://10.0.0.5:50999/v1", "http://127.0.0.1:8080/v1", ""):
+        a = _app(cfg={"endpoint_url": url, "port": 50999})
+        _run(a)
+        check(a.engine.poller.polls == [(ROOT_URL, True)], f"endpoint_url {url!r}: polled at 127.0.0.1:50999 "
+              f"({a.engine.poller.polls})")
+    a = _app(cfg={"endpoint_url": URL}, engine=Engine())
+    a.engine.default_port = 50999
     _run(a)
-    check(not a.engine.poller.polls and _applied(a) == [(1, None)],
-          "no server address: not polled, a failed poll (None) is handed on")
-    check(not a.usage.records and not Probe.seen, "...and nothing is recorded or checked for GPU fit")
+    check(a.engine.poller.polls == [(ROOT_URL, True)], "no port in the config: the engine's default port")
+    check(MW.loopback_root({"port": "9931"}, None) == "http://127.0.0.1:9931" and MW.loopback_root({}, None) is None,
+          "loopback_root: a port given as text; no port at all -> None")
 
 
 def t_gpu_fit() -> None:
@@ -477,14 +497,159 @@ def t_raising_line() -> None:
             a.engine = good
     a = _app(engine=Engine(raises=True))
     _run(a, turns=2, hook=repair)
-    check(a._stop_evt.waits == [MW.LIVE_POLL_S] * 2 and len(_applied(a)) == 1,
-          "a raising line skips that poll only: the loop waits and polls again")
+    # changed on purpose (review finding): a poll that raised used to post nothing at all, so the window never
+    # counted it as a failed poll; it now hands the app a failed poll (None) and the loop goes on
+    check(a._stop_evt.waits == [MW.LIVE_POLL_S] * 2 and len(_applied(a)) == 2 and _applied(a)[0] == (1, None),
+          f"a raising poll is a failed poll (None) for the app: the loop waits and polls again ({_applied(a)})")
     check(LOGS.msgs.count("metrics poll failed") == 1, f"...logged as 'metrics poll failed' ({LOGS.msgs})")
     LOGS.msgs.clear()
     a = _app(endpoint=Endpoint(raises=True))
     _run(a)
     check(len(_applied(a)) == 1 and a.engine.poller.resets == [None] and not LOGS.msgs,
           "an endpoint whose status fails: no log path, the poll goes on")
+
+
+class Levels(logging.Handler):
+    """(level, message) of every record of the app logger."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.recs: list[tuple[int, str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.recs.append((record.levelno, record.getMessage()))
+
+    def warnings(self, word: str) -> int:
+        return sum(1 for lv, m in self.recs if lv == logging.WARNING and word in m)
+
+
+def t_optional_steps() -> None:
+    """Review finding: an optional step that raises must never cost the window its sample (idle auto-off and a
+    pending 'turn off after this reply' run on it), and a step that keeps failing is logged at WARNING, rate-limited."""
+    lv = Levels()
+    _log.addHandler(lv)
+    try:
+        class BadUsage(Usage):
+            def record(self, sample, now, metered):
+                raise RuntimeError("record broke")
+
+        s = MetricsSample(model="m")
+        a = _app(usage=BadUsage(), engine=Engine(poller=Poller([s, s, s])))
+        _run(a, turns=3)
+        check([x[1] for x in _applied(a)] == [s, s, s], f"usage.record raising: every sample still reaches the app ({a.posted})")
+        check(a.w.served_acc == 2.0, f"...and the serving time is still counted ({a.w.served_acc})")
+        check(lv.warnings("usage history record failed") == 1,
+              f"three failures within a minute: one WARNING ({lv.warnings('usage history record failed')})")
+        lv.recs.clear()
+        a = _app(usage=BadUsage())
+        _run(a, turns=3, step=MW.WARN_EVERY_S)
+        check(lv.warnings("usage history record failed") == 3, "a minute apart: a WARNING each time")
+
+        class BadProbe(Probe):
+            def observe(self, *a):
+                raise RuntimeError("probe broke")
+        lv.recs.clear()
+        a = _app(engine=Engine(watch_gpu_fit=True))
+        MW_probe = MW._FitProbe
+        clk = Clock()
+        a._stop_evt = StopEvt(2, lambda n: setattr(clk, "t", clk.t + 1.0))
+        MW.time, MW._FitProbe = clk, BadProbe  # type: ignore[assignment, misc]
+        try:
+            a.w.loop()
+        finally:
+            MW.time, MW._FitProbe = REAL_TIME, MW_probe  # type: ignore[assignment, misc]
+        check(len(_applied(a)) == 2 and not _fits(a) and len(a.usage.records) == 2,
+              "the GPU-fit check raising: the sample is still applied and recorded")
+        check(lv.warnings("GPU fit check failed") == 1, "...and logged once at WARNING")
+
+        class BadFlush(Usage):
+            def flush(self) -> None:
+                raise OSError("disk full")
+        lv.recs.clear()
+        a = _app(usage=BadFlush())
+        a.w.served_epoch, a.w.served_acc = 1, 59.0
+        _run(a, turns=2, step=2.0)
+        check(len(_applied(a)) == 2 and lv.warnings("usage history save failed") == 1,
+              "the minute's save raising: both samples applied, one WARNING")
+        # the order: the app gets the sample before any optional step runs
+        order: list = []
+
+        class OrderUsage(Usage):
+            def record(self, sample, now, metered):
+                order.append(("record", len(_applied(a))))
+                return 0
+        a = _app(usage=OrderUsage())
+        _run(a)
+        check(order == [("record", 1)], f"apply_metrics is called right after the poll, before the usage record ({order})")
+    finally:
+        _log.removeHandler(lv)
+
+
+def t_final_flush() -> None:
+    """Review finding: the app's run of the loop makes the final usage save itself once the stop event is set, so
+    destroy() no longer books serving time on the Tk thread while a poll may be adding to it."""
+    a = _app()
+    a.w.served_epoch, a.w.served_acc = 1, 20.0
+    _run(a, turns=2, step=2.0)
+    check(a.usage.flushes == 0 and a.w.served_acc == 22.0, "the plain loop (tests) makes no final save")
+    a = _app()
+    a.w.served_epoch, a.w.served_acc = 1, 20.0
+    clk = Clock()
+    a._stop_evt = StopEvt(2, lambda n: setattr(clk, "t", clk.t + 2.0))
+    MW.time = clk  # type: ignore[assignment]
+    MW._FitProbe = Probe  # type: ignore[misc]
+    try:
+        a.w.loop(final_flush=True)
+    finally:
+        MW.time, MW._FitProbe = REAL_TIME, REAL_PROBE  # type: ignore[assignment, misc]
+    check(a.usage.flushes == 1 and a.usage.served == [("m-polled", 22.0)] and a.w.served_acc == 0.0,
+          f"final_flush: the unsaved serving time is booked and saved once on the way out ({a.usage.served})")
+    import threading
+    check(isinstance(a.w._lock, type(threading.Lock())), "flush_served and the poll share one lock")
+    a.w._lock.acquire()
+    done: list = []
+    th = threading.Thread(target=lambda: (a.w.flush_served(Usage()), done.append(1)))
+    th.start()
+    th.join(0.3)
+    check(not done, "flush_served waits while the worker holds the lock")
+    a.w._lock.release()
+    th.join(2.0)
+    check(done == [1], "...and goes on once it is released")
+
+
+def t_cpu_primed_per_phase() -> None:
+    """Review finding: the GPU-fit check's CPU share was measured since the previous reading, idle time included,
+    so a short busy burst never read as busy. Each generating phase now restarts the counters first."""
+    import types as _t
+
+    class Proc:
+        def __init__(self, pid: int) -> None:
+            self.pid, self.calls = pid, 0
+
+        def cpu_percent(self, interval=None) -> float:
+            self.calls += 1
+            return 80.0
+    procs = [Proc(1), Proc(2)]
+    probe = REAL_PROBE()
+    vram = _t.SimpleNamespace(snapshot=lambda: _t.SimpleNamespace(samples=((0.0, 15800.0),), total_mb=16300.0,
+                                                                  available=True, now=1.0))
+    gen = MetricsSample(live=LiveSample(state="generating"))
+    idle = MetricsSample(live=LiveSample(state="idle"))
+    seen: list = []
+    real_read = probe._cpu_pct
+    probe._cpu_pct = lambda now, ep: (seen.append(now), real_read(now, ep))[1]   # type: ignore[method-assign]
+    probe.observe(1, 1.0, idle, vram, None, {})                 # (the first poll of a run resets the probe)
+    probe.procs, probe.procs_at = list(procs), 1e9            # known processes: no re-scan (nothing real is read)
+    probe.observe(1, 1.5, idle, vram, None, {})
+    check(procs[0].calls == 0 and not seen, "idle: the CPU is not read")
+    probe.observe(1, 2.0, gen, vram, None, {})
+    check(procs[0].calls == 1 and procs[1].calls == 1 and not seen,
+          "a generating phase begins: the counters restart there, no reading on that poll")
+    probe.observe(1, 3.0, gen, vram, None, {})
+    check(seen == [3.0] and procs[0].calls == 2, "the next poll reads the busy second only")
+    probe.observe(1, 4.0, idle, vram, None, {})
+    probe.observe(1, 60.0, gen, vram, None, {})
+    check(seen == [3.0] and procs[0].calls == 3, "after an idle gap: restarted again instead of read")
 
 
 def t_flush_served() -> None:
@@ -546,8 +711,8 @@ def t_main_names() -> None:
 
 def main() -> int:
     for t in (t_stop_event, t_idle_does_nothing, t_idle_retry, t_one_poll, t_turns_and_epochs, t_values_read_per_turn,
-              t_no_reports, t_no_root, t_gpu_fit, t_usage_none, t_served_time, t_minute_flush, t_energy,
-              t_raising_line, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
+              t_no_reports, t_no_root, t_loopback_root, t_gpu_fit, t_usage_none, t_served_time, t_minute_flush, t_energy,
+              t_raising_line, t_optional_steps, t_final_flush, t_cpu_primed_per_phase, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
         try:
             t()
         except Exception as exc:  # noqa: BLE001

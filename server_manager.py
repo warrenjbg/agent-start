@@ -247,6 +247,11 @@ class EndpointManager:
                    adopted=(self._adopted if ours else True), loaded=loaded)
         return out
 
+    def own_spawn_alive(self) -> bool:
+        """True while the engine process this app started is alive - also when it does not answer on its port
+        (status() then says idle, _do_start refuses, stop_endpoint still ends it). Read-only."""
+        return self._our_spawn_alive()
+
     def engine_pids(self) -> set[int]:
         """The pids a stop would end right now (the identified engine root and what _kill_targets keeps of its
         tree) - read-only, for measuring the engine's own CPU. Other children of the server (a browser, tool

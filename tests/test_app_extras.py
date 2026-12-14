@@ -186,8 +186,9 @@ class FakeTray:
     instances: list = []
 
     def __init__(self, title, icon_png, on_open, on_toggle, on_quit, class_name="AgentStartTray", on_lost=None,
-                 on_switch=None, on_balloon_click=None):
+                 on_switch=None, on_balloon_click=None, on_end_session=None):
         self.title, self.icon_png, self.on_lost = title, icon_png, on_lost
+        self.on_end_session = on_end_session
         self.on_switch, self.on_balloon_click = on_switch, on_balloon_click
         self.models: list = []
         self.on_open, self.on_toggle, self.on_quit = on_open, on_toggle, on_quit
@@ -216,6 +217,46 @@ class FakeTray:
 
     def stop(self):
         self.stopped, self.is_running = True, False
+
+
+def test_session_end() -> None:
+    """Review finding: at logoff / shutdown the tray thread waits (bounded) for a save with no box, then the app
+    exits without stopping the engine."""
+    import threading
+    import tray as tray_mod
+    real = tray_mod.TrayIcon
+    tray_mod.TrayIcon = FakeTray
+    app, det, ep = U.new_app()
+    try:
+        app._no_tray = False
+        app._start_tray()
+        t = app.tray
+        check(pump_until(app, lambda: t is not None and t.status, 3) and t.on_end_session is not None,
+              "the tray gets the session-end handler")
+        U.to_active(app, ep)
+        pump(app, 0.2)
+        app._save_state_later("logoff_probe", 7)              # a debounced state.json write still waiting
+        app.metrics_worker.served_acc = 30.0
+        before = app.usage.totals().total.served_s
+        stops, waited = len(ep.stop_calls), []
+        real_box = main.messagebox.askyesnocancel
+        main.messagebox.askyesnocancel = lambda *a, **k: (_ for _ in ()).throw(AssertionError("a box at logoff"))
+        try:
+            th = threading.Thread(target=lambda: (t.on_end_session(False), waited.append(1)))
+            th.start()
+            check(pump_until(app, lambda: bool(waited), 4), "WM_QUERYENDSESSION: the tray thread's wait returns")
+            check(config_store.load_state().get("logoff_probe") == 7 and app._state_save_id is None,
+                  "the debounced state.json write is saved at once")
+            check(abs(app.usage.totals().total.served_s - before - 30.0) < 1e-6, "the unsaved serving time is saved")
+            check(not app._destroyed and app.state_name == "ACTIVE", "the query alone does not exit")
+            threading.Thread(target=t.on_end_session, args=(True,)).start()
+            check(pump_until(app, lambda: app._destroyed, 4), "WM_ENDSESSION: the app exits by itself")
+            check(len(ep.stop_calls) == stops, "...without stopping the engine and without a box")
+        finally:
+            main.messagebox.askyesnocancel = real_box
+    finally:
+        tray_mod.TrayIcon = real
+        close(app)
 
 
 def test_tray() -> None:
@@ -254,6 +295,15 @@ def test_tray() -> None:
         pump(app, 0.3)
         check(t.status[-1][2] == "Turn off" and t.status[-1][0] == main.T.LED["ACTIVE"], f"tray follows ACTIVE ({t.status[-1]})")
         check("Serving" in t.status[-1][1], f"tooltip has the state ({t.status[-1][1]!r})")
+        # the context readout rides in the tooltip only while serving and answering (review finding: it went stale)
+        app.metrics.context_tokens, app.metrics.context_window = 196608, 1048576
+        app._sync_tray()
+        check("Context: 192K / 1M" in t.status[-1][1],
+              f"serving, polls answering: the tooltip carries the context ({t.status[-1][1]!r})")
+        app._metrics_fails = 1
+        app._sync_tray()
+        check("Context" not in t.status[-1][1], f"a failed poll: no context in the tooltip ({t.status[-1][1]!r})")
+        app._metrics_fails = 0
         app.withdraw()
         n = len(ep.stop_calls)
         threading.Thread(target=t.on_toggle).start()
@@ -262,6 +312,9 @@ def test_tray() -> None:
         ep.status_value = dict(U.IDLE_STATUS)
         U.fire(ep.stop_calls[-1][0], U.stop_result())
         pump(app, 0.5)
+        app._sync_tray()
+        check(app.metrics.context_tokens is None and "Context" not in t.status[-1][1],
+              f"turned off: the context figure is gone, not in the idle tooltip ({t.status[-1][1]!r})")
         # Quit from the tray while IDLE: exits, stops the tray
         threading.Thread(target=t.on_quit).start()
         check(pump_until(app, lambda: app._destroyed, 3), "tray Quit exits")
@@ -471,29 +524,88 @@ def test_update_offer() -> None:
 
 # ------------------------------------------------------------------------------------------------ first start
 def test_first_start_auto(tmp: Path) -> None:
-    """One Strata install with ONE launcher: set up without a click (nothing is started)."""
+    """One Strata install with ONE launcher: the user is asked first (folder, .bat, interpreter), the launcher is
+    checked again (vet_launcher) on a worker, then set up (nothing is started). Review finding: it was adopted
+    without asking."""
+    import dataclasses
+    import threading
     port = U._free_port()
     sdir = U.make_strata(tmp, "Strata-One", {"a": port})
-    found = strata_finder.Found(strata_dir=str(sdir), launchers=[str(sdir / "run-a.bat")], newest_mtime=time.time())
+    bat = str(sdir / "run-a.bat")
+    found = strata_finder.Found(strata_dir=str(sdir), launchers=[bat], newest_mtime=time.time())
     real, real_save, real_load = strata_finder.find_strata, config_store.save_config, config_store.load_config
+    real_vet, real_ask = strata_finder.vet_launcher, main.messagebox.askyesno
     strata_finder.find_strata = lambda roots=None, time_budget_s=8.0, max_depth=4, stop_evt=None: [found]
     cfg = dict(U.CFG, strata_dir="", launcher_bat="", launch_cmd=[], launch_cwd="")
     saved: list[dict] = []
     config_store.save_config = lambda c, *a, **k: saved.append(dict(c))
     config_store.load_config = lambda *a, **k: dict(cfg)
-    app, det, ep = U.new_app(cfg)
-    try:
+    asked: list[tuple[str, str]] = []
+    vetted: list[tuple[str, str]] = []
+    answer = {"yes": True}
+    vet_result: dict = {"fn": lambda p: launcher_bat.parse_bat(p)}   # the stub python.exe would fail the real one
+    main.messagebox.askyesno = lambda title, msg, **k: (asked.append((msg, threading.current_thread().name)),
+                                                        answer["yes"])[1]
+
+    def vet(p: str):
+        vetted.append((p, threading.current_thread().name))
+        return vet_result["fn"](p)
+    strata_finder.vet_launcher = vet
+
+    def first_start():
+        saved.clear()
+        asked.clear()
+        vetted.clear()
+        app, det, ep = U.new_app(cfg)
         app._no_finder = False
         app._maybe_find_strata()
-        check(pump_until(app, lambda: bool(saved), 4), "one install, one launcher: saved without a click")
+        return app, det, ep
+    app = None
+    try:
+        # No: nothing saved, the set-up card stays
+        answer["yes"] = False
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: bool(asked), 4), "one install, one launcher: the user is asked first")
+        msg = asked[0][0] if asked else ""
+        check(str(sdir) in msg and "run-a.bat" in msg and str(sdir / ".venv" / "Scripts" / "python.exe") in msg
+              and asked[0][1] == "MainThread", f"the question names the folder, the .bat and the interpreter ({msg!r})")
+        check(pump_until(app, lambda: app._setup_shown, 4) and not saved and not vetted
+              and not app.engine.is_configured(app.cfg), "No: nothing checked or saved, the set-up card shows")
+        close(app)
+        # Yes: checked again on a worker, then saved
+        answer["yes"] = True
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: bool(saved), 4), "Yes: saved")
         pump(app, 0.4)
+        check(len(vetted) == 1 and os.path.normcase(vetted[0][0]) == os.path.normcase(bat)
+              and vetted[0][1] != "MainThread", f"vet_launcher ran again, on a worker, before the save ({vetted})")
         check(bool(saved) and saved[-1].get("port") == port and os.path.normcase(str(saved[-1].get("launcher_bat")))
-              == os.path.normcase(str(sdir / "run-a.bat")), f"the launcher's own settings ({saved[-1:]})")
+              == os.path.normcase(bat), f"the launcher's own settings ({saved[-1:]})")
         check(app.engine.is_configured(app.cfg) and "Found Strata" in status(app) and app.state_name == "IDLE"
               and not ep.start_calls, f"configured, said so, nothing started ({status(app)!r})")
+        close(app)
+        # Yes, but the check now refuses it: the reason is shown, nothing saved
+        reason = "run-a.bat is not used automatically: another account can change python.exe"
+        vet_result["fn"] = lambda p: (_ for _ in ()).throw(launcher_bat.LauncherError(reason))
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: bool(vetted), 4) and pump_until(app, lambda: "not set up" in status(app), 4),
+              f"a refused launcher: says so ({status(app)!r})")
+        pump(app, 0.4)
+        check(not saved and not app.engine.is_configured(app.cfg) and "another account" in status(app),
+              f"...with the reason, nothing saved ({status(app)!r})")
+        close(app)
+        # a launcher that listens beyond this PC: the warning after the save
+        vet_result["fn"] = lambda p: dataclasses.replace(launcher_bat.parse_bat(p), host="0.0.0.0")
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: bool(saved), 4), "Yes: saved (exposed launcher)")
+        pump(app, 0.4)
+        check("listens on 0.0.0.0, so other devices on the network can reach it" in status(app),
+              f"the save warns that other devices can reach it ({status(app)!r})")
     finally:
         strata_finder.find_strata, config_store.save_config, config_store.load_config = real, real_save, real_load
-        close(app)
+        strata_finder.vet_launcher, main.messagebox.askyesno = real_vet, real_ask
+        if app is not None:
+            close(app)
 
 
 def test_first_start_search(tmp: Path) -> None:
@@ -936,6 +1048,9 @@ def test_v181_review() -> None:
     check(main.parse_protocol(["agentstart://x/y/not-a-game-off"]) == "show", "protocol: suffix trick -> show")
     check(main.parse_protocol(["agentstart://show?next=game-off"]) == "show", "protocol: query trick -> show")
     check(main.parse_protocol(["agentstart://game-off?x=1"]) == "show", "protocol: game-off with a query -> show")
+    check(main.parse_protocol(["agentstart://not-game"]) == "not-game"
+          and main.parse_protocol(["agentstart://not-game?exe=x.exe"]) == "show"
+          and main._PROTOCOL_EVENTS["not-game"] == main.NOT_GAME_EVENT, "protocol: not-game (no query), its own event")
     check(main.parse_protocol(["--tray"]) is None and main.parse_protocol([]) is None, "protocol: none")
     iss = (ROOT / "installer" / "AgentStart.iss").read_text(encoding="utf-8")
     check(f"Software\\Classes\\{main.PROTOCOL}" in iss, "installer registers the same scheme")
@@ -1255,7 +1370,7 @@ def run() -> int:
     main._toast_worker = _fake_toast             # never show real Windows toasts from the tests
     tmp = Path(tempfile.mkdtemp(prefix="as_extras_"))
     try:
-        for fn, args in ((test_tool_gap, ()), (test_tray, ()), (test_update_offer, ()),
+        for fn, args in ((test_tool_gap, ()), (test_tray, ()), (test_session_end, ()), (test_update_offer, ()),
                          (test_first_start_auto, (tmp,)), (test_first_start_search, (tmp,)), (test_reopen_switch, ()),
                          (test_game_alert_and_tray_models, (tmp,)), (test_settings_switches, ()),
                          (test_review_fixes, ()), (test_v181_review, ()), (test_memory_trigger, ()),
