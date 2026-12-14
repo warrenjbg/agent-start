@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +53,55 @@ def main() -> int:
     check(len(toasts._clean("x" * 1000)) == toasts.MAX_TEXT, "length bounded")
     check("$env:" + toasts.ENV_XML in toasts.SCRIPT and "{" not in toasts.SCRIPT.replace("{ ", ""),
           "the shown script is a constant that reads the XML from the environment")
+
+    # attributes (launch, button URLs, icon path) are cleaned too: no control characters, a too-long one left out
+    x = toasts.build_xml("t", "m", buttons=[("Go", "agentstart://game-off\x00\x1b\n&x=1")],
+                         launch="agentstart://show\r\n\x07")
+    check("\x00" not in x and "\x1b" not in x and "\x07" not in x and "\n" not in x and "\r" not in x
+          and "&#10;" not in x and "&#13;" not in x, f"control characters removed from attributes ({x!r})")
+    check('launch="agentstart://show"' in x and "agentstart://game-off" in x and "&amp;x=1" in x,
+          f"attribute values kept apart from the control characters ({x})")
+    x = toasts.build_xml("t", "m", buttons=[("Long", "agentstart://" + "a" * 2000), ("Ok", "agentstart://ok")],
+                         launch="agentstart://" + "b" * 2000)
+    check("a" * 100 not in x and "b" * 100 not in x and "launch=" not in x and 'arguments="agentstart://ok"' in x
+          and x.count("<action ") == 1, "an over-long URL is left out (not cut to another URL); the others stay")
+    x = toasts.build_xml("t", "m", buttons=[("Empty", "\x00\x01")])
+    check("<action" not in x and "<actions>" not in x, "a button whose URL is only control characters is left out")
+    with tempfile.TemporaryDirectory() as td:
+        icon = os.path.join(td, "icon.png")
+        Path(icon).write_bytes(b"\x89PNG")
+        x = toasts.build_xml("t", "m", icon=icon + "\x00")
+        check(f'src="{icon}"' in x or f"src='{icon}'" in x, f"icon path cleaned, then still found ({x[:160]})")
+        check("<image" not in toasts.build_xml("t", "m", icon=icon + "x" * 2000), "an over-long icon path is left out")
+
+        # no System32 PowerShell: fail closed - nothing started, never a bare "powershell.exe"
+        saved = {k: os.environ.get(k) for k in ("SystemRoot", "windir")}
+        started: list = []
+        real_popen = subprocess.Popen
+
+        def recorder(*a, **k):
+            started.append(a[0] if a else k.get("args"))
+            raise AssertionError("must not start anything")
+        subprocess.Popen = recorder  # type: ignore[assignment, misc]
+        try:
+            os.environ["SystemRoot"] = td
+            os.environ["windir"] = td
+            check(toasts._powershell() is None, "PowerShell missing from System32 -> None (no bare-name fallback)")
+            check(toasts.show("t", "m", "app") is False and not started,
+                  f"show() without PowerShell: False, nothing started ({started!r})")
+            try:
+                toasts.echo("t", "m")
+                check(False, "echo() without PowerShell raises")
+            except FileNotFoundError:
+                check(not started, "echo() without PowerShell raises FileNotFoundError, nothing started")
+        finally:
+            subprocess.Popen = real_popen  # type: ignore[misc]
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    check(toasts._powershell() == ps, "the real System32 path again once SystemRoot is restored")
     print(f"RESULT: {PASSES} passed, {len(FAILS)} failed")
     return 1 if FAILS else 0
 
