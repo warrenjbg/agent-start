@@ -3,5 +3,7 @@
 
 #[cfg(test)]
 mod golden;
+pub mod engine_log;
 pub mod load_progress;
+pub mod pyutil;
 pub mod text_util;

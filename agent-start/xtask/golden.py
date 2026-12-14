@@ -98,6 +98,82 @@ def load_progress():
     return data
 
 
+# --- engine_log ---------------------------------------------------------------------------------------------------
+
+EL_FX = ROOT / "tests" / "fixtures" / "engine_logs"
+EL_FILES = ["full_ram_iq3_s.log", "full_ram_iq3_xxs.log", "low_ram_iq3_s.log", "low_ram_iq3_xxs.log"]
+EL_TEXTS = [
+    "",
+    "[strata] 2026-11-12 06:12:42 engine started: x --mmap-experts\nresident RAM mode: 3.5 GiB of experts in RAM",
+    "[strata] 2026-11-12 06:12:42 engine started: --mmap-experts\nnothing else",
+    "[strata] 2026-11-12 06:12:42 engine started: --mmap-experts\nexperts via mmap",
+    "[strata] 2026-11-12 06:12:42 engine started: --mmap-experts\nloaded 4.5 GiB at 2.0 GiB/s",
+    "[strata] 2026-02-29 06:12:42 engine started: a\n[strata] 2024-02-29 23:59:61 engine started: b",
+    "[strata] 2026-13-01 06:12:42 engine started:",
+    " [strata] 2026-11-12 06:12:42 engine started: not at line start",
+    "memory guard: x available 1.0 GiB\nmemory guard: y available 2.5 GiB",
+    "memory guard: x available nope available 3.25 GiB, available 9 GiB",
+    "memory guard: x\navailable 3.25 GiB",
+    "not enough RAM for the expert arena (it needs 10.5 GiB and 4.25 GiB is available, no short figure",
+    "not enough RAM for the expert arena (it needs 0.1 GiB and 0.3 GiB is available",
+    "not enough RAM for the expert arena (it needs 46.84 GiB and 39.31 GiB is available (7.53 GiB short",
+    "expert arena needs 5 GiB of RAM and 4 GiB is available; waiting\nexpert arena needs 6 GiB of RAM and 3 GiB"
+    " is available; waiting",
+    "unloaded 9.0 GiB at 1 GiB/s",
+    "_loaded 9.0 GiB at 1 GiB/s",
+    "(loaded 9.0 GiB at 1 GiB/s) loaded 8.0 GiB at 1 GiB/s",
+    "éloaded 9.0 GiB at 1 GiB/s",
+    "loaded 9.0 GiB at x GiB/s",
+    "expert cache 12 slots, 0.5 GiB of VRAM; expert cache 30 slots, 0.75 GiB of VRAM; shrinking the expert cache",
+    "expert arena needs 7 GiB it needs 8 GiB and loaded 9 GiB at",
+    "it needs 8 GiB andloaded 1 GiB at",
+]
+
+
+@generator
+def engine_log():
+    import time
+
+    import engine_log as E
+
+    def out(e):
+        st = list(time.localtime(e.started_at)[:6]) if e.started_at is not None else None
+        return [e.mode, e.arena_gib, e.available_gib, e.short_gib, e.resident_gib, e.gpu_slots, e.gpu_cache_gib,
+                e.gpu_shrunk, st]
+
+    def text(name):
+        with open(EL_FX / name, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+
+    data = {"fixture_len": [], "parse_prefix": [], "parse_text": [], "read_run": []}
+    for name in EL_FILES:
+        t = text(name)
+        data["fixture_len"].append([name, len(t)])
+        lines = t.split("\n")
+        for i in range(len(lines) + 1):
+            block = "\n".join(lines[:i])
+            data["parse_prefix"].append({"file": name, "lines": i, "out": out(E.parse(block))})
+    mm = text("low_ram_iq3_s.log").replace("engine started: ", "engine started: --mmap-experts ", 1)
+    for t in EL_TEXTS + [mm]:
+        arena = None
+        for m in E._ARENA_ANY.finditer(t):       # learned_arena_gib's loop on text (the function reads a file)
+            arena = float(next(x for x in m.groups() if x))
+        data["parse_text"].append({"text": t, "out": out(E.parse(t)), "arena": arena})
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "eng.log")
+        combos = [(EL_FILES, ""), (["full_ram_iq3_s.log", "low_ram_iq3_s.log"], "\xff garbage\n"),
+                  (["low_ram_iq3_xxs.log"], ""), ([], "no runs here\n")]
+        for files, extra in combos:
+            raw = b"".join((EL_FX / f).read_bytes() for f in files) + extra.encode("utf-8")
+            with open(p, "wb") as fh:
+                fh.write(raw)
+            for mb in [100, 3000, 10_000, 2_000_000]:
+                data["read_run"].append({"files": files, "extra": extra, "max_bytes": mb,
+                                         "run": E.read_run(p, max_bytes=mb),
+                                         "arena": E.learned_arena_gib(p, max_bytes=mb)})
+    return data
+
+
 def main(argv: list[str]) -> int:
     names = argv or list(GENERATORS)
     for n in names:
