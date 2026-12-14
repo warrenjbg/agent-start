@@ -1180,6 +1180,27 @@ def test_installer_per_user():
           "reopens the installer by path" in doc and "PrivilegesRequired=lowest" in doc, doc[-200:])
 
 
+def test_installer_legacy_cleanup():
+    section("the installer removes only the old Hermes Controller's own files, never the whole folder")
+    iss = (ROOT / "installer" / "AgentStart.iss").read_text(encoding="utf-8")
+    block = iss.split("[InstallDelete]", 1)[1].split("\n[", 1)[0] if "[InstallDelete]" in iss else ""
+    entries = [ln.strip() for ln in block.splitlines() if ln.strip() and not ln.lstrip().startswith(";")]
+    old, menu = r"{localappdata}\Programs\Hermes Controller", r"{userprograms}\Hermes Controller"
+    want = [f'Type: files; Name: "{old}\\HermesController.exe"',
+            f'Type: filesandordirs; Name: "{old}\\_internal"',
+            f'Type: files; Name: "{old}\\unins???.exe"',
+            f'Type: files; Name: "{old}\\unins???.dat"',
+            f'Type: dirifempty; Name: "{old}"',
+            f'Type: files; Name: "{menu}\\Hermes Controller.lnk"',
+            f'Type: files; Name: "{menu}\\Uninstall Hermes Controller.lnk"',
+            f'Type: dirifempty; Name: "{menu}"',
+            'Type: files; Name: "{autodesktop}\\Hermes Controller.lnk"']
+    check("[InstallDelete] is exactly the old installer's files, then the folders only if empty", entries == want,
+          "\n".join(entries))
+    whole = [e for e in entries if e.startswith("Type: filesandordirs") and not e.endswith('\\_internal"')]
+    check("no filesandordirs on anything but the old app's private _internal folder", not whole, repr(whole))
+
+
 def test_real_inno():
     section("REAL tiny Inno Setup installer via launch_installer (/DIR + /LOG with spaces, handle held)")
     if os.environ.get("AGENTSTART_TEST_NO_INNO") == "1":
@@ -1323,7 +1344,7 @@ def main() -> int:
     try:
         for fn in (test_versions, test_due, test_url_ok, lambda: test_check(base), lambda: test_download(base),
                    lambda: test_signature(base), test_cleanup, test_default_dir, test_launch,
-                   test_installer_per_user, test_real_inno):
+                   test_installer_per_user, test_installer_legacy_cleanup, test_real_inno):
             try:
                 fn()
             except Exception:

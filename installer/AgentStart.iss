@@ -42,8 +42,19 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Source: "..\dist\AgentStart\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
-Type: filesandordirs; Name: "{localappdata}\Programs\Hermes Controller"
-Type: filesandordirs; Name: "{userprograms}\Hermes Controller"
+; The old "Hermes Controller" install (same AppId, v1.0-1.4.x): remove ONLY what its installer put there, never the
+; whole folder - a user may have kept their own files in it. That installer shipped dist\HermesController\* - a
+; PyInstaller 6 one-folder build: HermesController.exe plus its private _internal\ folder (the data files went in
+; there too; settings and logs were in %APPDATA%) - and Inno's unins000.exe / unins000.dat. The folders go only
+; when that leaves them empty. tests\test_updater.py checks this list.
+Type: files; Name: "{localappdata}\Programs\Hermes Controller\HermesController.exe"
+Type: filesandordirs; Name: "{localappdata}\Programs\Hermes Controller\_internal"
+Type: files; Name: "{localappdata}\Programs\Hermes Controller\unins???.exe"
+Type: files; Name: "{localappdata}\Programs\Hermes Controller\unins???.dat"
+Type: dirifempty; Name: "{localappdata}\Programs\Hermes Controller"
+Type: files; Name: "{userprograms}\Hermes Controller\Hermes Controller.lnk"
+Type: files; Name: "{userprograms}\Hermes Controller\Uninstall Hermes Controller.lnk"
+Type: dirifempty; Name: "{userprograms}\Hermes Controller"
 Type: files; Name: "{autodesktop}\Hermes Controller.lnk"
 
 [Icons]
