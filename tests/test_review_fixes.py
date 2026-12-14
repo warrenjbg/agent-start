@@ -308,6 +308,94 @@ def test_turn_on_stops_reopen() -> None:
         app.destroy()
 
 
+def test_system_reads_off_the_tk_thread() -> None:
+    """Review finding: the port probe + process scan behind a pending launcher, the launcher-file parsing of the
+    automatic model-menu refresh and the pending-reopen file read no longer run on the Tk thread."""
+    from types import SimpleNamespace
+    app, det, ep = U.new_app()
+    tk_thread = threading.current_thread()
+    asked: list[str] = []
+    real = (ep.is_running, ep.protected_pids, app.engine.apply_launcher, reopen.load_pending)
+    applied: list = []
+    try:
+        ep.is_running = lambda: (asked.append(threading.current_thread().name), real[0]())[1]
+        ep.protected_pids = lambda: (asked.append(threading.current_thread().name), {4242})[1]
+        app.engine.apply_launcher = lambda cfg, info: applied.append(info.file_name)
+        info = SimpleNamespace(file_name="run-x.bat", path=r"C:\x\run-x.bat", model_name="m", port=8081,
+                               summary=lambda: "m · port 8081")
+        # 1. IDLE with a pending launcher: asked on a worker, applied when the answer lands
+        app._pending_launcher = info
+        app._set_state("ERROR")
+        check(not applied and app._pending_launcher is info, "nothing applied inside _set_state itself")
+        check(U.pump_until(app, lambda: bool(applied), 3.0) and app._pending_launcher is None
+              and asked and tk_thread.name not in asked, f"asked on a worker, then applied ({asked}, {applied})")
+        # 2. a stale answer (the state changed meanwhile) is dropped; Strata on the old port: it waits
+        applied.clear()
+        app._pending_launcher = info
+        app._set_state("IDLE")
+        app._state_seq += 1                               # as if the state changed before the answer landed
+        U.pump(app, 0.5)
+        check(not applied and app._pending_launcher is info, "an answer for an earlier state is not used")
+        ep.status_value = U.active_status()
+        app._set_state("ERROR")
+        U.pump(app, 0.5)
+        check(not applied and app._pending_launcher is info, "Strata on the old port: the launcher waits")
+        ep.status_value = dict(U.IDLE_STATUS)
+        # 3. a stop that released the port applies it at once, without asking
+        asked.clear()
+        app.state_name = main.STOPPING
+        app._set_state(main.IDLE, port_free=True)
+        check(applied == ["run-x.bat"] and app._pending_launcher is None and not asked,
+              f"a released stop: applied at once, nothing probed ({asked})")
+        # 4. Turn on with a launcher still pending: the check runs on a worker, the scan follows its answer
+        applied.clear()
+        asked.clear()
+        app._pending_launcher = info
+        app.turn_on(skip_sweep=True)
+        check(app.state_name == main.STARTING and not applied and not asked, "Turn on returns before the check")
+        check(U.pump_until(app, lambda: bool(applied), 3.0) and tk_thread.name not in asked,
+              f"...which runs on a worker; applied before the start ({asked})")
+        app._start_token += 1
+        app._start_phase = None
+        app._set_state("IDLE")
+        U.pump(app, 0.3)
+        # 5. the automatic model-menu refresh parses on a worker; an older answer never overwrites a newer one
+        parsed: list[str] = []
+        real_list = main._launcher_list
+        main._launcher_list = lambda eng, cfg, found: (parsed.append(threading.current_thread().name),
+                                                       ([("a  ·  run-a.bat", "a"), ("b  ·  run-b.bat", "b")], {}))[1]
+        try:
+            app._launchers = []
+            app._refresh_launchers(wait=False)
+            seq = app._launchers_seq
+            check(app._launchers == [], "wait=False returns before the list is read")
+            check(U.pump_until(app, lambda: len(app._launchers) == 2, 3.0) and parsed and tk_thread.name not in parsed,
+                  f"read on a worker ({parsed})")
+            app._launchers_seq = seq + 5                  # a newer request: the late answer must be dropped
+            app._launchers = []
+            app._refresh_launchers(wait=False)
+            app._launchers_seq += 1
+            U.pump(app, 0.5)
+            check(app._launchers == [], "a stale list answer is dropped")
+        finally:
+            main._launcher_list = real_list
+        # 6. idle auto-off and a game stop say whether closed apps wait without reading state.json
+        def no_read(*a, **k):
+            raise AssertionError("state.json read on the Tk thread")
+        reopen.load_pending = no_read
+        app._reopen_pending = True
+        U.to_active(app, ep)
+        app._busy_activity = lambda: None
+        app._metrics_fails = 0
+        check(app._idle_off(30) and app._stop_toast is None and "(Reopen)" in str(ep.next_toast or ""),
+              f"idle auto-off: the toast names the waiting apps, no file read ({getattr(ep, 'next_toast', None)!r})")
+        del app._busy_activity
+    finally:
+        ep.is_running, ep.protected_pids, app.engine.apply_launcher, reopen.load_pending = real
+        app._pending_launcher = None
+        app.destroy()
+
+
 # ------------------------------------------------------------------------------------------------ sweep dialog
 def test_sweep_dialog_clicks() -> None:
     app, det, ep = U.new_app()
@@ -339,7 +427,8 @@ def test_sweep_dialog_clicks() -> None:
 def run() -> int:
     for t in (test_memory_watch_arming, test_tick_collects_after_an_error, test_ready_status_off_the_tk_thread,
               test_switch_waits_for_pending_stop, test_switch_restarts_after_reopen,
-              test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen, test_sweep_dialog_clicks):
+              test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen,
+              test_system_reads_off_the_tk_thread, test_sweep_dialog_clicks):
         print(f"-- {t.__name__}")
         try:
             t()

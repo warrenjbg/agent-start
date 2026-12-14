@@ -226,6 +226,36 @@ def _reopen_clicked(recs: list, post: Callable, done: Callable) -> None:
     post(done, results, [])
 
 
+def _launcher_list(eng: Any, cfg: dict, found: Any) -> tuple[list[tuple[str, str]], dict]:
+    """([(label, launcher path or choice key)], {choice key: launch info}) for the model menu: every usable launcher
+    file of the install, the current one's label ending in a check mark; an engine without launcher files offers
+    its own choices from what the search found. Pure: reads the files and `cfg` only (a worker may run it)."""
+    infos: dict = {}
+    if not eng.can(CAP_LAUNCHER_FILES):
+        if found is None:
+            return [], infos
+        picks = []
+        for i, (label, info, current) in enumerate(eng.switch_choices(found, cfg)):
+            infos[f"choice:{i}"] = info
+            picks.append((label + ("  ✓" if current else ""), f"choice:{i}"))
+        return picks, infos
+    if found is not None and not eng.is_configured(cfg):
+        cfg = dict(cfg, **eng.install_settings(found))           # not set up yet: the launchers of what was found
+    cur_path = eng.current_launcher(cfg)
+    cur = os.path.normcase(os.path.abspath(cur_path)) if cur_path else ""
+    out = []
+    for path in eng.list_launchers(cfg):
+        try:
+            info = eng.read_launcher(path)
+            label = f"{info.model_name}  ·  {info.file_name}"
+        except Exception:  # noqa: BLE001 - not a usable launcher (Settings explains why); not offered here
+            continue
+        if os.path.normcase(os.path.abspath(path)) == cur:
+            label += "  ✓"
+        out.append((label, path))
+    return out, infos
+
+
 def _build_real_deps(cfg: dict) -> tuple[Any, Any]:
     """Real EndpointManager + ProcessDetector over ONE shared config dict (imported lazily)."""
     from server_manager import EndpointManager
@@ -337,6 +367,8 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._reopen_pref = bool(saved.get("reopen_after", True))
         self._reopen_this = False                # this start's choice (read from the sweep dialog)
         self._reopen_offer: list = []            # records offered as a one-click "Reopen …" line while idle
+        self._reopen_pending: bool | None = None  # apps closed for the engine wait in state.json (kept here, so
+                                                 # the Tk thread never reads the file; None until the start-up read)
         self._reopening = False
         self._reopen_stop = threading.Event()    # per reopen run: Turn on / exit stop it before its next app
         # Safe Turn off / model switch while Strata answers a request
@@ -541,6 +573,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
 
     def _reopen_done(self, results: list, manual: list) -> None:
         self._reopening = False
+        self._reopen_pending = bool(manual)      # what the run (or the one-click offer) left pending
         if self._switch_after_reopen:            # turned off for an engine switch: the apps are back, carry on
             self._switch_after_reopen = False
             self.after(300, self._engine_switch_save)
@@ -568,11 +601,12 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         except Exception:  # noqa: BLE001
             log.debug("load_pending failed", exc_info=True)
             return
-        if recs:
-            self.post(self._set_reopen_offer, [r.to_dict() for r in recs])
+        self.post(self._set_reopen_offer, [r.to_dict() for r in recs])
 
     def _set_reopen_offer(self, dicts: list) -> None:
-        if self.state_name == IDLE and not self._reopening:
+        if self._reopen_pending is None:         # a sweep may already have saved apps this session: keep that
+            self._reopen_pending = bool(dicts)
+        if dicts and self.state_name == IDLE and not self._reopening:
             self._reopen_offer = [reopen.LaunchRecord.from_dict(d) for d in dicts]
             self._request_preview()
 
@@ -660,7 +694,9 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._layout()
         self._request_preview()
 
-    def _set_state(self, st: str) -> None:
+    def _set_state(self, st: str, port_free: bool = False) -> None:
+        """port_free: the stop's own result says the engine's port is free (a pending launcher is applied at once;
+        otherwise a worker asks whether the engine still holds it)."""
         if st == ACTIVE and getattr(self, "state_name", None) in (IDLE, ERROR) and hasattr(self, "metrics"):
             # Adopted a Strata we did not start (or one restarted outside the app): its request history is not ours
             self._metrics_epoch += 1
@@ -689,7 +725,10 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             self._strata_est = None
             self._engine_load = None
             self._engine_checked = False
-            self._apply_pending_launcher()
+            if port_free:
+                self._apply_pending_launcher(held=False, checked=True)
+            else:
+                self._check_pending_launcher()
         log.info("state -> %s", st)
         self._apply_state()
         self._update_telemetry()
@@ -989,7 +1028,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             self._run_worker("hc-autostart", _refresh_autostart_worker, sys.executable)
         self.updates.first_tick()
         self._maybe_find_strata()
-        self._refresh_launchers()
+        self._refresh_launchers(wait=False)
         self._request_preview()
         self._run_worker("hc-reopen-load", self._load_reopen_offer)
 
@@ -1111,15 +1150,33 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._reopen_this = False
         self.watch.cancel_game = None
         if self._reopen_offer:                   # starting again: the old "Reopen …" offer is stale
-            self._reopen_offer = []
+            self._reopen_offer, self._reopen_pending = [], False
             self._run_worker("hc-reopen-clear", reopen.clear_pending)
-        self._apply_pending_launcher()
         self._start_token += 1
         token = self._start_token
         self.error_text = None
         self._error_hold_until = 0.0
         self._start_phase = "scan"
         self._set_state(STARTING)
+        info = self._pending_launcher
+        if info is not None:                     # saved while the engine ran: applied first once that one is gone
+
+            def check() -> None:                 # (a port probe + the engine's process scan: not on the Tk thread)
+                self.post(self._scan_or_start, token, skip_sweep, info, self._launcher_port_held())
+
+            self._run_worker("hc-launcher-check", check)
+            return
+        self._scan_or_start(token, skip_sweep)
+
+    def _scan_or_start(self, token: int, skip_sweep: bool, info: Any = None, held: bool | None = None) -> None:
+        """Turn on, once a pending launcher was checked (info, held: the worker's answer): apply it if the old
+        engine no longer holds its port, then scan for apps to close (or start at once with skip_sweep)."""
+        if not self._token_live(token):
+            return
+        if info is not None and held is False and self._pending_launcher is info:
+            self.engine.apply_launcher(self.cfg, info)
+            self._pending_launcher = None
+            log.info("launcher applied: %s -> %s on port %s", info.file_name, info.model_name, self.cfg.get("port"))
         if skip_sweep:
             self._begin_server_start(token)
             return
@@ -1208,6 +1265,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self.add_freed(res.get("ram_freed_mb"))
         records = list(res.get("launch_records") or [])
         if records:
+            self._reopen_pending = True
             # saved whatever the reopen choice: Turn off decides with the preference at that moment (Settings)
             self._run_worker("hc-reopen-save", _save_reopen_records, records)
         failed = res.get("failed") or []
@@ -1478,7 +1536,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         if game:                                 # a stop because a game started: say so, don't relaunch over it
             self._skip_reopen_once, self._last_stop_game = True, game
             self._last_stop_reason = why = str(action[1].get("reason") or "game")
-            closed = bool(reopen.load_pending())
+            closed = self._reopen_pending if self._reopen_pending is not None else bool(reopen.load_pending())
             what = "needed the memory" if why == "memory" else "started"
             name = self.engine.name
             self._stop_toast = (f"{name} turned off", f"{_short(game, 40)} {what} · freed {{freed}} for it."
@@ -1511,43 +1569,38 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
     def _launcher_choices(self) -> list[tuple[str, str]]:
         """(label, launcher path) for every usable launcher file of the install; the current one's label ends with
         a check mark. Empty for an engine without launcher files."""
-        eng = self.engine
         self._launch_infos = {}
-        found = self._found_strata
-        if not eng.can(CAP_LAUNCHER_FILES):
-            if found is None:
-                return []
-            picks = []
-            for i, (label, info, current) in enumerate(eng.switch_choices(found, self.cfg)):
-                key = f"choice:{i}"
-                self._launch_infos[key] = info
-                picks.append((label + ("  ✓" if current else ""), key))
-            return picks
-        cfg = self.cfg
-        if found is not None and not eng.is_configured(cfg):
-            cfg = dict(cfg, **eng.install_settings(found))       # not set up yet: the launchers of what was found
-        cur_path = eng.current_launcher(cfg)
-        cur = os.path.normcase(os.path.abspath(cur_path)) if cur_path else ""
-        out = []
-        for path in eng.list_launchers(cfg):
-            try:
-                info = eng.read_launcher(path)
-                label = f"{info.model_name}  ·  {info.file_name}"
-            except Exception:  # noqa: BLE001 - not a usable launcher (Settings explains why); not offered here
-                continue
-            if os.path.normcase(os.path.abspath(path)) == cur:
-                label += "  ✓"
-            out.append((label, path))
+        out, self._launch_infos = _launcher_list(self.engine, self.cfg, self._found_strata)
         return out
 
-    def _refresh_launchers(self) -> None:
-        """Listing a folder of a few small launcher files is fast enough for the Tk thread. Shows the switch button for
-        two or more launchers."""
+    def _refresh_launchers(self, wait: bool = True) -> None:
+        """The model menu's list; shows the switch button for two or more launchers. wait=True lists now, on the
+        Tk thread (opening the menu, tests); wait=False parses the launcher files on a worker - every automatic
+        refresh - and only the newest request's answer is used."""
+        self._launchers_seq = getattr(self, "_launchers_seq", 0) + 1
+        if not wait:
+            seq, eng, cfg, found = self._launchers_seq, self.engine, dict(self.cfg), self._found_strata
+
+            def work() -> None:
+                try:
+                    out, infos = _launcher_list(eng, cfg, found)
+                except Exception:  # noqa: BLE001
+                    log.debug("listing launchers failed", exc_info=True)
+                    out, infos = [], {}
+                self.post(lambda: seq == self._launchers_seq and not self._destroyed
+                          and self._set_launchers(out, infos))
+
+            self._run_worker("hc-launchers", work)
+            return
         try:
             self._launchers = self._launcher_choices()
         except Exception:  # noqa: BLE001
             log.debug("listing launchers failed", exc_info=True)
             self._launchers = []
+        self._set_launchers(self._launchers, self._launch_infos)
+
+    def _set_launchers(self, out: list[tuple[str, str]], infos: dict) -> None:
+        self._launchers, self._launch_infos = out, infos
         show = len(self._launchers) >= 2 and self.engine.is_configured(self.cfg)
         if show and not self.switch_btn.winfo_manager():
             self.switch_btn.grid(row=0, column=5, padx=(0, 2))
@@ -1602,7 +1655,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             if err:
                 self._set_note(err)
                 return
-            self._refresh_launchers()
+            self._refresh_launchers(wait=False)
             self._set_note(f"Model set to {_short(info.model_name, 26)}\nTurn on to start it")
 
         self.save_launcher(info, saved)
@@ -1651,7 +1704,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             return
         if result.get("cancelled_start"):
             self.model_id, self.loaded = None, None
-            self._set_state(IDLE)
+            self._set_state(IDLE, port_free=released)
             self._set_note("Start cancelled")
             if not self._exit_pending:
                 self.watch.arm_resume(cancel_game)    # the load was cancelled for a game: offer it once that closes
@@ -1660,7 +1713,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             self.model_id, self.loaded = None, None
             self._avail_at_launch = None
             self.add_freed(result.get("ram_freed_mb"))
-            self._set_state(IDLE)
+            self._set_state(IDLE, port_free=True)    # released: the engine's port is free
             self._set_note(f"Stopped · freed {_gb(result.get('ram_freed_mb'))}")
             self._request_preview()
             if self._switching and not self._exit_pending:
@@ -1929,7 +1982,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
 
         def found(result: Any) -> None:
             self._on_strata_found(result)
-            self._refresh_launchers()
+            self._refresh_launchers(wait=False)
 
         self._run_worker("hc-find-install", _find_install_worker, self.engine, self.post, found, self._stop_evt)
 
@@ -1965,7 +2018,9 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                 or self._metrics_fails or self._busy_activity() is not None or self._game_blocked()):
             return False
         name = self.engine.name
-        closed = bool(reopen.load_pending())
+        closed = getattr(self, "_reopen_pending", None)   # kept on the Tk thread: state.json is not read here
+        if closed is None:                                  # (unknown yet, or a stand-in in the glue tests)
+            closed = bool(reopen.load_pending())
         self._skip_reopen_once, self._last_stop_game, self._idle_stop = True, None, True
         # the toast goes out with the stop's result (endpoint.next_toast), not before it
         self._stop_toast = (f"{name} turned off", f"No requests for {idle_watch.span(minutes)} · freed {{freed}}."
@@ -2154,13 +2209,16 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
     def _on_settings_closed(self) -> None:
         if isinstance(self.dialog, SettingsDialog):   # only the dialog that closed
             self.dialog = None
-        self._refresh_launchers()
+        self._refresh_launchers(wait=False)
         self._request_preview()
 
     def save_launcher(self, info: Any, done: Callable[[str | None], None]) -> None:
-        """Persist the chosen launcher to config.json on a worker, then apply it (now, or at the next start)."""
+        """Persist the chosen launcher to config.json on a worker, then apply it (now, or at the next start). The
+        worker also asks whether the engine still holds the old port (system-wide: never on the Tk thread)."""
+        seq = self._state_seq
+
         def work() -> None:
-            err = None
+            err, held = None, None
             try:
                 disk = config_store.load_config()         # re-read: keep whatever else changed on disk
                 self.engine.apply_launcher(disk, info)
@@ -2168,43 +2226,72 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             except Exception as exc:  # noqa: BLE001
                 log.exception("saving the launcher failed")
                 err = f"Save failed: {exc}"
-            self.post(self._launcher_saved, info, err, done)
+            if err is None:
+                held = self._launcher_port_held()
+            self.post(self._launcher_saved, info, err, done, held, seq)
 
         self._run_worker("hc-save-launcher", work)
 
-    def _launcher_saved(self, info: Any, err: str | None,
-                        done: Callable[[str | None], None]) -> None:
+    def _launcher_saved(self, info: Any, err: str | None, done: Callable[[str | None], None],
+                        held: bool | None = None, seq: int | None = None) -> None:
         if err is None:
             if self.engine.same_launch(self.cfg, info):
                 self._pending_launcher = None             # back to what is already loaded: nothing to apply
             else:
                 self._pending_launcher = info
-                self._apply_pending_launcher(note=True)
+                if seq == self._state_seq:                # the worker's answer still describes this state
+                    self._apply_pending_launcher(note=True, held=held, checked=True)
+                else:
+                    self._check_pending_launcher()
             log.info("launcher saved: %s (%s)", info.path,
                      "applies next start" if self._pending_launcher is not None else "applied")
         done(err)
         if err is None and self.state_name in (ACTIVE, IDLE):
             self._apply_state()                           # the "applies next start" line / the set-up card
 
-    def _apply_pending_launcher(self, note: bool = False) -> bool:
+    def _launcher_port_held(self) -> bool | None:
+        """Worker (a port probe and a system-wide process scan): does OUR engine still hold the old launcher's
+        port? Only Strata's own hold counts: a foreign program on it (ERROR "port held by X") must not block the
+        switch forever, the new launcher may well use another port (review finding, v1.1). None: cannot tell."""
+        try:
+            return bool(self.endpoint.is_running() and self.endpoint.protected_pids())
+        except Exception:  # noqa: BLE001
+            log.debug("is_running/protected_pids failed", exc_info=True)
+            return None
+
+    def _check_pending_launcher(self) -> None:
+        """IDLE / ERROR with a launcher waiting: ask _launcher_port_held on a worker; the answer is used only if the
+        state and the pending launcher are still the ones it was asked for."""
+        info, seq = self._pending_launcher, self._state_seq
+        if info is None or self.state_name not in (IDLE, ERROR):
+            return
+
+        def work() -> None:
+            held = self._launcher_port_held()
+            self.post(lambda: self._pending_launcher is info and self._state_seq == seq
+                      and self._apply_pending_launcher(held=held, checked=True))
+
+        self._run_worker("hc-launcher-check", work)
+
+    def _apply_pending_launcher(self, note: bool = False, held: bool | None = None, checked: bool = False) -> bool:
         """Switch the shared config to the saved launcher - only while no Strata is using the old one.
 
         The endpoint manager reads port / endpoint_url / strata_dir live from this dict; changing them under a
         running server would make OFF look at the wrong port. So: IDLE/ERROR and nothing listening, else wait.
+        held / checked: _launcher_port_held's answer from a worker; unchecked, it is asked here (blocking - the app
+        itself always asks on a worker).
         """
         info = self._pending_launcher
         if info is None or self.state_name not in (IDLE, ERROR):
             return False
-        try:
-            # Wait only while STRATA holds the old port. A foreign program on it (ERROR "port held by X") must not
-            # block the switch forever: the new launcher may well use another port. (Review finding, v1.1.)
-            if self.endpoint.is_running() and self.endpoint.protected_pids():
-                if note:                          # at save time; never over an ERROR message
-                    self._set_note(f"{_short(info.file_name, 28)} applies when {self.engine.name} on port "
-                                   f"{self.cfg.get('port', '?')} has stopped")
-                return False
-        except Exception:  # noqa: BLE001
-            log.debug("is_running/protected_pids failed", exc_info=True)
+        if not checked:
+            held = self._launcher_port_held()
+        if held is None:
+            return False
+        if held:
+            if note:                              # at save time; never over an ERROR message
+                self._set_note(f"{_short(info.file_name, 28)} applies when {self.engine.name} on port "
+                               f"{self.cfg.get('port', '?')} has stopped")
             return False
         self.engine.apply_launcher(self.cfg, info)
         self._pending_launcher = None
