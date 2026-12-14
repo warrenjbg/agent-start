@@ -16,7 +16,9 @@ use serde_json::Value;
 
 use super::llama_cpp::model_label;
 use super::Http;
-use crate::metrics_store::{LiveSample, MIN_DECODE_TOKENS, MIN_PROMPT_MS, MIN_PROMPT_TOKENS, MetricsSample, RequestSample};
+use crate::metrics_store::{
+    LiveSample, MIN_DECODE_TOKENS, MIN_PROMPT_MS, MIN_PROMPT_TOKENS, MetricsSample, RequestSample,
+};
 
 /// tools/server/server-http.cpp: set_default_headers({{"Server", "llama.cpp"}})
 pub const SERVER_HEADER: &str = "llama.cpp";
@@ -697,7 +699,8 @@ mod tests {
         let mut p = LlamaCppPoller::default();
         p.reset(Some(path));
         let s = p.poll(Some(&http), &open, false).unwrap();
-        let generating = LiveSample { state: Some("generating".into()), generated: Some(12.0), ..LiveSample::default() };
+        let generating =
+            LiveSample { state: Some("generating".into()), generated: Some(12.0), ..LiveSample::default() };
         assert_eq!(s.live.as_ref(), Some(&generating));
         assert_eq!(s.model.as_deref(), Some("qwen"));
         p.poll(Some(&http), &open, false);
