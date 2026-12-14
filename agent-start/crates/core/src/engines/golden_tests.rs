@@ -57,7 +57,15 @@ fn golden_engines() {
         let cmd = strs(&r["cmd"]);
         let c = cmd.as_deref();
         chk(strata::run_script_index(c.unwrap_or(&[])).map(|i| i as u64) == opt_u(&r["run_i"]), format!("run_i {c:?}"));
-        chk(explicit_port(c.unwrap_or(&[]), "--port") == r["explicit"].as_i64(), format!("explicit {c:?}"));
+        // a number beyond i64 (Python keeps it) is i64::MAX here: present, never a port
+        let ep = explicit_port(c.unwrap_or(&[]), "--port");
+        let want = &r["explicit"];
+        let same = match want.as_i64() {
+            Some(v) => ep == Some(v),
+            None if want.is_number() => ep == Some(i64::MAX),
+            None => ep.is_none(),
+        };
+        chk(same, format!("explicit {c:?}"));
         let rest = c.unwrap_or(&[]).get(1..).unwrap_or(&[]);
         chk(llama_cpp::effective_port(rest).map(u64::from) == opt_u(&r["eff"]), format!("eff {c:?}"));
         chk(llama_cpp::has_model(rest) == r["has_model"].as_bool().unwrap(), format!("has_model {c:?}"));

@@ -58,7 +58,7 @@ pub fn has_model(args: &[String]) -> bool {
 }
 
 fn base(path: &str) -> String {
-    ntpath::basename(strip_quotes(py_strip(path))).to_lowercase()
+    super::casefold(&ntpath::basename(strip_quotes(py_strip(path))))
 }
 
 /// Two paths name the same file (case, separators, `..` and links ignored).
@@ -114,7 +114,7 @@ impl Engine for LlamaCppEngine {
     }
 
     fn is_server_process(&self, name: Option<&str>, cmdline: Option<&[String]>) -> bool {
-        if py_strip(name.unwrap_or("")).to_lowercase() != SERVER_EXE {
+        if super::casefold(py_strip(name.unwrap_or(""))) != SERVER_EXE {
             return false;
         }
         has_model(cmdline.unwrap_or(&[]).get(1..).unwrap_or(&[]))
@@ -202,6 +202,10 @@ impl Engine for LlamaCppEngine {
             }
         }
         found.filter(|f| !f.is_empty()).map(|f| model_label(&f))
+    }
+
+    fn is_configured(&self, cfg: &Value) -> bool {
+        configured_program(cfg).is_some()
     }
 
     fn request_headers(&self, cfg: &Value) -> Vec<(String, String)> {

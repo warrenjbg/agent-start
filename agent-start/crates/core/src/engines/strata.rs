@@ -15,9 +15,7 @@ use crate::pyutil::{py_isspace, py_repr_str, py_repr_value, py_strip};
 pub const SERVER_MARK: &str = "serve\\server.py";
 const PY_NAMES: [&str; 4] = ["python", "pythonw", "py", "pyw"];
 
-fn casefold(s: &str) -> String {
-    s.to_lowercase()
-}
+use super::casefold;
 
 fn strip_exe(n: &str) -> &str {
     n.strip_suffix(".exe").unwrap_or(n)
@@ -120,9 +118,10 @@ fn last_bat(s: &[char], from: usize, end: usize) -> Option<usize> {
 /// `_RUN_BAT_ABS_RE.finditer`: absolute run-*.bat paths, quoted (whole quoted text) or bare.
 fn run_bat_abs(text: &str) -> Vec<String> {
     let s: Vec<char> = text.chars().collect();
-    let drive = |i: usize| {
-        i + 2 < s.len() && s[i].is_ascii_alphabetic() && s[i + 1] == ':' && (s[i + 2] == '\\' || s[i + 2] == '/')
-    };
+    // [A-Za-z] under re.IGNORECASE also takes the Kelvin sign, the long s and the dotted / dotless i
+    let letter = |c: char| c.is_ascii_alphabetic() || matches!(c, '\u{212a}' | '\u{17f}' | '\u{130}' | '\u{131}');
+    let drive =
+        |i: usize| i + 2 < s.len() && letter(s[i]) && s[i + 1] == ':' && (s[i + 2] == '\\' || s[i + 2] == '/');
     let mut out = Vec::new();
     let mut p = 0;
     while p < s.len() {

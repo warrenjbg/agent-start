@@ -28,7 +28,8 @@ DIRS = {S, S + r"\serve", r"C:\AI", r"C:\x", r"C:\llama"}
 
 STRATA_DIRS = ["", S, S + "\\", "c:/ai/strata", "C:\\", "c:", r"C:\Users\me", r"C:\Users", r"C:\Users\me\Downloads",
                r"C:\Users\me\Strata", r"C:\Program Files\Strata", r"\\nas\share", r"\\nas\share\Strata", "relative",
-               '"C:\\AI\\Strata"', r"C:\AI\Strata\..\Strata", r"C:\Windows\System32"]
+               '"C:\\AI\\Strata"', r"C:\AI\Strata\..\Strata", r"C:\Windows\System32",
+               "C:\\AI\\Strata.", "C:\\AI\\Strata. . ", r"C:\Users\me\Downloads. "]
 CMDS = [
     None, [], [PY, SERVE], [PY, SERVE, "--port", "9000"], [PY, SERVE, "--port=8080"], ["python", r"serve\server.py"],
     ["python", "serve/server.py", "--port", "8080"], [PY, "-u", "-X", "utf8", SERVE], [PY, "-Xutf8", SERVE],
@@ -37,7 +38,8 @@ CMDS = [
     [PY, r"C:\x\serve\server.pyc"], [r"C:\VSCode\Code.exe", SERVE], ["bash", "-c", "python serve/server.py"],
     ["hermes", "chat", "-q", r"fix C:\x\serve\server.py"], ["x.exe"], ["X.EXE"], [PY, r"C:\Other\serve\server.py"],
     [PY, r"C:\Other\serve\server.py", "--port", "8080"], [PY, "-W", "ignore", SERVE, "--port", " 8080 "],
-    [PY, SERVE, "--port", "+80_80"], [PY, SERVE, "--port", "x"], [PY, "-"], [PY, "-X"], [PY, SERVE, "--port"],
+    [PY, SERVE, "--port", "+80_80"], [PY, SERVE, "--port", "x"], [PY, SERVE, "--port", "99999999999999999999"],
+    [PY, SERVE, "--port=-99999999999999999999"], [PY, "-"], [PY, "-X"], [PY, SERVE, "--port"],
     [r"C:\llama\llama-server.exe", "-m", "a.gguf", "--port", "9931"],
     [r"C:\llama\llama-server.exe", "--model", "a.gguf", "--port", "9931", "--port", "9932"],
     [r"C:\llama\llama-server.exe", "--port", "9931"], [r"C:\llama\llama-server.exe", "-m", " ", "--port", "9931"],
@@ -52,7 +54,8 @@ EXES = [None, "", PY, r"C:\Py\python.exe", S + r"\engine\strata.exe", S + r"\eng
         r"C:\AI\StrataX\x.exe", r"C:\Other\x.exe", S, S.upper() + r"\ENGINE\X.EXE", r"C:\engine\x.exe",
         r"C:\tools\python.exe", r"C:\Users\me\engine\strata.exe", r"C:\llama\llama-server.exe",
         r"C:\llama\llama-connect.exe", r"C:\llama\sub\llama-connect.exe", r"C:\other\llama-server.exe",
-        r"C:\llama\x.exe", r"C:\llama-server.exe", r"C:\x.exe", r"relative\llama-connect.exe", '"' + PY + '"']
+        r"C:\llama\x.exe", r"C:\llama-server.exe", r"C:\x.exe", "C:\\x\\llama-\u017ferver.exe", S + r"\engine\x.exe. ",
+        "C:\\AI\\Strata.\\engine\\strata.exe", r"relative\llama-connect.exe", '"' + PY + '"']
 CWDS = [None, "", S, r"C:\Other"]
 LLAMA_CFGS = [{}, {"launch_cmd": [r"C:\llama\llama-server.exe", "-m", "a.gguf"], "port": 9931},
               {"launch_cmd": [r"C:\llama\llama-server.exe"], "port": "9931"},

@@ -14,6 +14,25 @@ impl Host for WinHost {
         std::env::var(key).ok()
     }
 
+    /// GetFullPathNameW, as os.path.abspath uses it (trailing dots and spaces trimmed the Windows way).
+    fn full_path(&self, joined: &str) -> String {
+        use windows::Win32::Storage::FileSystem::GetFullPathNameW;
+        let wide = windows::core::HSTRING::from(joined);
+        let mut buf = vec![0u16; 1024];
+        for _ in 0..2 {
+            // SAFETY: buf is a valid, writable buffer of the length passed
+            let n = unsafe { GetFullPathNameW(&wide, Some(&mut buf), None) } as usize;
+            if n == 0 {
+                break;
+            }
+            if n < buf.len() {
+                return String::from_utf16_lossy(&buf[..n]);
+            }
+            buf = vec![0u16; n + 1];
+        }
+        agent_start_core::ntpath::normpath(joined)
+    }
+
     /// os.path.realpath: the final path when the file exists (links and junctions followed), else the path as
     /// given (Python resolves the part that exists; for a missing file only the existing head can be a link, and
     /// the callers compare both forms, so the plain one still decides).
@@ -56,5 +75,7 @@ mod tests {
         // canonicalize's \\?\ prefix is removed, so the result compares with plain paths
         assert!(!h.realpath(&win).starts_with(r"\\?\"), "{}", h.realpath(&win));
         assert_eq!(h.realpath(r"C:\no\such\file.exe"), r"C:\no\such\file.exe");
+        assert_eq!(h.full_path(r"C:\AI\Strata. . "), r"C:\AI\Strata", "GetFullPathNameW trims like abspath");
+        assert_eq!(h.full_path(r"C:\a\x\..\b"), r"C:\a\b");
     }
 }

@@ -31,6 +31,32 @@ pub trait Host: Send + Sync {
     fn cwd(&self) -> String;
     /// An environment variable (wide_dir reads the profile and system folders).
     fn env(&self, key: &str) -> Option<String>;
+    /// GetFullPathNameW of an absolute path (what os.path.abspath ends in): normalised, and trailing dots and
+    /// spaces trimmed from the last component. The default does both by text; the real host asks Windows.
+    fn full_path(&self, joined: &str) -> String {
+        let n = ntpath::normpath(joined);
+        // a folder name ending in ONE dot loses it ("a.\\x" -> "a\\x"; "a..\\x" stays)
+        let (drive, root, rest) = ntpath::splitroot(&n);
+        let parts: Vec<&str> = rest.split('\\').collect();
+        let last = parts.len().saturating_sub(1);
+        let fixed: Vec<&str> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if i < last && c.len() > 1 && c.ends_with('.') && !c.ends_with("..") { &c[..c.len() - 1] } else { c }
+            })
+            .collect();
+        let n = format!("{drive}{root}{}", fixed.join("\\"));
+        let (head, tail) = ntpath::split(&n);
+        let t = tail.trim_end_matches(['.', ' ']);
+        if t.len() == tail.len() {
+            n
+        } else if t.is_empty() {
+            if head.ends_with('\\') { head } else { format!("{head}\\") }
+        } else {
+            ntpath::join(&head, t)
+        }
+    }
     /// os.path.realpath of an absolute, normalised path: links resolved. Default: no links.
     fn realpath(&self, abs: &str) -> String {
         abs.to_string()
@@ -42,11 +68,12 @@ pub trait Host: Send + Sync {
 /// os.path.abspath: normpath(join(cwd, p)) for a relative path. Empty stays empty only for the callers that check
 /// first (Python's abspath('') is the cwd).
 pub fn abspath(h: &dyn Host, p: &str) -> String {
-    if ntpath::isabs(p) {
-        ntpath::normpath(p)
-    } else {
-        ntpath::normpath(&ntpath::join(&h.cwd(), p))
-    }
+    if ntpath::isabs(p) { h.full_path(p) } else { h.full_path(&ntpath::join(&h.cwd(), p)) }
+}
+
+/// Python's str.casefold() as far as names and paths need it (to_lowercase, plus the long s).
+pub fn casefold(s: &str) -> String {
+    s.to_lowercase().replace('\u{17f}', "s")
 }
 
 /// os.path.realpath (abspath first, then the host resolves links).
@@ -81,7 +108,9 @@ pub fn cfg_list(cfg: &Value, key: &str) -> Vec<String> {
     }
 }
 
-/// Python `int(text)` for text: surrounding whitespace, a sign, digits with single underscores between them.
+/// Python `int(text)` for text: surrounding whitespace, a sign, digits with single underscores between them. A
+/// number too large for i64 is i64::MAX and one written in non-ASCII digits (Python reads those too) is -1: present,
+/// but never a port, so a rule that treats "no number" as "no --port" cannot claim on it.
 pub fn py_int(text: &str) -> Option<i64> {
     let t = crate::pyutil::py_strip(text);
     let (neg, digits) = match t.as_bytes().first() {
@@ -93,9 +122,9 @@ pub fn py_int(text: &str) -> Option<i64> {
         return None;
     }
     if !digits.chars().all(|c| c.is_ascii_digit() || c == '_') {
-        return None;
+        return digits.chars().all(|c| c.is_numeric() || c == '_').then_some(-1);
     }
-    let n: i64 = digits.replace('_', "").parse().ok()?;
+    let Ok(n) = digits.replace('_', "").parse::<i64>() else { return Some(i64::MAX) };
     Some(if neg { -n } else { n })
 }
 
@@ -379,10 +408,12 @@ pub(crate) mod testhost {
         }
         fn realpath(&self, abs: &str) -> String {
             for (from, to) in &self.links {
+                // normcase maps one char to one char, so char counts line up
                 let n = crate::ntpath::normcase(abs);
                 if let Some(rest) = n.strip_prefix(&crate::ntpath::normcase(from)) {
                     if rest.is_empty() || rest.starts_with('\\') {
-                        return format!("{to}{}", &abs[abs.len() - rest.len()..]);
+                        let tail: String = abs.chars().skip(from.chars().count()).collect();
+                        return format!("{to}{tail}");
                     }
                 }
             }
@@ -444,7 +475,8 @@ mod tests {
     #[test]
     fn py_int_like_python() {
         for (t, want) in [("8080", Some(8080)), (" 12 ", Some(12)), ("+7", Some(7)), ("-3", Some(-3)),
-                          ("1_000", Some(1000)),
+                          ("1_000", Some(1000)), ("99999999999999999999", Some(i64::MAX)),
+                          ("\u{ff19}\u{ff10}\u{ff10}\u{ff10}", Some(-1)),
                           ("1__0", None), ("_1", None), ("", None), ("x", None), ("1.0", None), ("0x10", None)] {
             assert_eq!(py_int(t), want, "{t:?}");
         }

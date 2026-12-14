@@ -64,6 +64,7 @@ def main() -> int:
     if "--no-whitelist" in sys.argv[1:]:
         cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
         cfg["user_whitelist"] = []
+        cfg.pop("api_key", None)                     # the copy is written to disk: no secret goes with it
         CONFIG = ROOT / "agent-start" / "target" / "compare_scan_config.json"
         CONFIG.write_text(json.dumps(cfg), encoding="utf-8")
     running = engine_running()
