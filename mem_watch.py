@@ -232,6 +232,10 @@ def decide(state: MemState, apps: Iterable[AppView], now: float, avail_mb: float
            max_gap_s: float = MAX_GAP_S) -> tuple[list[MemReport], MemState]:
     """Pure decision: which apps to report now. Never mutates `state`; returns (reports, new_state).
 
+    `now` drives the sustain timers only: pass a monotonic clock (time.monotonic()), so a wall-clock jump (time
+    sync, DST, the user changing the clock) neither fires nor resets a timer. Create times are compared with
+    state.arm_time, which is wall clock like them.
+
     An app is reported when, continuously for cfg.sustain_s (consecutive observations at most max_gap_s apart):
       * its root started after the arm moment (state.arm_time) - an app running before Strata was ready never
         triggers, even if it grows later;

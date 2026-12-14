@@ -467,11 +467,16 @@ class Clock:
     def __init__(self, t: float) -> None:
         self.t = t
 
+    MONO_OFFSET = -987_000.0     # the monotonic clock has its own origin: timers must never mix it with wall time
+
     def time(self) -> float:
         return self.t
 
+    def monotonic(self) -> float:
+        return self.t + self.MONO_OFFSET + self.jump
+
+    jump = 0.0                   # a wall-clock jump moves time() only (set t and subtract it here)
     perf_counter = staticmethod(_TIME.perf_counter)
-    monotonic = staticmethod(_TIME.monotonic)
     sleep = staticmethod(_TIME.sleep)
 
 
@@ -544,6 +549,25 @@ def test_shared_pass() -> None:
         if reps:
             check("report carries the tree's RAM (8000 MB) and the toast name", reps[0].ram_mb == 8000.0
                   and reps[0].title == "Big Game" and reps[0].name == "biggame.exe", str(reps[0]))
+
+        # the sustain timers run on the monotonic clock: a wall-clock jump (time sync, DST) does not restart them
+        avail[0] = 9000.0
+        clock, gw, mw, games, reps = shared_setup(10.0, gp, {500: SysProc(10, NOW + 1, 1, 8000 * MB)}, avail)
+        gw.arm()
+        mw.arm()
+        clock.t = NOW + 0.5
+        gw._tick()
+        avail[0] = 1000.0
+        clock.t = NOW + 2
+        gw._tick()                                     # pressure starts (sustain 3 s)
+        clock.t = NOW + 3.5 - 3600.0                   # the wall clock jumps back an hour; monotonic goes on
+        clock.jump += 3600.0
+        gw._tick()
+        clock.t = NOW + 5 - 3600.0
+        gw._tick()
+        check("a wall-clock jump back does not restart the memory sustain timer (reported after 3 s as usual)",
+              [r.title for r in reps] == ["Big Game"], str([r.title for r in reps]))
+        clock.jump = 0.0
 
         avail[0] = 9000.0
         clock, gw, mw, games, reps = shared_setup(2.0, gp, {500: SysProc(10, NOW + 1, 1, 8000 * MB)}, avail)

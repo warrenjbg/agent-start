@@ -293,7 +293,7 @@ class CoScanner(Protocol):
     @property
     def armed(self) -> bool: ...
     def attach(self, watcher: GameWatcher) -> None: ...
-    def begin(self, procs: list[dict], now: float) -> None: ...
+    def begin(self, procs: list[dict], now: float) -> None: ...      # now: time.monotonic() (timers only)
     def decide(self, now: float) -> list[Any]: ...
     def deliver(self, report: Any) -> None: ...
 
@@ -459,7 +459,7 @@ class GameWatcher:
             return self.interval_s
         if co is not None:
             try:
-                co.begin(procs, time.time())            # groups apps; re-claims games inside apps it reported
+                co.begin(procs, time.monotonic())       # groups apps; re-claims games inside apps it reported
             except Exception:
                 log.exception("game_watch: co-scanner pass failed")
         pending: list[str] = []
@@ -494,7 +494,7 @@ class GameWatcher:
         reports: list[Any] = []
         if co is not None:
             try:
-                reports = list(co.decide(time.time()))  # after the game claims: a reported game is not reported again
+                reports = list(co.decide(time.monotonic()))   # after the game claims; monotonic: timers only
             except Exception:
                 log.exception("game_watch: co-scanner decision failed")
         self.last_scan_ms = (time.perf_counter() - t0) * 1000.0
