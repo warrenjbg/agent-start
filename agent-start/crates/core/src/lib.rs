@@ -19,3 +19,4 @@ pub mod ram_breakdown;
 pub mod ram_plan;
 pub mod resume_watch;
 pub mod text_util;
+pub mod vram_sampler;

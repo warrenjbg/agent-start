@@ -1,8 +1,10 @@
 //! Agent Start's only door to Windows. Everything that reads or changes the PC goes through here, behind traits, so
 //! the logic crates and tests can run against fakes (AGENTS.md rules 1-3).
 
+pub mod nvml;
 pub mod proc_table;
 
+pub use nvml::Nvml;
 pub use proc_table::{ProcessTable, SysProc, WinProcessTable};
 
 /// Physical memory right now, in MB (the figures the memory bar shows).
