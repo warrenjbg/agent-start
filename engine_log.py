@@ -57,7 +57,7 @@ class EngineLoad:
 def config_log_path(config_json_path: str) -> str | None:
     """The engine log path from a Strata config JSON ("log" field), or None."""
     try:
-        with open(config_json_path, encoding="utf-8") as fh:
+        with open(config_json_path, encoding="utf-8-sig") as fh:     # a config saved by Notepad starts with a BOM
             log = json.load(fh).get("log")
         return str(log) if log else None
     except (OSError, ValueError, AttributeError):

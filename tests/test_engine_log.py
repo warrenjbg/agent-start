@@ -81,6 +81,9 @@ with tempfile.TemporaryDirectory() as d:
         fh.write('{"log": "%s"}' % p.replace("\\", "\\\\"))
     check(E.config_log_path(cfg) == p, "config_log_path reads the 'log' field")
     check(E.current(cfg).mode == "low_ram", "current() end to end")
+    with open(cfg, "w", encoding="utf-8-sig") as fh:          # Notepad's 'UTF-8 with BOM'
+        fh.write('{"log": "%s"}' % p.replace("\\", "\\\\"))
+    check(E.config_log_path(cfg) == p, "config_log_path reads a config that starts with a UTF-8 BOM")
     with open(cfg, "w", encoding="utf-8") as fh:
         fh.write("{not json")
     check(E.config_log_path(cfg) is None and E.current(cfg).mode == "unknown", "broken config -> unknown")
