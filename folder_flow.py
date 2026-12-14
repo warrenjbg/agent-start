@@ -44,6 +44,8 @@ READ_FAILED = "Reading the folder failed unexpectedly; see the log."
 HINT_EMPTY = "No .gguf files in this folder."
 HINT_READING = "Reading the folder…"
 
+ANY_FILE = "*"            # model_files.ANY_FILE: the serving set says every file is in use (a test keeps them equal)
+
 # ModelFileError kind -> message colour (everything not named here is an error)
 _KIND_TONE = {"serving": "warn", "in_use": "warn"}
 
@@ -175,12 +177,20 @@ class FolderFlow:
 
     @staticmethod
     def _served(path: str, keys: frozenset[str]) -> bool:
-        if os.path.normcase(path) in keys:
+        """The serving set's format (model_files.serving_paths / is_served): '*' = every file (a server fetches its
+        model itself, -hf), an entry ending in a separator = every file in that folder (--models-dir), anything
+        else = that one file. Matched as given and as realpath."""
+        if ANY_FILE in keys:
             return True
+        cands = {os.path.normcase(path)}
         try:
-            return os.path.normcase(os.path.realpath(path)) in keys
+            cands.add(os.path.normcase(os.path.realpath(path)))
         except (OSError, ValueError):
-            return False
+            pass
+        if cands & keys:
+            return True
+        folders = [k for k in keys if k.endswith(("\\", "/"))]
+        return any(c.startswith(f) for c in cands for f in folders)
 
     def _read(self, dest: str) -> tuple[tuple[ModelFile, ...], frozenset[str]]:
         """Worker: the folder's .gguf files, and the paths of those a running llama-server was started with."""

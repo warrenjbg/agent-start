@@ -282,6 +282,28 @@ def test_choosing() -> None:
     eq("...and its row is greyed with the note", texts(f)[1], (B[0], ff.IN_USE_NOTE, "9.1 GB", False))
 
 
+def test_folder_and_any_entries() -> None:
+    section("serving set: a --models-dir folder entry and '*' (-hf) grey the rows they cover")
+    check("folder_flow's '*' is model_files.ANY_FILE", ff.ANY_FILE == model_files.ANY_FILE)
+    for keys, label in ((frozenset({"*"}), "'*' (a server fetches its model itself)"),
+                        (frozenset({key(DEST) + os.sep}), "the models folder as a --models-dir entry")):
+        e = Env(read=False)
+        e.files.serving_paths = lambda keys=keys: keys       # type: ignore[method-assign]
+        e.read()
+        check(f"{label}: every row greyed with the note, none can be chosen",
+              bool(e.flow.rows) and all(r.note == ff.IN_USE_NOTE and not r.selectable for r in e.flow.rows),
+              repr(texts(e.flow)))
+    e = Env(read=False)
+    e.files.serving_paths = lambda: frozenset({key(OTHER) + os.sep})      # type: ignore[method-assign]
+    e.read()
+    check("a --models-dir entry for another folder greys nothing here",
+          all(r.selectable for r in e.flow.rows), repr(texts(e.flow)))
+    samples = [os.path.join(DEST, "a.gguf"), os.path.join(DEST, "sub", "b.gguf"), os.path.join(OTHER, "c.gguf")]
+    sets = [frozenset({"*"}), frozenset({key(DEST) + os.sep}), frozenset({key(samples[0])}), frozenset()]
+    check("FolderFlow._served agrees with model_files.is_served",
+          all(FolderFlow._served(p, s) == model_files.is_served(p, s) for p in samples for s in sets))
+
+
 def test_question_and_keep() -> None:
     section("the question, Keep")
     e = Env()
@@ -629,7 +651,7 @@ def test_sources() -> None:
 
 # ----------------------------------------------------------------------------------------- runner
 def main() -> int:
-    tests = [test_reading, test_choosing, test_question_and_keep, test_confirm_deletes_once, test_refusals,
+    tests = [test_reading, test_choosing, test_folder_and_any_entries, test_question_and_keep, test_confirm_deletes_once, test_refusals,
              test_vanished_and_changed, test_late_answers, test_folder_change, test_real_model_files_temp,
              test_sources]
     try:
