@@ -397,6 +397,7 @@ class GameWatcher:
         self._gen = 0                       # bumped by every arm()/disarm()
         self._arm_time = 0.0
         self._seen: set[str] | None = None  # baseline + reported keys for the current arm (None = no baseline yet)
+        self._small: set[str] = set()       # install keys reported as small this arm (asked once, still watched)
         # the last good pass, for seen_running(): (monotonic time, {pid: create_time}, install keys present - None
         # when the game check did not run -, the game dirs it used)
         self._last: tuple[float, dict[int, float], set[str] | None, list[str]] | None = None
@@ -454,6 +455,7 @@ class GameWatcher:
             self._armed = True
             self._arm_time = time.time()
             self._seen = None
+            self._small = set()
             self._wake.set()
         log.info("game_watch: armed")
 
@@ -463,6 +465,7 @@ class GameWatcher:
             self._gen += 1
             self._armed = False
             self._seen = None
+            self._small = set()
             self._wake.set()
         if was:
             log.info("game_watch: disarmed")
@@ -592,7 +595,14 @@ class GameWatcher:
                     if self._gen != gen or not self._armed or self._stop.is_set() or self._seen is None:
                         games = []                      # disarmed / re-armed meanwhile: no game alerts this pass
                         break
-                    if key is not None:
+                    if key is not None and g.small:
+                        # a small report only asks; the install stays unseen and unclaimed, so it is measured
+                        # again every pass and reported once more (not small) if it grows past min_ram_mb, and
+                        # the memory check can still act on it meanwhile
+                        if key[0] in self._small:
+                            continue
+                        self._small.add(key[0])
+                    elif key is not None:
                         if key[0] in self._seen:
                             continue
                         self._seen.add(key[0])

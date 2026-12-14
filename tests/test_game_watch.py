@@ -299,6 +299,29 @@ def test_ram_floor() -> None:
         w._tick()
         check("watcher: reported once it holds the floor", [(g.title, g.small) for g in alerts] == [("Slow", False)],
               str(alerts))
+        # a launcher that stays small past the wait is reported small (ask), then grows: reported again, not small,
+        # and it is not claimed while small (the memory check can still act on it)
+        alerts.clear()
+        w2 = GameWatcher(DIRS, on_game=alerts.append, min_age_s=0.0, min_ram_mb=400.0, qualify_s=0.0)
+        w2._session_ok = lambda pid: True
+        procs[:] = [fp(9, r"C:\Windows\explorer.exe")]
+        w2.arm()
+        w2._tick()
+        lnch = fp(11, STEAM + r"\Grow\launcher.exe", ram=150)
+        lnch["create_time"] = w2._arm_time + 0.001
+        time.sleep(0.01)
+        procs.append(lnch)
+        w2._tick()
+        w2._tick()
+        check("watcher: a launcher still small is reported once, small",
+              [(g.title, g.small) for g in alerts] == [("Grow", True)], str(alerts))
+        check("watcher: a small report does not claim the install", not any(w2.game_key_claimed(k) for k in
+              [game_watch.install_of(lnch["exe"], DIRS)[0]]))
+        lnch["ram_mb"] = 20000
+        w2._tick()
+        w2._tick()
+        check("watcher: the same install grown past the floor is reported again, not small, once",
+              [(g.title, g.small) for g in alerts] == [("Grow", True), ("Grow", False)], str(alerts))
     finally:
         game_watch.take_snapshot = real  # type: ignore[assignment]
 
