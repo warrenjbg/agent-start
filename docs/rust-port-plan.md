@@ -65,9 +65,13 @@ Dependency rule (AGENTS.md "do not add a dependency"): this list is the whole se
 
 ## Phases
 
-Rough effort assumes one experienced developer (or a supervised agent) and includes porting tests and review.
+Pace: the owner built the Python app from scratch with Claude in about a week, and a port has the behaviour, the
+spec and ~7,300 checks already in hand, so the *writing* is days, not months. What does not compress is the
+*checking*: an independent review of every protected module and the owner's own use on the real PC. Those run
+alongside the writing, at the owner's pace. The spike (Phase 0) is the real measure; the phases below are ordered
+by risk, not sized by calendar.
 
-### Phase 0 – Spike and go/no-go (1–2 weeks)
+### Phase 0 – Spike and go/no-go
 
 - A Slint main window that copies the v1.15 layout (status badge, primary button, memory bar, three graphs, RAM list)
   with fake data, plus the tray icon.
@@ -75,7 +79,7 @@ Rough effort assumes one experienced developer (or a supervised agent) and inclu
 - **Gate:** the owner confirms it feels right and the numbers meet the targets. If not, stop: the fallback is the
   Qt UI swap (keeps all Python logic) or staying on CustomTkinter with a one-canvas stats area.
 
-### Phase 1 – Pure logic, no side effects (3–4 weeks)
+### Phase 1 – Pure logic, no side effects
 
 Port the modules that only compute, each with its suite and a golden-file parity test against Python:
 `launcher_bat` (parser only), `ram_plan`, `fit_check`, `load_progress`, `engine_log`, `text_util`, `metrics_store`
@@ -85,7 +89,7 @@ Port the modules that only compute, each with its suite and a golden-file parity
 - **Gate:** every ported suite passes; golden parity is 100 % on the recorded inputs, including the engine log
   fixtures in `tests/fixtures/engine_logs`.
 
-### Phase 2 – Read-only system access (2–3 weeks)
+### Phase 2 – Read-only system access
 
 Process table (the `NtQuerySystemInformation` layout, including `WorkingSetPrivateSize` at offset 8), `detector`
 scanning (no closing), `vram_sampler`, `strata_finder` / `llama_finder` (including the trust checks: owner, DACL,
@@ -94,7 +98,7 @@ venv `home`), `ram_breakdown`, engine identity checks (`verified_by_process`, `o
 - **Gate:** the Rust scanner and the Python scanner produce the same app list on the owner's PC (a read-only
   comparison tool, run with the engine off).
 
-### Phase 3 – The new window drives the old core (2 weeks, optional but recommended)
+### Phase 3 – The new window drives the old core (optional but recommended)
 
 Run the Python core headless and let the Rust window control it over a local named pipe (JSON messages: state,
 metrics, commands). The owner gets the smooth, small-RAM window early, while every side effect still goes through
@@ -104,7 +108,7 @@ not size.
 - **Gate:** the window suites' scenarios (`test_ui_smoke`, `test_busy_switch`, `test_e2e_fake`, …) are re-expressed
   as Rust UI tests against a fake core and pass.
 
-### Phase 4 – Side effects, one protected module at a time (6–8 weeks)
+### Phase 4 – Side effects, one protected module at a time
 
 Order: lowest blast radius first.
 
@@ -121,14 +125,15 @@ AGENTS.md requires. Then switch that responsibility over from the Python core.
 - **Gate per module:** its ported suite passes; a mutation check (break one line, watch a check fail) for every
   safety check; independent review signed off.
 
-### Phase 5 – Parity, dogfood, release (2–3 weeks)
+### Phase 5 – Parity, dogfood, release
 
 - The Python core is removed; the Rust app runs alone.
 - Two weeks of daily use by the owner on the real PC, logs compared against the Python app's for the same actions.
 - Signed release through the existing pipeline (`tools/sign_release.py`, Inno Setup), with the update path from the
   last Python version tested: the Rust app must read the existing `config.json`, `state.json` and `usage.json`.
 
-**Total: roughly 4–5 months** of focused work.
+**Total:** a few days of writing at the owner's pace; the checking (per-module review, real-PC use, dogfooding)
+sets the real end date.
 
 ## Repository layout
 
