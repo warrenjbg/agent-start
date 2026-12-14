@@ -46,4 +46,7 @@ serde_json = "1"
 windows = { version = "0.101.0", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_RemoteDesktop",
+    # model_files tests make real junctions (FSCTL_SET_REPARSE_POINT: no admin rights, no process started)
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
 ] }

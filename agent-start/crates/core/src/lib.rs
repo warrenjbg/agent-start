@@ -18,6 +18,7 @@ pub mod launcher_bat;
 pub mod load_progress;
 pub mod mem_watch;
 pub mod metrics_store;
+pub mod model_files;
 pub mod ntpath;
 pub mod pyjson;
 pub mod pyutil;
