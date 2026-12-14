@@ -1,10 +1,12 @@
 //! Agent Start's only door to Windows. Everything that reads or changes the PC goes through here, behind traits, so
 //! the logic crates and tests can run against fakes (AGENTS.md rules 1-3).
 
+pub mod autostart;
 pub mod host;
 pub mod nvml;
 pub mod proc_table;
 pub mod scan;
+pub mod toasts;
 
 pub use host::WinHost;
 pub use nvml::Nvml;
