@@ -2,6 +2,7 @@
 //! name, with its checks ported alongside.
 
 pub mod config_store;
+pub mod detector;
 #[cfg(test)]
 mod golden;
 pub mod engine_log;
