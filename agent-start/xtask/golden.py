@@ -590,7 +590,112 @@ def mem_watch():
     return data
 
 
+# --- metrics_store ------------------------------------------------------------------------------------------------
+
+@generator
+def metrics_store():
+    import contextlib
+    import copy
+    import io
+    import random
+
+    import metrics_store as ms
+
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_metrics_sample as tm
+
+    def out(s):
+        if s is None:
+            return None
+        lv = s.live
+        live = None if lv is None else [lv.state, lv.queued, lv.phase, lv.in_tool_call, lv.tool, lv.prompt_read,
+                                        lv.prompt_total, lv.prompt_tokens, lv.generated, lv.max_tokens, lv.decode_tps,
+                                        lv.decode_tps_mean, lv.prompt_tps_mean]
+        end = None if s.last_end is None else [s.last_end.tool_call, s.last_end.tool]
+        return [s.model, [[r.key, r.time, r.decode_tps, r.prompt_tps, r.prompt_tokens, r.generated_tokens]
+                          for r in s.requests], live, s.clock, list(s.vram_mb) if s.vram_mb else None, end,
+                s.context_tokens, s.context_window]
+
+    docs: list = []
+    real = ms.strata_sample
+
+    def record(doc):
+        try:                                   # only what parsed JSON can hold (no NaN / inf / tuples)
+            text = json.dumps(doc, allow_nan=False)
+        except (TypeError, ValueError):
+            text = None
+        if text is not None and json.loads(text) == doc:
+            docs.append(copy.deepcopy(doc))
+        return real(doc)
+
+    ms.strata_sample = tm.strata_sample = record     # harvest the documents the Python suite feeds it
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            for fn in (tm.test_strata_sample_mapping, tm.test_strata_sample_garbage, tm.test_context_indicator,
+                       tm.test_ingest_equivalence):
+                fn()
+    finally:
+        ms.strata_sample = tm.strata_sample = real
+    rnd = random.Random(13)
+    vals = [None, True, False, 0, -1, 3, 15, 16, 17, 255.5, 256, 300, 2000, 1.5e6, "12", "", [], {}, 49.9, 50, 1e15]
+    ids = [None, "", "r1", 7, 7.0, 0, False, True, [1, "a"], {"k": "it's"}, "a'b", 'q"\'', "tab\there", -0.0, 1e20]
+    phases = [None, 5, "thinking", "writing a tool call", "writing a tool call: web_search",
+              "writing a tool call:  ", "writing a tool call: a: b ", "tool call complete", "tool call complete: x",
+              "Writing a tool call", "writing a tool calls: zz"]
+    states = [None, "idle", "reading", "generating", "GENERATING", 3]
+    for i in range(400):
+        reqs = []
+        for k in range(rnd.randint(0, 6)):
+            r = {}
+            for key in ("prompt_tokens", "prompt_total", "prompt_read", "reused", "output_tokens", "engine_generated",
+                        "prompt_ms", "decode_tok_s"):
+                if rnd.random() < 0.7:
+                    r[key] = rnd.choice(vals)
+            if rnd.random() < 0.8:
+                r["id"] = rnd.choice(ids)
+            if rnd.random() < 0.8:
+                r["time"] = rnd.choice([1000.0, 1000.0 - k * 50, 880.0, 879.9, 1e9 + 0.25, "t", None, 5])
+            reqs.append(r if rnd.random() > 0.05 else rnd.choice([3, "x", None]))
+        live = {k: rnd.choice(vals) for k in ("queued", "prompt_read", "prompt_total", "prompt_tokens", "generated",
+                                              "max_tokens", "tok_s", "tok_s_mean", "prefill_tok_s_mean")
+                if rnd.random() < 0.6}
+        live["state"] = rnd.choice(states)
+        live["phase"] = rnd.choice(phases)
+        doc = {"engine": rnd.choice([{"model": "m", "max_context": rnd.choice(vals)}, {"model": 5}, "x", None]),
+               "live": live if rnd.random() > 0.1 else rnd.choice([None, [], "idle"]),
+               "requests": reqs if rnd.random() > 0.05 else rnd.choice([None, {}, "x"]),
+               "hardware": rnd.choice([{"gpu_mem_used": 8.0 * 2**30, "gpu_mem_total": 16.0 * 2**30},
+                                       {"gpu_mem_used": 1, "gpu_mem_total": 0}, {"gpu_mem_total": 5}, None, []]),
+               "time": rnd.choice([5000.0, None, True, "x", 12])}
+        if rnd.random() < 0.3:
+            doc["_last_end"] = rnd.choice([{"phase": rnd.choice(phases), "tool": rnd.choice([None, "", "t", 3])},
+                                           None, "x"])
+        docs.append(doc)
+    docs += [None, [], "x", 5, True]
+    data = {"sample": [{"doc": d, "out": out(real(d))} for d in docs], "end": [], "visible": []}
+    for p in phases:
+        for t in (None, "", "named", 3):
+            e = ms.strata_request_end(p, t)
+            data["end"].append({"phase": [p], "tool": [t], "out": [e.tool_call, e.tool]})
+    for st in (None, "ACTIVE", "active", "OFF"):
+        for f in (0, 1, 3):
+            data["visible"].append([st, f, ms.context_visible(st, f)])
+    return data
+
+
+def load_plugins() -> None:
+    """Generators kept in their own file: xtask/golden_<module>.py defining NAME and generate() -> data."""
+    import importlib.util
+
+    for path in sorted(Path(__file__).parent.glob("golden_*.py")):
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        GENERATORS[mod.NAME] = mod.generate
+
+
 def main(argv: list[str]) -> int:
+    load_plugins()
     names = argv or list(GENERATORS)
     for n in names:
         if n not in GENERATORS:
