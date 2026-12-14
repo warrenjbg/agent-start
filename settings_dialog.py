@@ -285,13 +285,14 @@ class SettingsDialog(ctk.CTkToplevel):
         self._body = ctk.CTkFont(family=T.ui_family(), size=12)
         self._mono = ctk.CTkFont(family=T.mono_family(), size=11)
         self._glyph_font = ctk.CTkFont(family=T.icon_family(), size=10)
+        self._section = T.font(T.FS_CAPTION, "semibold")
 
         # ---- title row: "Settings", the version (or the update link) at the right
         head = ctk.CTkFrame(self, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 0))
         head.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(head, text="Settings", anchor="w", height=20,
-                     font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")).grid(row=0, column=0, sticky="w")
+                     font=T.font(T.FS_TITLE, "semibold", display=True)).grid(row=0, column=0, sticky="w")
         self._head = head
         self._update_link: ctk.CTkLabel | None = None
         self._version_label: ctk.CTkLabel | None = None
@@ -299,7 +300,7 @@ class SettingsDialog(ctk.CTkToplevel):
             self._show_update_link(update_version)
         else:
             self._version_label = ctk.CTkLabel(head, text=f"v{__version__}", anchor="e", height=20, font=self._small,
-                                               text_color=T.TEXT_3)
+                                               text_color=T.TEXT_MUTED)
             self._version_label.grid(row=0, column=1, sticky="e")
 
         # ---- tab bar: a SURFACE track, the active tab on RAISED
@@ -339,17 +340,15 @@ class SettingsDialog(ctk.CTkToplevel):
         self._msg = ctk.CTkLabel(foot, text="", anchor="w", text_color=T.TEXT_2, font=self._small, height=16)
         self._about_msg = ctk.CTkLabel(foot, text="", anchor="w", text_color=T.TEXT_2, font=self._small, height=16)
         self._msg.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        self._cancel_btn = ctk.CTkButton(foot, text="Cancel", height=28, corner_radius=8, font=self._body,
-                                         fg_color="transparent", border_width=1, border_color=T.RAISED_HOVER,
-                                         hover_color=T.RAISED, text_color=T.TEXT, command=self.close)
+        self._cancel_btn = ctk.CTkButton(foot, text="Cancel", height=30, font=self._body, command=self.close,
+                                         **T.button("secondary"))
         self._cancel_btn.grid(row=1, column=0, sticky="ew", padx=(0, 4))
-        self._save_btn = ctk.CTkButton(foot, text="Save", height=28, corner_radius=8, font=self._body,
-                                       fg_color=T.RAISED, hover_color=T.PRIMARY_HOVER, text_color=T.ON_PRIMARY,
-                                       text_color_disabled=T.TEXT_3, command=self.save, state="disabled")
+        self._save_btn = ctk.CTkButton(foot, text="Save", height=30, font=T.font(T.FS_BODY, "semibold"),
+                                       command=self.save, state="disabled",
+                                       **{**T.button("primary"), "fg_color": T.RAISED, "text_color_disabled": T.TEXT_3})
         self._save_btn.grid(row=1, column=1, sticky="ew", padx=(4, 0))
-        self._close_btn = ctk.CTkButton(foot, text="Close", height=28, corner_radius=8, font=self._body,
-                                        fg_color="transparent", border_width=1, border_color=T.RAISED_HOVER,
-                                        hover_color=T.RAISED, text_color=T.TEXT, command=self.close)
+        self._close_btn = ctk.CTkButton(foot, text="Close", height=30, font=self._body, command=self.close,
+                                        **T.button("secondary"))
         self._foot = foot
 
         self._load_launchers()
@@ -368,7 +367,8 @@ class SettingsDialog(ctk.CTkToplevel):
             **({"width": width} if width else {}))
 
     def _heading(self, master, text: str, row: int, first: bool = False) -> None:
-        ctk.CTkLabel(master, text=text, anchor="w", text_color=T.TEXT_2, font=self._small, height=16).grid(
+        """A section header: semibold caption in the muted text colour."""
+        ctk.CTkLabel(master, text=text, anchor="w", text_color=T.TEXT_MUTED, font=self._section, height=16).grid(
             row=row, column=0, sticky="ew", pady=(0 if first else 8, 4))       # 4 under the row above + 8 = 12
 
     def _labelled(self, master, row: int, text: str) -> ctk.CTkFrame:
@@ -392,8 +392,7 @@ class SettingsDialog(ctk.CTkToplevel):
     def _switch_row(self, master, row: int, text: str, var, command, enabled: bool = True) -> ctk.CTkSwitch:
         line, lab = self._side_row(master, row, text)
         sw = ctk.CTkSwitch(line, text="", variable=var, width=36, switch_width=34, switch_height=18,
-                           progress_color=T.ACCENT, button_color=T.TEXT, button_hover_color=T.PRIMARY_HOVER,
-                           fg_color=T.RAISED, command=command)
+                           command=command, **T.SWITCH)
         sw.grid(row=0, column=1, sticky="e")
         if not enabled:
             sw.configure(state="disabled")
@@ -423,16 +422,15 @@ class SettingsDialog(ctk.CTkToplevel):
         self._args = ctk.StringVar(value=join_args(cmd[1:]))
         if self._files:
             # the launcher dropdown + Browse, and the read-only line under it (what the file will run)
-            ctk.CTkLabel(tab, text=f"{name} launcher", anchor="w", text_color=T.TEXT_2, font=self._small,
+            ctk.CTkLabel(tab, text=f"{name} launcher", anchor="w", text_color=T.TEXT_MUTED, font=self._section,
                          height=16).grid(row=r, column=0, sticky="ew", pady=(8 if r else 0, 4))
             pick = ctk.CTkFrame(tab, fg_color="transparent")
             pick.grid(row=r + 1, column=0, sticky="ew")
             pick.grid_columnconfigure(0, weight=1)
             self._menu = self._option_menu(pick, self._choice, [self._no_launchers], self._on_pick)
             self._menu.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-            self._browse_btn = ctk.CTkButton(pick, text="Browse…", width=76, height=28, corner_radius=8,
-                                             font=self._body, fg_color=T.RAISED, hover_color=T.RAISED_HOVER,
-                                             text_color=T.TEXT, command=self.browse)
+            self._browse_btn = ctk.CTkButton(pick, text="Browse…", width=76, height=28, font=self._body,
+                                             command=self.browse, **T.button("secondary"))
             self._browse_btn.grid(row=0, column=1)
             self._detail = ctk.CTkLabel(tab, text="", anchor="nw", justify="left", font=self._mono,
                                         text_color=T.TEXT_2, wraplength=self.WIDTH - 24, height=32)
@@ -504,9 +502,8 @@ class SettingsDialog(ctk.CTkToplevel):
         elif self._has_port:
             line = self._labelled(tab, r, "Port")
             self._port_var = ctk.StringVar(value="")
-            self._port_entry = ctk.CTkEntry(line, textvariable=self._port_var, width=80, height=28, corner_radius=8,
-                                            font=self._body, fg_color=T.SURFACE, border_color=T.HAIRLINE,
-                                            text_color=T.TEXT)
+            self._port_entry = ctk.CTkEntry(line, textvariable=self._port_var, width=80, height=28, font=self._body,
+                                            **T.ENTRY)
             self._port_entry.grid(row=0, column=1, sticky="w")
             r += 1
 
@@ -528,17 +525,14 @@ class SettingsDialog(ctk.CTkToplevel):
         body.grid_columnconfigure(0, weight=1)
         self._adv_body = body
         self._adv_row = r + 1
-        self._program_entry = ctk.CTkEntry(body, textvariable=self._program, height=28, corner_radius=8,
-                                           font=self._mono, fg_color=T.SURFACE, border_color=T.HAIRLINE,
-                                           text_color=T.TEXT, placeholder_text="Program (.exe)")
+        self._program_entry = ctk.CTkEntry(body, textvariable=self._program, height=28, font=self._mono,
+                                           placeholder_text="Program (.exe)", **T.ENTRY)
         self._program_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=(4, 0))
-        self._browse_btn = ctk.CTkButton(body, text="Browse…", width=76, height=28, corner_radius=8, font=self._body,
-                                         fg_color=T.RAISED, hover_color=T.RAISED_HOVER, text_color=T.TEXT,
-                                         command=self.browse)
+        self._browse_btn = ctk.CTkButton(body, text="Browse…", width=76, height=28, font=self._body,
+                                         command=self.browse, **T.button("secondary"))
         self._browse_btn.grid(row=0, column=1, pady=(4, 0))
-        self._args_entry = ctk.CTkEntry(body, textvariable=self._args, height=28, corner_radius=8, font=self._mono,
-                                        fg_color=T.SURFACE, border_color=T.HAIRLINE, text_color=T.TEXT,
-                                        placeholder_text="Arguments")
+        self._args_entry = ctk.CTkEntry(body, textvariable=self._args, height=28, font=self._mono,
+                                        placeholder_text="Arguments", **T.ENTRY)
         self._args_entry.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
     def set_advanced(self, open_: bool) -> None:
@@ -638,8 +632,7 @@ class SettingsDialog(ctk.CTkToplevel):
             self._check_msg.grid(row=0, column=0, sticky="w")
             self._check_btn = ctk.CTkButton(
                 crow, text=CHECK_LABEL if self._can_check else CHECK_LABEL_SOURCE, width=0, height=28,
-                corner_radius=8, font=self._body, fg_color=T.RAISED, hover_color=T.RAISED_HOVER, text_color=T.TEXT,
-                text_color_disabled=T.TEXT_3, command=self.check_updates,
+                font=self._body, command=self.check_updates, **T.button("secondary"),
                 state="normal" if self._can_check else "disabled")
             self._check_btn.grid(row=0, column=1, sticky="e", padx=(8, 0))
             r += 1
@@ -820,8 +813,8 @@ class SettingsDialog(ctk.CTkToplevel):
         self._select(self._paths[current])
 
     def _enable_save(self, enabled: bool) -> None:
-        """Primary (off-white) only while it can be pressed; a disabled Save is a quiet raised surface."""
-        self._save_btn.configure(state="normal" if enabled else "disabled", fg_color=T.TEXT if enabled else T.RAISED)
+        """Primary (accent) only while it can be pressed; a disabled Save is a quiet raised surface."""
+        self._save_btn.configure(state="normal" if enabled else "disabled", fg_color=T.ACCENT if enabled else T.RAISED)
 
     def _show_detail(self, text: str, error: bool) -> None:
         self._detail.configure(text=text, text_color=T.RED_TEXT if error else T.TEXT_2)
