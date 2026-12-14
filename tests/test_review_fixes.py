@@ -318,9 +318,13 @@ def test_system_reads_off_the_tk_thread() -> None:
     asked: list[str] = []
     real = (ep.is_running, ep.protected_pids, app.engine.apply_launcher, reopen.load_pending)
     applied: list = []
+    def ask(result):                       # the RAM breakdown's own worker (hc-ram) also reads the pids: not counted
+        if threading.current_thread().name != "hc-ram":
+            asked.append(threading.current_thread().name)
+        return result
     try:
-        ep.is_running = lambda: (asked.append(threading.current_thread().name), real[0]())[1]
-        ep.protected_pids = lambda: (asked.append(threading.current_thread().name), {4242})[1]
+        ep.is_running = lambda: ask(real[0]())
+        ep.protected_pids = lambda: ask({4242})
         app.engine.apply_launcher = lambda cfg, info: applied.append(info.file_name)
         info = SimpleNamespace(file_name="run-x.bat", path=r"C:\x\run-x.bat", model_name="m", port=8081,
                                summary=lambda: "m · port 8081")
@@ -353,7 +357,9 @@ def test_system_reads_off_the_tk_thread() -> None:
         asked.clear()
         app._pending_launcher = info
         app.turn_on(skip_sweep=True)
-        check(app.state_name == main.STARTING and not applied and not asked, "Turn on returns before the check")
+        # (the worker may already have asked by now - it runs at once on its own thread - but never this thread)
+        check(app.state_name == main.STARTING and not applied and tk_thread.name not in asked,
+              f"Turn on returns before the check ({app.state_name}, {applied}, {asked})")
         check(U.pump_until(app, lambda: bool(applied), 3.0) and tk_thread.name not in asked,
               f"...which runs on a worker; applied before the start ({asked})")
         app._start_token += 1
@@ -535,7 +541,8 @@ def test_hung_own_engine_offers_turn_off() -> None:
     ep.own_spawn_alive = lambda: alive[0]
     try:
         ep.status_value = dict(U.IDLE_STATUS)
-        check(U.pump_until(app, lambda: app.state_name == main.ACTIVE, 4.0),
+        tick = main.TICK_MS / 1000.0                         # the monitor reads the status once per tick
+        check(U.pump_until(app, lambda: app.state_name == main.ACTIVE, tick + 3.0),
               f"our engine alive but silent: not shown as off ({app.state_name})")
         check(app.loaded is False and app.toggle.cget("text") == "Turn off" and "not answering" in U.status(app),
               f"shown as loading, the button offers Turn off, the line says why ({U.status(app)!r})")
@@ -547,7 +554,7 @@ def test_hung_own_engine_offers_turn_off() -> None:
         U.fire(ep.stop_calls[-1][0], U.stop_result())
         check(U.pump_until(app, lambda: app.state_name == main.IDLE, 4.0) and app.toggle.cget("text") == "Turn on",
               f"gone: off again ({app.state_name})")
-        U.pump(app, 1.5)
+        U.pump(app, tick + 1.0)
         check(app.state_name == main.IDLE, "a dead engine stays off")
     finally:
         del ep.own_spawn_alive
