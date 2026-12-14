@@ -38,7 +38,7 @@ windows = { version = "0.101.0", features = [
 [dev-dependencies]
 # the updater tests sign with throwaway keys generated in the test, and armor them
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
-base64 = "0.22"
+base64 = "0.23"
 # examples/scan_apps.rs prints the scan as JSON for xtask/compare_scan.py
 serde_json = "1"
 # the process-table test checks its rows against independent Windows sources (Toolhelp, EnumProcesses, ...)

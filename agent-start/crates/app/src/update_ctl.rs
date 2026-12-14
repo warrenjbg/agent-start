@@ -37,7 +37,7 @@ fn epoch() -> f64 {
 impl UpdateCtl {
     pub fn new() -> UpdateCtl {
         let (tx, rx) = mpsc::channel();
-        UpdateCtl { sched: Schedule::new(env!("CARGO_PKG_VERSION"), installed(), true, None), tx, rx, t0: Instant::now() }
+        UpdateCtl { sched: Schedule::new(env!("AGENT_START_VERSION"), installed(), true, None), tx, rx, t0: Instant::now() }
     }
 
     /// Called from the window's once-a-second refresh: takes a finished check's result, starts a due one, and

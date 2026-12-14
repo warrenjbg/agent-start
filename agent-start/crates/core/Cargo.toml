@@ -11,5 +11,5 @@ license.workspace = true
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # update_sig: SHA-256/512 for SSHSIG and the installer digest, base64 for the armor, RFC 8032 Ed25519 (strict)
 sha2 = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
