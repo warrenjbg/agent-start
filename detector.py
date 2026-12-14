@@ -943,9 +943,8 @@ class ProcessDetector:
             cleaned.append(s)
         cleaned.sort(key=str.casefold)
         with self._lock:
-            disk = config_store.load_config()
-            disk["user_whitelist"] = cleaned
-            config_store.save_config(disk)
+            # one locked read-modify-write: another thread's save of a different key is not dropped
+            config_store.update(lambda disk: disk.__setitem__("user_whitelist", list(cleaned)))
             self.config["user_whitelist"] = list(cleaned)
         log.info("user_whitelist saved (%d entries)", len(cleaned))
 
