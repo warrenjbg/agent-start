@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -148,6 +149,17 @@ def save_config(cfg: dict, path: Path | str | None = None) -> None:
             except OSError:
                 pass
             raise
+
+
+def update(fn: Callable[[dict], None], *, path: Path | str | None = None) -> dict:
+    """One locked read-modify-write of config.json: load it (merged over DEFAULTS), let fn(cfg) change that dict in
+    place, save it, and return the saved dict. Two threads that each change a different key cannot drop each
+    other's change. An exception from fn (or from loading) propagates and nothing is written."""
+    with _lock:
+        cfg = load_config(path)
+        fn(cfg)
+        save_config(cfg, path)
+        return cfg
 
 
 def server_root(endpoint_url: str) -> str:
