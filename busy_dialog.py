@@ -66,7 +66,7 @@ class BusyDialog(ctk.CTkToplevel):
         self.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(self, text=f"{engine_name} is busy", anchor="w",
-                     font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")).grid(
+                     font=T.font(14, "semibold")).grid(
             row=0, column=0, sticky="ew", padx=12, pady=(10, 0))
         self.activity = ctk.CTkLabel(self, text=describe(act, engine_name), anchor="w", text_color=T.TEXT_2, height=16,
                                      font=ctk.CTkFont(family=T.ui_family(), size=12))
@@ -74,25 +74,22 @@ class BusyDialog(ctk.CTkToplevel):
         what = f"to {switch_to}" if switch_to else ""
         ctk.CTkLabel(self, text=(f"Stopping now cuts this reply off. {verb} {what} after it finishes instead?"
                                  ).replace("  ", " "),
-                     anchor="w", justify="left", wraplength=self.WIDTH - 24, text_color=T.TEXT_2,
+                     anchor="w", justify="left", wraplength=self.WIDTH - 24, text_color=T.TEXT_MUTED,
                      font=ctk.CTkFont(family=T.ui_family(), size=11)).grid(
             row=2, column=0, sticky="ew", padx=12, pady=(6, 0))
 
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.grid(row=3, column=0, sticky="ew", padx=12, pady=(10, 12))
         btns.grid_columnconfigure((0, 1), weight=1, uniform="b")
-        self.idle_btn = ctk.CTkButton(btns, text=f"{verb} when it's done", height=32, corner_radius=8,
-                                      fg_color=T.TEXT, hover_color=T.PRIMARY_HOVER, text_color=T.ON_PRIMARY,
-                                      command=lambda: self._decide("when_idle"))
+        self.idle_btn = ctk.CTkButton(btns, text=f"{verb} when it's done", height=32, font=T.font(13, "semibold"),
+                                      command=lambda: self._decide("when_idle"), **T.button("primary"))
         self.idle_btn.grid(row=0, column=0, columnspan=2, sticky="ew")
         small = ctk.CTkFont(family=T.ui_family(), size=12)
-        self.now_btn = ctk.CTkButton(btns, text=f"{verb} now", height=28, corner_radius=8, font=small,
-                                     fg_color=T.DANGER, hover_color=T.DANGER_HOVER,
-                                     command=lambda: self._decide("now"))
+        self.now_btn = ctk.CTkButton(btns, text=f"{verb} now", height=28, font=small,
+                                     command=lambda: self._decide("now"), **T.button("danger"))
         self.now_btn.grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=(6, 0))
-        self.cancel_btn = ctk.CTkButton(btns, text="Keep running", height=28, corner_radius=8, font=small,
-                                        fg_color="transparent", border_width=1, border_color=T.RAISED_HOVER,
-                                        hover_color=T.RAISED, command=lambda: self._decide("cancel"))
+        self.cancel_btn = ctk.CTkButton(btns, text="Keep running", height=28, font=small,
+                                        command=lambda: self._decide("cancel"), **T.button("secondary"))
         self.cancel_btn.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=(6, 0))
         apply_modal(self, master)
 
