@@ -21,6 +21,8 @@ export global Theme {
     out property <color> muted: #8b8f99;
     out property <color> accent: #3ecf8e;
     out property <color> accent-hover: #52d89b;
+    out property <color> danger: #d9534f;
+    out property <color> danger-hover: #e4635f;
     out property <color> apps: #6e7480;
     out property <length> radius: 12px;
     out property <length> fs-body: 13px;
@@ -279,13 +281,16 @@ export component AppWindow inherits Window {
         btn := Rectangle {
             height: 48px;
             border-radius: 10px;
-            background: root.serving || root.busy
+            // Turn on: green; Turn off: red (it ends the engine); Cancel while loading/stopping: quiet grey
+            background: root.busy
                 ? (touch.has-hover ? Theme.raised-hover : Theme.raised)
-                : (touch.has-hover ? Theme.accent-hover : Theme.accent);
+                : root.serving
+                    ? (touch.has-hover ? Theme.danger-hover : Theme.danger)
+                    : (touch.has-hover ? Theme.accent-hover : Theme.accent);
             animate background { duration: 120ms; }
             Text {
                 text: root.busy ? "Cancel" : (root.serving ? "Turn off" : "Turn on");
-                color: root.serving || root.busy ? Theme.text : #0d1a13;
+                color: root.busy ? Theme.text : (root.serving ? #ffffff : #0d1a13);
                 font-size: 17px;
                 font-weight: 600;
             }
