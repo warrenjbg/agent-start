@@ -1,0 +1,17 @@
+[package]
+name = "agent-start"
+description = "Agent Start: the tray app (window, tray icon, wiring)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agent-start-core = { path = "../core" }
+agent-start-system = { path = "../system" }
+# Software renderer only: the window is drawn on the CPU into a double-buffered surface, so it never takes VRAM or a
+# GPU context away from the local model it serves. winit is the window backend.
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+tray-icon = "0.28.0"
+
+[build-dependencies]
+slint-build = "1.19.1"

@@ -1,0 +1,400 @@
+// Agent Start main window. Drawn by Slint's software renderer (CPU, double-buffered): no VRAM, no flash on resize.
+// Layout follows the v1.15 Python window: status badge, one primary button, memory card (calm 3-part bar + the
+// click-open list of what else uses the RAM), stats card (VRAM line, decode bars), and the expand bar.
+
+export struct RamRow {
+    name: string,
+    count: string,
+    value: string,
+    frac: float,       // share of the biggest row, 0..1
+    tint: color,
+}
+
+export global Theme {
+    out property <color> bg: #141518;
+    out property <color> card: #1c1d21;
+    out property <color> raised: #26282d;
+    out property <color> raised-hover: #2e3036;
+    out property <color> hair: #2a2c32;
+    out property <color> text: #ececef;
+    out property <color> text2: #b4b7bf;
+    out property <color> muted: #8b8f99;
+    out property <color> accent: #3ecf8e;
+    out property <color> accent-hover: #52d89b;
+    out property <color> apps: #6e7480;
+    out property <length> radius: 12px;
+    out property <length> fs-body: 13px;
+    out property <length> fs-caption: 11px;
+    // Windows 11's icon font (Windows 10 has the same code points in Segoe MDL2 Assets)
+    out property <string> icon-font: "Segoe Fluent Icons";
+    out property <string> chevron-down: "\u{E70D}";
+    out property <string> chevron-up: "\u{E70E}";
+}
+
+component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: Theme.radius;
+}
+
+// The memory bar: the engine (accent), everything else in use (one slate tone), free as the track.
+component MemBar inherits Rectangle {
+    in property <float> engine;
+    in property <float> apps;
+    height: 10px;
+    border-radius: 5px;
+    background: Theme.raised;
+    clip: true;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width * root.engine;
+        height: parent.height;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: parent.width * root.engine + (root.engine > 0 ? 1px : 0px);
+        y: 0;
+        width: parent.width * root.apps;
+        height: parent.height;
+        background: Theme.apps;
+    }
+}
+
+component LegendItem inherits HorizontalLayout {
+    in property <color> swatch;
+    in property <bool> outlined;
+    in property <string> label;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+            background: root.outlined ? transparent : root.swatch;
+            border-width: root.outlined ? 1px : 0px;
+            border-color: Theme.muted;
+        }
+    }
+    Text {
+        text: root.label;
+        color: Theme.text2;
+        font-size: Theme.fs-caption;
+        vertical-alignment: center;
+    }
+}
+
+component RamLine inherits HorizontalLayout {
+    in property <RamRow> item;
+    height: 20px;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+            background: root.item.tint;
+        }
+    }
+    Text {
+        text: root.item.name;
+        color: Theme.text;
+        font-size: Theme.fs-body;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    Text {
+        text: root.item.count;
+        color: Theme.muted;
+        font-size: Theme.fs-caption;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        width: 56px;
+        Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.raised;
+            clip: true;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * root.item.frac;
+                height: parent.height;
+                background: root.item.tint;
+            }
+        }
+    }
+    Text {
+        width: 58px;
+        text: root.item.value;
+        color: Theme.text2;
+        font-size: Theme.fs-body;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component StatHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> tag;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    spacing: 6px;
+    Text {
+        text: root.title;
+        color: Theme.text2;
+        font-size: Theme.fs-body;
+        horizontal-stretch: 1;
+    }
+    Text {
+        text: root.tag;
+        color: Theme.muted;
+        font-size: Theme.fs-caption;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.value;
+        color: root.value-color;
+        font-size: Theme.fs-body;
+        font-weight: 600;
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Agent Start";
+    background: Theme.bg;
+    width: 376px;
+    // the window follows its content: expanding grows it, collapsing shrinks it (one repaint, no flash)
+    height: main.preferred-height;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <string> state-title: "Idle";
+    in property <color> state-color: Theme.muted;
+    in property <string> summary;
+    in property <bool> serving;
+    in property <bool> busy;
+    in property <string> mem-title;
+    in property <float> mem-engine;
+    in property <float> mem-apps;
+    in property <string> legend-engine;
+    in property <string> legend-apps;
+    in property <string> legend-free;
+    in property <string> ram-caption;
+    in property <string> ram-total;
+    in property <[RamRow]> ram-rows;
+    in-out property <bool> ram-open;
+    in-out property <bool> expanded;
+    in property <string> vram-value;
+    in property <string> vram-line;      // SVG path commands in a 0..100 x 0..100 box
+    in property <string> vram-area;
+    in property <[float]> decode;        // 0..1 per bar, newest last
+    in property <string> decode-value;
+
+    callback toggle-engine();
+
+    main := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        alignment: start;
+
+        // header: status badge + summary
+        HorizontalLayout {
+            spacing: 10px;
+            height: 32px;
+            Rectangle {
+                width: badge.preferred-width;
+                border-radius: 16px;
+                background: root.state-color.with-alpha(0.16);
+                badge := HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: root.state-color;
+                        }
+                    }
+                    Text {
+                        text: root.state-title;
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                text: root.summary;
+                color: Theme.text2;
+                font-size: Theme.fs-body;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+
+        // the one primary action
+        btn := Rectangle {
+            height: 48px;
+            border-radius: 10px;
+            background: root.serving || root.busy
+                ? (touch.has-hover ? Theme.raised-hover : Theme.raised)
+                : (touch.has-hover ? Theme.accent-hover : Theme.accent);
+            animate background { duration: 120ms; }
+            Text {
+                text: root.busy ? "Cancel" : (root.serving ? "Turn off" : "Turn on");
+                color: root.serving || root.busy ? Theme.text : #0d1a13;
+                font-size: 17px;
+                font-weight: 600;
+            }
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle-engine(); }
+            }
+        }
+
+        // memory card
+        Card {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                HorizontalLayout {
+                    Text {
+                        text: root.mem-title;
+                        color: Theme.text2;
+                        font-size: Theme.fs-body;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.ram-open ? Theme.chevron-up : Theme.chevron-down;
+                        font-family: Theme.icon-font;
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    height: 10px;
+                    MemBar {
+                        width: parent.width;
+                        engine: root.mem-engine;
+                        apps: root.mem-apps;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.ram-open = !root.ram-open; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    LegendItem { swatch: Theme.accent; label: root.legend-engine; }
+                    LegendItem { swatch: Theme.apps; label: root.legend-apps; }
+                    LegendItem { outlined: true; label: root.legend-free; }
+                }
+                if root.ram-open: VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        height: 22px;
+                        Text {
+                            text: root.ram-caption;
+                            color: Theme.muted;
+                            font-size: Theme.fs-caption;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.ram-total;
+                            color: Theme.muted;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for r in root.ram-rows: RamLine { item: r; }
+                }
+            }
+            TouchArea {
+                // the card's title row also opens/closes the list (the bar has its own area above)
+                y: 0;
+                height: 30px;
+                mouse-cursor: pointer;
+                clicked => { root.ram-open = !root.ram-open; }
+            }
+        }
+
+        // stats card (expanded)
+        if root.expanded: Card {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                StatHeader { title: "VRAM · 5 min"; value: root.vram-value; }
+                Rectangle {
+                    height: self.width / 6;
+                    // the path's box is 600 x 100 units: the graph's own wide shape (Slint scales a path evenly)
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-width: 600;
+                        viewbox-height: 100;
+                        commands: root.vram-area;
+                        fill: Theme.accent.with-alpha(0.14);
+                    }
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-width: 600;
+                        viewbox-height: 100;
+                        commands: root.vram-line;
+                        stroke: Theme.accent;
+                        stroke-width: 2px;
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.hair; }
+                StatHeader {
+                    title: "Decode · per request";
+                    tag: root.serving ? "live" : "last";
+                    value: root.decode-value;
+                    value-color: root.serving ? Theme.accent : Theme.text;
+                }
+                bars := Rectangle {
+                    height: 44px;
+                    for v[i] in root.decode: Rectangle {
+                        x: i * (bars.width / 30);
+                        y: bars.height - max(2px, bars.height * v);
+                        width: bars.width / 30 - 2px;
+                        height: max(2px, bars.height * v);
+                        border-radius: 2px;
+                        background: i == root.decode.length - 1 && root.serving ? Theme.accent : Theme.apps;
+                    }
+                }
+            }
+        }
+
+        // expand / collapse
+        Rectangle {
+            height: 22px;
+            border-radius: 6px;
+            background: more.has-hover ? Theme.card : transparent;
+            Text {
+                text: root.expanded ? Theme.chevron-up : Theme.chevron-down;
+                font-family: Theme.icon-font;
+                color: Theme.muted;
+                font-size: 12px;
+            }
+            more := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.expanded = !root.expanded; }
+            }
+        }
+    }
+}

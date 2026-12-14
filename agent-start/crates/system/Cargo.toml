@@ -1,0 +1,9 @@
+[package]
+name = "agent-start-system"
+description = "Agent Start's only door to Windows: process table, memory, GPU, files. Behind traits so tests use fakes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+windows = { version = "0.101.0", features = ["Win32_System_SystemInformation"] }

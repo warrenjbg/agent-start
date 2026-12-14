@@ -1,0 +1,8 @@
+[package]
+name = "agent-start-core"
+description = "Pure logic of Agent Start: no Windows calls, no I/O. Ported from the Python modules with their tests."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
