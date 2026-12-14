@@ -565,6 +565,38 @@ def t_optional_steps() -> None:
         _log.removeHandler(lv)
 
 
+def t_final_flush() -> None:
+    """Review finding: the app's run of the loop makes the final usage save itself once the stop event is set, so
+    destroy() no longer books serving time on the Tk thread while a poll may be adding to it."""
+    a = _app()
+    a.w.served_epoch, a.w.served_acc = 1, 20.0
+    _run(a, turns=2, step=2.0)
+    check(a.usage.flushes == 0 and a.w.served_acc == 22.0, "the plain loop (tests) makes no final save")
+    a = _app()
+    a.w.served_epoch, a.w.served_acc = 1, 20.0
+    clk = Clock()
+    a._stop_evt = StopEvt(2, lambda n: setattr(clk, "t", clk.t + 2.0))
+    MW.time = clk  # type: ignore[assignment]
+    MW._FitProbe = Probe  # type: ignore[misc]
+    try:
+        a.w.loop(final_flush=True)
+    finally:
+        MW.time, MW._FitProbe = REAL_TIME, REAL_PROBE  # type: ignore[assignment, misc]
+    check(a.usage.flushes == 1 and a.usage.served == [("m-polled", 22.0)] and a.w.served_acc == 0.0,
+          f"final_flush: the unsaved serving time is booked and saved once on the way out ({a.usage.served})")
+    import threading
+    check(isinstance(a.w._lock, type(threading.Lock())), "flush_served and the poll share one lock")
+    a.w._lock.acquire()
+    done: list = []
+    th = threading.Thread(target=lambda: (a.w.flush_served(Usage()), done.append(1)))
+    th.start()
+    th.join(0.3)
+    check(not done, "flush_served waits while the worker holds the lock")
+    a.w._lock.release()
+    th.join(2.0)
+    check(done == [1], "...and goes on once it is released")
+
+
 def t_flush_served() -> None:
     a = _app()
     u = Usage()
@@ -625,7 +657,7 @@ def t_main_names() -> None:
 def main() -> int:
     for t in (t_stop_event, t_idle_does_nothing, t_idle_retry, t_one_poll, t_turns_and_epochs, t_values_read_per_turn,
               t_no_reports, t_no_root, t_gpu_fit, t_usage_none, t_served_time, t_minute_flush, t_energy,
-              t_raising_line, t_optional_steps, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
+              t_raising_line, t_optional_steps, t_final_flush, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
         try:
             t()
         except Exception as exc:  # noqa: BLE001

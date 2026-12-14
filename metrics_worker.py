@@ -7,7 +7,10 @@ usage-file save that failed.
 It owns the serving seconds not yet in the usage history (served_acc / served_epoch / served_model); everything else
 it reads from the app through its host, at the moment it reads it, exactly as the loop read the app before.
 
-Everything here runs on the worker thread, except flush_served, which the app's destroy() also calls (Tk thread).
+Everything here runs on the worker thread. On its way out (the app's stop event set) the loop makes the final save
+itself when started with final_flush=True, which the app does; destroy() waits briefly for that and calls
+flush_served on the Tk thread only when the worker is still stuck in a poll - so flush_served and the lines that add
+to served_acc or step the energy meter hold a lock, and the two threads never book the same seconds twice.
 No Tk call is made here: results go back through the host's apply_metrics / set_gpu_fit_live, which post them.
 A raising line must never end the loop, and an optional step must never cost the window its sample: the poll is
 handed to apply_metrics first, then each optional step (GPU-fit check, usage record, energy, save) runs in its own
@@ -16,6 +19,7 @@ try. A failing step is logged at WARNING at most once per WARN_EVERY_S, every ti
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -144,6 +148,7 @@ class MetricsWorker:
         self.served_acc = 0.0                    # serving seconds not yet in the usage history (metrics worker)
         self.served_model: str | None = None
         self._warned: dict[str, float] = {}      # step -> when its failure was last logged at WARNING
+        self._lock = threading.Lock()            # served_acc and the energy meter: this thread and destroy()
 
     def poller(self):
         """The engine's poller. The test seams are looked up per call (tests swap the fetchers after building the
@@ -178,8 +183,9 @@ class MetricsWorker:
             log.warning("metrics worker: %s (repeats within %.0f s are logged at debug level only)", what,
                         WARN_EVERY_S, exc_info=True)
 
-    def loop(self) -> None:
-        """Worker: poll the engine's monitoring data every LIVE_POLL_S while it is serving."""
+    def loop(self, final_flush: bool = False) -> None:
+        """Worker: poll the engine's monitoring data every LIVE_POLL_S while it is serving. final_flush: once the
+        stop event is set, add the serving time not saved yet to the usage history and save it (the app's run)."""
         last_poll = 0.0
         last_epoch = None
         poller = None
@@ -236,6 +242,13 @@ class MetricsWorker:
             except Exception:  # noqa: BLE001
                 self._failed("poll", "metrics poll failed")
             self.host.stop_evt().wait(LIVE_POLL_S)
+        usage = self.host.usage() if final_flush else None
+        if usage is not None:                    # the app is closing: the last minute of serving time
+            try:
+                self.flush_served(usage)
+                usage.flush()
+            except Exception:  # noqa: BLE001
+                log.warning("metrics worker: the final usage history save failed", exc_info=True)
 
     def _extras(self, epoch: int, now: float, sample: MetricsSample | None, fit: Any, served_last: float | None,
                 usage_retry: float) -> tuple[float | None, float]:
@@ -271,7 +284,8 @@ class MetricsWorker:
         serving = self.host.state() == ACTIVE and self.host.loaded() is not False
         if serving:
             if served_last is not None:          # capped: sleep / hibernation is not serving time
-                self.served_acc += min(max(0.0, now - served_last), 5.0)
+                with self._lock:
+                    self.served_acc += min(max(0.0, now - served_last), 5.0)
             served_last = now
         else:
             served_last = None
@@ -280,7 +294,8 @@ class MetricsWorker:
                 live = sample.live if sample is not None else None
                 busy = fresh > 0 or (live is not None and live.state in ("reading", "generating"))
                 read = getattr(self.host.vram(), "energy_j", None)   # a sampler without energy metering
-                meter.step(read() if callable(read) else None, now, serving, busy)
+                with self._lock:
+                    meter.step(read() if callable(read) else None, now, serving, busy)
             except Exception:  # noqa: BLE001
                 meter.pause()
                 self._failed("energy", "GPU energy step failed")
@@ -294,10 +309,12 @@ class MetricsWorker:
         return served_last, usage_retry
 
     def flush_served(self, usage: Any) -> None:
-        """Move the serving seconds collected so far into the usage history (metrics worker; destroy())."""
-        acc, self.served_acc = self.served_acc, 0.0
-        meter = self.host.energy()
-        wh, busy_wh = meter.take() if meter is not None else (0.0, 0.0)
+        """Move the serving seconds collected so far into the usage history (metrics worker; the app's destroy() and
+        session-end save on the Tk thread). Takes them under the lock: each second is booked once."""
+        with self._lock:
+            acc, self.served_acc = self.served_acc, 0.0
+            meter = self.host.energy()
+            wh, busy_wh = meter.take() if meter is not None else (0.0, 0.0)
         if acc > 0:
             usage.add_served(self.served_model or self.host.model_id(), acc, now=time.time())
         if wh > 0:

@@ -90,6 +90,7 @@ REOPEN_STAGGER_S = 1.0                   # pause between two reopened apps
 IDLE_GRACE_S = 6.0                       # "when it's done": stop after the model has been idle this long (an agent
                                          # usually sends its next request within a few seconds of a tool call)
 GAME_STOP_METRICS_FAILS = 5              # a game stop runs anyway after this many failed /metrics polls
+METRICS_JOIN_S = 2.0                     # exit: wait this long for the metrics worker's final usage save
 GAME_ACTION_LABELS = {"off": "Turn Strata off", "ask": "Ask me", "none": "Do nothing"}   # the Strata wording
 TOOL_WAIT_S = 600.0                      # after a request that ended in a tool call the agent comes back with the tool's
                                          # result; "when it's done" waits up to this long for that next request
@@ -516,7 +517,9 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._first_id = self.after(300, self._first_refresh)
         threading.Thread(target=self._monitor_loop, name="hc-monitor", daemon=True).start()
         threading.Thread(target=self._memory_loop, name="hc-memory", daemon=True).start()
-        threading.Thread(target=self.metrics_worker.loop, name="hc-metrics", daemon=True).start()
+        self._metrics_thread = threading.Thread(target=self.metrics_worker.loop, kwargs={"final_flush": True},
+                                                name="hc-metrics", daemon=True)   # saves usage on its way out
+        self._metrics_thread.start()
         self.vram.start()
 
     # ================================================================== layout
@@ -2418,7 +2421,10 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             except Exception:  # noqa: BLE001
                 log.debug("tray stop failed", exc_info=True)
         self.watch.stop()
-        if self.usage is not None:               # the metrics worker is a daemon: it may not get another turn
+        mt = getattr(self, "_metrics_thread", None)
+        if mt is not None and mt is not threading.current_thread():
+            mt.join(METRICS_JOIN_S)              # the metrics worker makes the final usage save on its way out
+        if self.usage is not None and (mt is None or mt.is_alive()):   # still stuck in a poll: save here (locked)
             try:
                 self.metrics_worker.flush_served(self.usage)
                 self.usage.flush()
