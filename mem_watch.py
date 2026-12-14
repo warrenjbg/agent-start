@@ -630,6 +630,7 @@ class MemWatcher:
         self._armed = False
         self._gen = 0
         self._state: MemState | None = None
+        self._forget: list[MemReport] = []      # reports the app dropped undelivered: re-reportable (next decide)
         self._given_baseline: float | None = None
         self._watcher: GameWatcher | None = None
         self._pass: tuple | None = None          # (gen, apps, strata_mb, private_mb) between begin() and decide()
@@ -650,6 +651,15 @@ class MemWatcher:
     def armed(self) -> bool:
         return self._armed
 
+    def forget(self, report: MemReport) -> None:
+        """The app dropped this report without acting on it (held back too long): make its app - and, for an
+        eviction, the eviction rule - reportable again this arm, so the condition must hold for the sustain time
+        once more and is then reported fresh, instead of being lost until the next arm."""
+        if isinstance(report, MemReport):
+            with self._lock:
+                if self._armed:
+                    self._forget.append(report)
+
     @property
     def baseline_avail_mb(self) -> float | None:
         st = self._state
@@ -669,6 +679,7 @@ class MemWatcher:
             self._gen += 1
             self._armed = True
             self._state = MemState(arm_time=time.time())
+            self._forget.clear()
             self._given_baseline = b
             self._pass = None
             self._provider_at = -math.inf
@@ -684,6 +695,7 @@ class MemWatcher:
             self._gen += 1
             self._armed = False
             self._state = None
+            self._forget.clear()
             self._pass = None
         if was:
             log.info("mem_watch: disarmed")
@@ -797,6 +809,16 @@ class MemWatcher:
         with self._lock:
             p, st = self._pass, self._state
             self._pass = None
+            if self._forget and st is not None:
+                st = st.copy()
+                for r in self._forget:
+                    st.reported.discard((r.pid, r.create_time))
+                    st.reported_members -= set(getattr(r, "members", ()) or ())
+                    if r.reason == "evicted":
+                        st.evict_reported = False
+                        st.evict_since = None
+                self._forget.clear()
+                self._state = st
             if p is None or st is None or p[0] != self._gen:
                 return []
             gen = self._gen

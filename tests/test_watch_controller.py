@@ -233,13 +233,18 @@ def t_queued() -> None:
         check(not h.stops, "a memory app closed meanwhile: dropped", str(h.stops))
         c, h = make("off", "off")
         c.games = FakeGames(running=True)
+        forgotten: list = []
+        c.memwatch = SimpleNamespace(forget=forgotten.append)
+        rep = mem_report()
         h.blocked = True
-        c.on_memory_app("Blender", 6349.0, "why", mem_report())
+        c.on_memory_app("Blender", 6349.0, "why", rep)
         h.blocked = False
         clock.t += wc.QUEUED_MAX_AGE_S + 1
         c.deliver_queued()
         check(not h.stops, "a memory alert older than the limit: dropped even though the app still runs",
               str(h.stops))
+        check(forgotten == [rep], "...and the memory check is told to forget it, so it can report it fresh",
+              str(forgotten))
         c, h = make("off", "off")
         c.games = FakeGames(running=True)
         h.blocked = True

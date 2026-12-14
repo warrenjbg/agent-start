@@ -307,6 +307,8 @@ class WatchController:
         if age > QUEUED_MAX_AGE_S and (kind == "memory" or running is None):
             log.info("held-back %s alert for %s dropped: %.0f s old%s", kind, title, age,
                      "" if running else ", and it cannot be checked again")
+            if kind == "memory" and self.memwatch is not None:
+                self.memwatch.forget(q.src)      # reported once per arm: let it be reported fresh, not lost
             return False
         return True
 
