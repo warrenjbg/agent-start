@@ -5,6 +5,7 @@
 #![windows_subsystem = "windows"]
 
 mod engine_ctl;
+mod update_ctl;
 mod watchers;
 
 use std::cell::RefCell;
@@ -402,6 +403,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ctl = ctl.clone();
         let engine_mb_shared = engine_mb_shared.clone();
         let mut last_scan_ask: Option<Instant> = None;
+        let mut updates = update_ctl::UpdateCtl::new();
         move || {
             let Some(ui) = weak.upgrade() else { return };
             // ask for a breakdown scan only while the window is on screen, at most every SCAN_S
@@ -469,6 +471,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 (String::new(), false)
             };
             ui.set_message(message.into());
+            ui.set_update_note(updates.tick().into());
             ui.set_message_is_error(is_error);
             ui.set_state_title(title.into());
             ui.set_state_color(color);

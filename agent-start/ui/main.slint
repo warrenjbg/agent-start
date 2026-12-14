@@ -210,6 +210,8 @@ export component AppWindow inherits Window {
     in property <string> prompt-value;
     in property <string> detail;         // one line under the header: context, uptime, last speed, request phase
     in property <color> detail-color: Theme.muted;
+    // the update line: "Update available · v1.2.3" (empty: hidden)
+    in property <string> update-note;
 
     callback toggle-engine();
     // closing apps before a start: the list the scan found, ticked as planned; the user decides
@@ -326,6 +328,27 @@ export component AppWindow inherits Window {
             touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.toggle-engine(); }
+            }
+        }
+
+        // a newer release: one quiet line under the button
+        if root.update-note != "": HorizontalLayout {
+            spacing: 8px;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.accent;
+                }
+            }
+            Text {
+                text: root.update-note;
+                color: Theme.text2;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
             }
         }
 

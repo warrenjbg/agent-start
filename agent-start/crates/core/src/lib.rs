@@ -29,5 +29,8 @@ pub mod strata_tuning;
 pub mod sweep;
 pub mod text_util;
 pub mod toasts;
+pub mod update_controller;
+pub mod update_sig;
+pub mod updater;
 pub mod vram_sampler;
 pub mod watch_controller;

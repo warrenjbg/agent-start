@@ -10,6 +10,7 @@ pub mod proc_table;
 pub mod scan;
 pub mod sweep;
 pub mod toasts;
+pub mod updater;
 
 pub use host::WinHost;
 pub use nvml::Nvml;
