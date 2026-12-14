@@ -31,7 +31,7 @@ import ram_breakdown
 import theme as T
 from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, MEM_CARD_H, PANELS, STARTING, STATS_GAP, STATS_MS,
                         STOPPING, WIDTH)
-from graphs import BarGraph, ContextGauge, LineGraph, MemGauge, StatRow, fmt_rate
+from graphs import BarGraph, ContextGauge, LineGraph, MemGauge, RamList, StatRow, fmt_rate
 from metrics_store import context_visible
 from text_util import context_level as _ctx_level, context_readout as _ctx_readout
 from text_util import fmt_tokens as _fmt_tokens, short as _short
@@ -337,28 +337,9 @@ class AppView:
         self.ram_total = ctk.CTkLabel(cap, text="", font=self._font(T.FS_CAPTION), text_color=T.TEXT_MUTED,
                                       anchor="e", height=RAM_CAPTION_H)
         self.ram_total.grid(row=0, column=1, sticky="e")
-        self._ram_rows: list[dict[str, Any]] = []
-        for i in range(ram_breakdown.TOP_N + 2):         # the biggest groups, Other, System / kernel
-            f = ctk.CTkFrame(self.ram_list, fg_color="transparent", height=RAM_ROW_H, corner_radius=0)
-            f.grid_propagate(False)
-            f.grid_columnconfigure(1, weight=1)
-            dot = ctk.CTkFrame(f, width=8, height=8, corner_radius=2, fg_color=T.APPS_SEG)
-            dot.grid(row=0, column=0, padx=(0, 8), pady=(RAM_ROW_H - 8) // 2)
-            name = ctk.CTkLabel(f, text="", font=self._font(T.FS_BODY), text_color=T.TEXT, anchor="w",
-                                height=RAM_ROW_H - 2)
-            name.grid(row=0, column=1, sticky="w")
-            count = ctk.CTkLabel(f, text="", font=self._font(T.FS_CAPTION), text_color=T.TEXT_MUTED, anchor="e",
-                                 height=RAM_ROW_H - 2)
-            count.grid(row=0, column=2, sticky="e", padx=(6, 8))
-            bar = ctk.CTkProgressBar(f, width=RAM_BAR_W, height=4, corner_radius=2, border_width=0,
-                                     fg_color=T.RAISED, progress_color=T.APPS_SEG)
-            bar.grid(row=0, column=3)
-            value = ctk.CTkLabel(f, text="", font=T.font(T.FS_BODY, "semibold"), text_color=T.TEXT_2,
-                                 anchor="e", width=RAM_VALUE_W, height=RAM_ROW_H - 2)
-            value.grid(row=0, column=4, sticky="e")
-            f.grid(row=i + 1, column=0, sticky="ew")
-            self._ram_rows.append({"frame": f, "dot": dot, "name": name, "count": count, "bar": bar,
-                                   "value": value})
+        # the rows: one canvas (graphs.RamList), not ~50 CustomTkinter widgets - those made every relayout slow
+        self.ram_rows = RamList(self.ram_list, RAM_ROW_H, RAM_BAR_W, RAM_VALUE_W)
+        self.ram_rows.grid(row=1, column=0, sticky="ew")
         self._ram_scan: ram_breakdown.RamScan | None = None
         self._ram_wake = False
         self._ram_scan_fn = ram_breakdown.scan             # test seam: (engine pids) -> RamScan | None
@@ -1047,7 +1028,7 @@ class AppView:
 
     def _ram_rows_shown(self) -> int:
         """Rows the open list shows now (the 'Collecting…' row counts as one)."""
-        return sum(1 for r in self._ram_rows if r["frame"].winfo_manager())
+        return len(self.ram_rows.rows)
 
     @staticmethod
     def _set(widget: Any, **kw: Any) -> None:
@@ -1066,29 +1047,15 @@ class AppView:
         self._set(self.ram_total, text=f"{ram_breakdown.fmt_mb(sum(r.mb for r in rows))} in use" if rows else "")
         before = self._ram_rows_shown()
         peak = max((r.mb for r in rows), default=0.0) or 1.0
-        for i, w in enumerate(self._ram_rows):
-            if i >= max(1, len(rows)):
-                if w["frame"].winfo_manager():
-                    w["frame"].grid_remove()
-                continue
-            if not rows:                                 # no scan yet
-                self._set(w["dot"], fg_color=T.SURFACE)
-                self._set(w["name"], text="Collecting…", text_color=T.TEXT_MUTED)
-                self._set(w["count"], text="")
-                self._set(w["value"], text="")
-                w["bar"].set(0)
-            else:
-                r = rows[i]
-                color = ram_row_color(r)
-                self._set(w["dot"], fg_color=color)
-                self._set(w["name"], text=_short(r.label, 26) if r.kind == "app" else r.label,
-                          text_color=T.TEXT if r.kind == "app" else T.TEXT_2)
-                self._set(w["count"], text=f"×{r.count}" if r.kind == "app" and r.count > 1 else "")
-                self._set(w["bar"], progress_color=color)
-                w["bar"].set(min(1.0, max(0.0, r.mb / peak)))
-                self._set(w["value"], text=ram_breakdown.fmt_mb(r.mb))
-            if not w["frame"].winfo_manager():
-                w["frame"].grid()
+        if not rows:                                     # no scan yet
+            lines = [{"color": T.SURFACE, "name": "Collecting…", "count": "", "frac": 0.0, "value": "",
+                      "muted": True}]
+        else:
+            lines = [{"color": ram_row_color(r), "name": _short(r.label, 26) if r.kind == "app" else r.label,
+                      "count": f"×{r.count}" if r.kind == "app" and r.count > 1 else "",
+                      "frac": min(1.0, max(0.0, r.mb / peak)), "value": ram_breakdown.fmt_mb(r.mb),
+                      "app": r.kind == "app"} for r in rows]
+        self.ram_rows.set_rows(lines)
         if self._ram_rows_shown() != before and self._ram_open:
             self._fit_height()
 

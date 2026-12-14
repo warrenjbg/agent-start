@@ -1247,23 +1247,21 @@ def test_ram_list(app, det, ep) -> None:
     # open: the list shows the groups, biggest first, then Other; the window grows by exactly the list
     app.ram_chevron.invoke()
     pump(app, 0.4)
-    names = [r["name"].cget("text") for r in app._ram_rows if r["frame"].winfo_manager()]
+    names = [r["name"] for r in app.ram_rows.rows]
     check(app.ram_list.winfo_manager() == "grid" and app.ram_chevron.cget("text") == T.CHEVRON_UP,
           "the chevron opens the list")
     check(names[:3] == ["chrome", "Code", "Discord"] and names[8] == "Other (2)",
           f"biggest groups first (chrome's three processes as one), then Other ({names})")
-    first = app._ram_rows[0]
-    check(first["count"].cget("text") == "×3" and first["value"].cget("text") == "3.5 GB"
-          and str(first["dot"].cget("fg_color")) == T.SEGMENT_COLORS[0],
-          f"a row: colour of its slice, process count, size ({first['count'].cget('text')}, "
-          f"{first['value'].cget('text')})")
+    first = app.ram_rows.rows[0]
+    check(first["count"] == "×3" and first["value"] == "3.5 GB" and first["color"] == T.SEGMENT_COLORS[0],
+          f"a row: its colour dot, process count, size ({first})")
     check(abs(app.winfo_height() - expected_h(app) * scale) <= 3 and app.winfo_height() > h0,
           f"the window grows by the list ({app.winfo_height()} vs {expected_h(app)} * {scale})")
     bottom = app.winfo_rooty() + app.winfo_height()
-    last = [r for r in app._ram_rows if r["frame"].winfo_manager()][-1]
-    check(last["value"].winfo_rooty() + last["value"].winfo_height() <= bottom
-          and last["value"].winfo_rootx() + last["value"].winfo_width()
-          <= app.mem_card.winfo_rootx() + app.mem_card.winfo_width() + 1, "the last row is not clipped")
+    rl = app.ram_rows        # the rows are one canvas now (graphs.RamList): it must fit inside the card and window
+    check(rl.winfo_rooty() + rl.winfo_height() <= bottom
+          and rl.winfo_rootx() + rl.winfo_width() <= app.mem_card.winfo_rootx() + app.mem_card.winfo_width() + 1
+          and rl.winfo_height() >= len(rl.rows) * main_view.RAM_ROW_H * scale - 2, "the last row is not clipped")
     shot(app, "ram_list")
     check(pump_until(app, lambda: load_state_file().get("ram_list_open") is True, 3), "the open list is remembered")
 

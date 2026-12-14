@@ -390,3 +390,52 @@ class StatRow(ctk.CTkFrame):
             self.value.configure(text=text, text_color=color)
         if self.tag.cget("text") != tag:
             self.tag.configure(text=tag)
+
+
+class RamList(_Graph):
+    """The "what else uses the RAM" list, drawn on ONE canvas: per row a colour dot, the name, the process count, a
+    thin bar (share of the biggest row) and the size. One canvas instead of ~50 CustomTkinter widgets (each its own
+    canvas) keeps opening the list and every relayout of the window cheap. `rows` holds what is drawn (tests read
+    it): dicts with color, name, count, frac, value, muted."""
+
+    def __init__(self, master, row_h: int, bar_w: int, value_w: int) -> None:
+        super().__init__(master)
+        self._empty = None
+        self.row_h, self.bar_w, self.value_w = row_h, bar_w, value_w
+        self.rows: list[dict] = []
+
+    def set_rows(self, rows: list[dict]) -> None:
+        if rows == self.rows:
+            return
+        n_changed = len(rows) != len(self.rows)
+        self.rows = [dict(r) for r in rows]
+        if n_changed:
+            self.configure(height=max(1, round(len(self.rows) * self.row_h * self.scale())))
+        self.redraw()
+
+    def _paint(self, w: int, h: int, s: float) -> None:
+        rh = self.row_h * s
+        body, cap = self._font(T.ui_family(), T.FS_BODY, s), self._font(T.ui_family(), T.FS_CAPTION, s)
+        bold = body + ("bold",)
+        x_value = w                                        # right edge of the size column
+        x_bar1 = w - self.value_w * s
+        x_bar0 = x_bar1 - self.bar_w * s
+        bar_h = max(2.0, round(4 * s))
+        for i, r in enumerate(self.rows):
+            cy = i * rh + rh / 2
+            d = 4 * s
+            if not r.get("muted"):
+                self.create_rectangle(0, cy - d, 2 * d, cy + d, fill=r["color"], outline="")
+            self.create_text(2 * d + 8 * s, cy, text=r["name"], anchor="w", font=body,
+                             fill=T.TEXT_MUTED if r.get("muted") else (T.TEXT if r.get("app") else T.TEXT_2))
+            if r.get("count"):
+                self.create_text(x_bar0 - 8 * s, cy, text=r["count"], anchor="e", font=cap, fill=T.TEXT_MUTED)
+            if not r.get("muted"):
+                y0, y1 = cy - bar_h / 2, cy + bar_h / 2
+                self.create_rectangle(x_bar0, y0, x_bar1, y1, fill=T.RAISED, outline="")
+                fx = x_bar0 + (x_bar1 - x_bar0) * max(0.0, min(1.0, float(r.get("frac") or 0.0)))
+                if fx > x_bar0 + 0.5:
+                    self.create_rectangle(x_bar0, y0, fx, y1, fill=r["color"], outline="")
+                self._round_ends(x_bar0, y0, x_bar1, y1, bar_h / 2)
+            if r.get("value"):
+                self.create_text(x_value, cy, text=r["value"], anchor="e", font=bold, fill=T.TEXT_2)
