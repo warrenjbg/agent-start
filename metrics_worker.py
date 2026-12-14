@@ -9,7 +9,9 @@ it reads from the app through its host, at the moment it reads it, exactly as th
 
 Everything here runs on the worker thread, except flush_served, which the app's destroy() also calls (Tk thread).
 No Tk call is made here: results go back through the host's apply_metrics / set_gpu_fit_live, which post them.
-A raising line must never end the loop: each poll's whole body sits in one try / except.
+A raising line must never end the loop, and an optional step must never cost the window its sample: the poll is
+handed to apply_metrics first, then each optional step (GPU-fit check, usage record, energy, save) runs in its own
+try. A failing step is logged at WARNING at most once per WARN_EVERY_S, every time at debug level.
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ USAGE_FLUSH_S = 60.0                     # usage history: serving time is added 
 USAGE_RETRY_S = 30.0                     # ...and while idle a save that failed is retried this often
 LIVE_POLL_S = 1.0                        # /metrics poll while serving (model state on the status line), as Strata's
                                          # own Monitor; stopped while the window is minimised
+WARN_EVERY_S = 60.0                      # a step that keeps failing is logged at WARNING at most this often
 
 
 class _FitProbe:
@@ -140,6 +143,7 @@ class MetricsWorker:
         self.served_epoch = 0
         self.served_acc = 0.0                    # serving seconds not yet in the usage history (metrics worker)
         self.served_model: str | None = None
+        self._warned: dict[str, float] = {}      # step -> when its failure was last logged at WARNING
 
     def poller(self):
         """The engine's poller. The test seams are looked up per call (tests swap the fetchers after building the
@@ -163,6 +167,17 @@ class MetricsWorker:
         except Exception:  # noqa: BLE001
             return None
 
+    def _failed(self, step: str, what: str) -> None:
+        """One optional step (or the poll itself) raised: logged at debug every time, and at WARNING at most once
+        per WARN_EVERY_S per step, so a step that keeps failing shows in the user's log without flooding it."""
+        log.debug(what, exc_info=True)
+        now = time.monotonic()
+        last = self._warned.get(step)
+        if last is None or now - last >= WARN_EVERY_S:
+            self._warned[step] = now
+            log.warning("metrics worker: %s (repeats within %.0f s are logged at debug level only)", what,
+                        WARN_EVERY_S, exc_info=True)
+
     def loop(self) -> None:
         """Worker: poll the engine's monitoring data every LIVE_POLL_S while it is serving."""
         last_poll = 0.0
@@ -179,63 +194,34 @@ class MetricsWorker:
                 # or an agent's tool call is running (the request phases are only seen by polling).
                 if self.host.state() in (ACTIVE, STOPPING):
                     epoch = self.host.metrics_epoch()
-                    root = config_store.server_root(str(self.host.cfg().get("endpoint_url") or ""))
-                    reports = any(self.host.engine().can(c) for c in (CAP_LIVE_ACTIVITY, CAP_REQUEST_HISTORY,
-                                                                      CAP_REQUEST_END))
-                    if poller is None:
-                        poller = self.poller()
-                    # Engines return only their newest finished requests per poll: after a gap (section collapsed,
-                    # window minimised, a new server) ask once for all of them so the 30 bars are complete.
                     now = time.monotonic()
-                    catch_up = epoch != last_epoch or now - last_poll > 3 * self.host.stats_ms() / 1000.0
-                    if epoch != last_epoch:          # a new server run: forget the previous one's counters
-                        poller.reset(log_path=self.run_log_path())
-                    if reports:
-                        sample = poller.poll(root, catch_up) if root else None
-                    else:
-                        # nothing to ask: an empty sample ("nothing reported"), not a failed poll - a pending
-                        # stop then waits the engine's idle time instead of being treated as a dead server
-                        sample = MetricsSample()
-                    last_poll, last_epoch = now, epoch
-                    if getattr(self.host.engine(), "watch_gpu_fit", False) and sample is not None:
-                        verdict = fit.observe(epoch, now, sample, self.host.vram(), self.host.endpoint(),
-                                              self.host.cfg())
-                        if verdict is not None:
-                            self.host.set_gpu_fit_live(epoch, *verdict)
-                    usage = self.host.usage()
-                    if usage is not None:
-                        if epoch != self.served_epoch:  # another server run: its model is not the last one's
-                            self.flush_served(usage)
-                            self.served_epoch, self.served_model = epoch, None
-                        meter = self.host.energy()
-                        fresh = 0
-                        if sample is not None:
-                            # requests seen while GPU energy was being counted also count toward tokens per Wh
-                            fresh = usage.record(sample, now=time.time(),
-                                                 metered=meter is not None and meter.metering)
-                            if sample.model:             # the same name the requests are counted under
-                                self.served_model = sample.model
-                        serving = self.host.state() == ACTIVE and self.host.loaded() is not False
-                        if serving:
-                            if served_last is not None:      # capped: sleep / hibernation is not serving time
-                                self.served_acc += min(max(0.0, now - served_last), 5.0)
-                            served_last = now
+                    sample: MetricsSample | None = None
+                    try:
+                        root = config_store.server_root(str(self.host.cfg().get("endpoint_url") or ""))
+                        reports = any(self.host.engine().can(c) for c in (CAP_LIVE_ACTIVITY, CAP_REQUEST_HISTORY,
+                                                                          CAP_REQUEST_END))
+                        if poller is None:
+                            poller = self.poller()
+                        # Engines return only their newest finished requests per poll: after a gap (section
+                        # collapsed, window minimised, a new server) ask once for all of them so the 30 bars are
+                        # complete.
+                        catch_up = epoch != last_epoch or now - last_poll > 3 * self.host.stats_ms() / 1000.0
+                        if epoch != last_epoch:          # a new server run: forget the previous one's counters
+                            poller.reset(log_path=self.run_log_path())
+                        if reports:
+                            sample = poller.poll(root, catch_up) if root else None
                         else:
-                            served_last = None
-                        if meter is not None:                # the whole card's energy, only while serving
-                            try:                             # an extra: it must never cost the poll itself
-                                live = sample.live if sample is not None else None
-                                busy = fresh > 0 or (live is not None and live.state in ("reading", "generating"))
-                                read = getattr(self.host.vram(), "energy_j", None)   # a sampler without energy metering
-                                meter.step(read() if callable(read) else None, now, serving, busy)
-                            except Exception:  # noqa: BLE001
-                                meter.pause()
-                                log.debug("GPU energy step failed", exc_info=True)
-                        if self.served_acc >= USAGE_FLUSH_S:
-                            self.flush_served(usage)
-                            usage.flush()
-                            usage_retry = now
+                            # nothing to ask: an empty sample ("nothing reported"), not a failed poll - a pending
+                            # stop then waits the engine's idle time instead of being treated as a dead server
+                            sample = MetricsSample()
+                        last_poll, last_epoch = now, epoch
+                    except Exception:  # noqa: BLE001 - a poll that raised is a failed poll (None) for the window
+                        sample = None
+                        self._failed("poll", "metrics poll failed")
+                    # First, before any optional step below: the status line, a pending stop ("turn off after this
+                    # reply") and the idle auto-off all run on this sample. A step that raises must never cost it.
                     self.host.apply_metrics(epoch, sample)
+                    served_last, usage_retry = self._extras(epoch, now, sample, fit, served_last, usage_retry)
                 else:
                     served_last = None
                     if self.host.energy() is not None:
@@ -248,15 +234,71 @@ class MetricsWorker:
                         self.flush_served(usage)
                         usage.flush()
             except Exception:  # noqa: BLE001
-                log.debug("metrics poll failed", exc_info=True)
+                self._failed("poll", "metrics poll failed")
             self.host.stop_evt().wait(LIVE_POLL_S)
+
+    def _extras(self, epoch: int, now: float, sample: MetricsSample | None, fit: Any, served_last: float | None,
+                usage_retry: float) -> tuple[float | None, float]:
+        """The optional steps of one poll, each in its own try (the live GPU-fit check, the usage history's
+        requests, serving time and GPU energy, the minute's save). Returns (served_last, usage_retry)."""
+        if sample is not None:
+            try:
+                if getattr(self.host.engine(), "watch_gpu_fit", False):
+                    verdict = fit.observe(epoch, now, sample, self.host.vram(), self.host.endpoint(), self.host.cfg())
+                    if verdict is not None:
+                        self.host.set_gpu_fit_live(epoch, *verdict)
+            except Exception:  # noqa: BLE001
+                self._failed("fit", "GPU fit check failed")
+        usage = self.host.usage()
+        if usage is None:
+            return served_last, usage_retry
+        try:
+            if epoch != self.served_epoch:      # another server run: its model is not the last one's
+                self.flush_served(usage)
+                self.served_epoch, self.served_model = epoch, None
+        except Exception:  # noqa: BLE001
+            self._failed("flush", "usage history save failed")
+        meter = self.host.energy()
+        fresh = 0
+        if sample is not None:
+            try:
+                # requests seen while GPU energy was being counted also count toward tokens per Wh
+                fresh = usage.record(sample, now=time.time(), metered=meter is not None and meter.metering)
+                if sample.model:                 # the same name the requests are counted under
+                    self.served_model = sample.model
+            except Exception:  # noqa: BLE001
+                self._failed("record", "usage history record failed")
+        serving = self.host.state() == ACTIVE and self.host.loaded() is not False
+        if serving:
+            if served_last is not None:          # capped: sleep / hibernation is not serving time
+                self.served_acc += min(max(0.0, now - served_last), 5.0)
+            served_last = now
+        else:
+            served_last = None
+        if meter is not None:                    # the whole card's energy, only while serving
+            try:                                 # an extra: it must never cost the poll itself
+                live = sample.live if sample is not None else None
+                busy = fresh > 0 or (live is not None and live.state in ("reading", "generating"))
+                read = getattr(self.host.vram(), "energy_j", None)   # a sampler without energy metering
+                meter.step(read() if callable(read) else None, now, serving, busy)
+            except Exception:  # noqa: BLE001
+                meter.pause()
+                self._failed("energy", "GPU energy step failed")
+        if self.served_acc >= USAGE_FLUSH_S:
+            try:
+                self.flush_served(usage)
+                usage.flush()
+            except Exception:  # noqa: BLE001
+                self._failed("flush", "usage history save failed")
+            usage_retry = now
+        return served_last, usage_retry
 
     def flush_served(self, usage: Any) -> None:
         """Move the serving seconds collected so far into the usage history (metrics worker; destroy())."""
         acc, self.served_acc = self.served_acc, 0.0
+        meter = self.host.energy()
+        wh, busy_wh = meter.take() if meter is not None else (0.0, 0.0)
         if acc > 0:
             usage.add_served(self.served_model or self.host.model_id(), acc, now=time.time())
-        if self.host.energy() is not None:
-            wh, busy_wh = self.host.energy().take()
-            if wh > 0:
-                usage.add_energy(self.served_model or self.host.model_id(), wh, busy_wh, now=time.time())
+        if wh > 0:
+            usage.add_energy(self.served_model or self.host.model_id(), wh, busy_wh, now=time.time())

@@ -477,14 +477,92 @@ def t_raising_line() -> None:
             a.engine = good
     a = _app(engine=Engine(raises=True))
     _run(a, turns=2, hook=repair)
-    check(a._stop_evt.waits == [MW.LIVE_POLL_S] * 2 and len(_applied(a)) == 1,
-          "a raising line skips that poll only: the loop waits and polls again")
+    # changed on purpose (review finding): a poll that raised used to post nothing at all, so the window never
+    # counted it as a failed poll; it now hands the app a failed poll (None) and the loop goes on
+    check(a._stop_evt.waits == [MW.LIVE_POLL_S] * 2 and len(_applied(a)) == 2 and _applied(a)[0] == (1, None),
+          f"a raising poll is a failed poll (None) for the app: the loop waits and polls again ({_applied(a)})")
     check(LOGS.msgs.count("metrics poll failed") == 1, f"...logged as 'metrics poll failed' ({LOGS.msgs})")
     LOGS.msgs.clear()
     a = _app(endpoint=Endpoint(raises=True))
     _run(a)
     check(len(_applied(a)) == 1 and a.engine.poller.resets == [None] and not LOGS.msgs,
           "an endpoint whose status fails: no log path, the poll goes on")
+
+
+class Levels(logging.Handler):
+    """(level, message) of every record of the app logger."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.recs: list[tuple[int, str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.recs.append((record.levelno, record.getMessage()))
+
+    def warnings(self, word: str) -> int:
+        return sum(1 for lv, m in self.recs if lv == logging.WARNING and word in m)
+
+
+def t_optional_steps() -> None:
+    """Review finding: an optional step that raises must never cost the window its sample (idle auto-off and a
+    pending 'turn off after this reply' run on it), and a step that keeps failing is logged at WARNING, rate-limited."""
+    lv = Levels()
+    _log.addHandler(lv)
+    try:
+        class BadUsage(Usage):
+            def record(self, sample, now, metered):
+                raise RuntimeError("record broke")
+
+        s = MetricsSample(model="m")
+        a = _app(usage=BadUsage(), engine=Engine(poller=Poller([s, s, s])))
+        _run(a, turns=3)
+        check([x[1] for x in _applied(a)] == [s, s, s], f"usage.record raising: every sample still reaches the app ({a.posted})")
+        check(a.w.served_acc == 2.0, f"...and the serving time is still counted ({a.w.served_acc})")
+        check(lv.warnings("usage history record failed") == 1,
+              f"three failures within a minute: one WARNING ({lv.warnings('usage history record failed')})")
+        lv.recs.clear()
+        a = _app(usage=BadUsage())
+        _run(a, turns=3, step=MW.WARN_EVERY_S)
+        check(lv.warnings("usage history record failed") == 3, "a minute apart: a WARNING each time")
+
+        class BadProbe(Probe):
+            def observe(self, *a):
+                raise RuntimeError("probe broke")
+        lv.recs.clear()
+        a = _app(engine=Engine(watch_gpu_fit=True))
+        MW_probe = MW._FitProbe
+        clk = Clock()
+        a._stop_evt = StopEvt(2, lambda n: setattr(clk, "t", clk.t + 1.0))
+        MW.time, MW._FitProbe = clk, BadProbe  # type: ignore[assignment, misc]
+        try:
+            a.w.loop()
+        finally:
+            MW.time, MW._FitProbe = REAL_TIME, MW_probe  # type: ignore[assignment, misc]
+        check(len(_applied(a)) == 2 and not _fits(a) and len(a.usage.records) == 2,
+              "the GPU-fit check raising: the sample is still applied and recorded")
+        check(lv.warnings("GPU fit check failed") == 1, "...and logged once at WARNING")
+
+        class BadFlush(Usage):
+            def flush(self) -> None:
+                raise OSError("disk full")
+        lv.recs.clear()
+        a = _app(usage=BadFlush())
+        a.w.served_epoch, a.w.served_acc = 1, 59.0
+        _run(a, turns=2, step=2.0)
+        check(len(_applied(a)) == 2 and lv.warnings("usage history save failed") == 1,
+              "the minute's save raising: both samples applied, one WARNING")
+        # the order: the app gets the sample before any optional step runs
+        order: list = []
+
+        class OrderUsage(Usage):
+            def record(self, sample, now, metered):
+                order.append(("record", len(_applied(a))))
+                return 0
+        a = _app(usage=OrderUsage())
+        _run(a)
+        check(order == [("record", 1)], f"apply_metrics is called right after the poll, before the usage record ({order})")
+    finally:
+        _log.removeHandler(lv)
 
 
 def t_flush_served() -> None:
@@ -547,7 +625,7 @@ def t_main_names() -> None:
 def main() -> int:
     for t in (t_stop_event, t_idle_does_nothing, t_idle_retry, t_one_poll, t_turns_and_epochs, t_values_read_per_turn,
               t_no_reports, t_no_root, t_gpu_fit, t_usage_none, t_served_time, t_minute_flush, t_energy,
-              t_raising_line, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
+              t_raising_line, t_optional_steps, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
         try:
             t()
         except Exception as exc:  # noqa: BLE001
