@@ -3,6 +3,7 @@
 
 pub mod nvml;
 pub mod proc_table;
+pub mod scan;
 
 pub use nvml::Nvml;
 pub use proc_table::{ProcessTable, SysProc, WinProcessTable};

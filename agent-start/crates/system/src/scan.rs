@@ -1,0 +1,335 @@
+//! The detector's inputs from the real PC (detector.collect_processes, enum_real_windows, _PdhGpu): the process
+//! table with each process's exe path and command line, the real top-level windows per process, and the GPU's
+//! dedicated memory per process and per adapter. Read-only: a process is opened with query rights only, to read
+//! its image path and command line; nothing is ended, started, signalled or written. The command line is handed
+//! to the engine's identity rule only: never logged, never run (AGENTS.md rule 6).
+
+use std::collections::{BTreeMap, HashMap};
+
+use agent_start_core::detector::ProcInfo;
+
+use crate::proc_table::{ProcessTable, SysProc, WinProcessTable};
+
+/// One pass: the kernel table merged with each process's exe and command line (None where Windows refuses).
+/// Returns the table too (sessions for the session rule).
+pub fn collect_processes() -> Option<(BTreeMap<u32, ProcInfo>, Vec<SysProc>)> {
+    let table = WinProcessTable.snapshot()?;
+    let mut out = BTreeMap::new();
+    for p in &table {
+        let (exe, cmdline) = if p.pid == 0 || p.pid == 4 { (None, None) } else { win::exe_and_cmdline(p.pid) };
+        out.insert(p.pid, ProcInfo {
+            pid: p.pid,
+            name: p.name.clone(),
+            exe,
+            ppid: Some(p.ppid),
+            create_time: p.create_time,
+            rss: p.wset,
+            cmdline,
+        });
+    }
+    Some((out, table))
+}
+
+/// One EnumWindows pass -> {pid: [real top-level windows]} (visible, titled, not a tool window, unowned, not
+/// cloaked, non-empty). The title is only tested for being non-empty.
+pub fn enum_real_windows() -> HashMap<u32, Vec<u64>> {
+    win::real_windows()
+}
+
+/// GPU dedicated memory from the performance counters, as the Python detector reads it.
+pub struct PdhGpu {
+    adapter: Option<win::Query>,
+    process: Option<win::Query>,
+}
+
+impl Default for PdhGpu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PdhGpu {
+    pub fn new() -> Self {
+        Self { adapter: None, process: None }
+    }
+
+    /// The busiest adapter's dedicated usage, MB.
+    pub fn adapter_used_mb(&mut self) -> Option<f64> {
+        if self.adapter.is_none() {
+            self.adapter = win::Query::open("\\GPU Adapter Memory(*)\\Dedicated Usage");
+        }
+        let vals = self.adapter.as_ref()?.read()?;
+        vals.into_iter().map(|(_, v)| v / MB).reduce(f64::max)
+    }
+
+    /// {pid: dedicated MB} summed over instances (unclamped).
+    pub fn process_used_mb(&mut self) -> Option<HashMap<u32, f64>> {
+        if self.process.is_none() {
+            self.process = win::Query::open("\\GPU Process Memory(*)\\Dedicated Usage");
+        }
+        let vals = self.process.as_ref()?.read()?;
+        let mut out = HashMap::new();
+        for (inst, v) in vals {
+            if let Some(pid) = pid_of_instance(&inst) {
+                *out.entry(pid).or_insert(0.0) += v.max(0.0) / MB;
+            }
+        }
+        Some(out)
+    }
+
+    /// detector._vram_snapshot: per-pid values clamped to the adapter's, and the adapter's.
+    pub fn snapshot(&mut self) -> (Option<HashMap<u32, f64>>, Option<f64>) {
+        let cap = self.adapter_used_mb();
+        let per = self.process_used_mb();
+        match (per, cap) {
+            (Some(per), Some(cap)) => (Some(per.into_iter().map(|(p, v)| (p, v.min(cap))).collect()), Some(cap)),
+            _ => (None, cap),
+        }
+    }
+}
+
+const MB: f64 = 1024.0 * 1024.0;
+
+/// The pid in a "pid_1234_luid_..." instance name (re.search(r"pid_(\d+)_", re.IGNORECASE)).
+fn pid_of_instance(inst: &str) -> Option<u32> {
+    let low = inst.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = low[from..].find("pid_") {
+        let start = from + i + 4;
+        let digits: String = low[start..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() && low[start + digits.len()..].starts_with('_') {
+            return digits.parse().ok();
+        }
+        from = start;
+    }
+    None
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use windows::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::System::Performance::{
+        PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW,
+        PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+        GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOOLWINDOW,
+    };
+    use windows::core::{BOOL, HSTRING, PWSTR};
+
+    const PROCESS_COMMAND_LINE_INFORMATION: PROCESSINFOCLASS = PROCESSINFOCLASS(60);
+
+    pub fn exe_and_cmdline(pid: u32) -> (Option<String>, Option<Vec<String>>) {
+        // SAFETY: query rights only; the handle is closed below.
+        let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+            return (None, None);
+        };
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: buf holds len u16s; len receives the written length.
+        let exe = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
+            .ok()
+            .map(|_| String::from_utf16_lossy(&buf[..len as usize]))
+            .filter(|s| !s.is_empty());
+        let cmd = command_line(h);
+        // SAFETY: the handle opened above.
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+        (exe, cmd)
+    }
+
+    /// ProcessCommandLineInformation: a UNICODE_STRING followed by its text, split like psutil does
+    /// (CommandLineToArgvW rules are not needed for the engine rule, which joins the parts again).
+    fn command_line(h: windows::Win32::Foundation::HANDLE) -> Option<Vec<String>> {
+        let mut size = 4096u32;
+        for _ in 0..3 {
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+            let mut ret = 0u32;
+            // SAFETY: buf is writable for `size` bytes.
+            let st = unsafe {
+                NtQueryInformationProcess(h, PROCESS_COMMAND_LINE_INFORMATION, buf.as_mut_ptr().cast(), size, &mut ret)
+            };
+            if st.0 == 0 {
+                // SAFETY: the kernel wrote a UNICODE_STRING at the start whose Buffer points inside buf.
+                let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), size as usize) };
+                let n = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+                let ptr = u64::from_le_bytes(bytes[8..16].try_into().ok()?) as usize;
+                let start = ptr.checked_sub(buf.as_ptr() as usize)?;
+                let text = bytes.get(start..start + (n & !1))?;
+                let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let s = String::from_utf16_lossy(&units);
+                return Some(s.split_whitespace().map(str::to_string).collect());
+            }
+            if ret <= size {
+                return None;
+            }
+            size = ret + 64;
+        }
+        None
+    }
+
+    fn is_real_window(hwnd: HWND) -> bool {
+        // SAFETY: read-only queries on a window handle EnumWindows gave us; nothing is sent to the window.
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return false;
+            }
+            let mut t = [0u16; 2];
+            if GetWindowTextW(hwnd, &mut t) == 0 {
+                return false;
+            }
+            if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
+                return false;
+            }
+            if GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+                return false;
+            }
+            let mut cloaked = 0i32;
+            if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut i32).cast(), 4).is_ok()
+                && cloaked != 0
+            {
+                return false;
+            }
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r).is_ok() && r.right > r.left && r.bottom > r.top
+        }
+    }
+
+    unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: lp is the &mut HashMap real_windows passed in, alive for the EnumWindows call.
+        let found = unsafe { &mut *(lp.0 as *mut HashMap<u32, Vec<u64>>) };
+        if is_real_window(hwnd) {
+            let mut pid = 0u32;
+            // SAFETY: out-parameter.
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            found.entry(pid).or_default().push(hwnd.0 as usize as u64);
+        }
+        BOOL(1)
+    }
+
+    pub fn real_windows() -> HashMap<u32, Vec<u64>> {
+        let mut found: HashMap<u32, Vec<u64>> = HashMap::new();
+        // SAFETY: the callback only reads window state and fills `found`, which outlives the call.
+        let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut found as *mut _ as isize)) };
+        found
+    }
+
+    /// One open PDH query with one counter (kept open and reused, as the Python detector does).
+    pub struct Query {
+        q: PDH_HQUERY,
+        c: PDH_HCOUNTER,
+    }
+
+    // SAFETY: PDH handles may be used from any thread; one owner at a time.
+    unsafe impl Send for Query {}
+
+    impl Query {
+        pub fn open(path: &str) -> Option<Query> {
+            let mut q = PDH_HQUERY::default();
+            let mut c = PDH_HCOUNTER::default();
+            // SAFETY: out-parameters; the query is closed on failure and in Drop.
+            unsafe {
+                if PdhOpenQueryW(None, 0, &mut q) != 0 {
+                    return None;
+                }
+                if PdhAddEnglishCounterW(q, &HSTRING::from(path), 0, &mut c) != 0 {
+                    PdhCloseQuery(q);
+                    return None;
+                }
+            }
+            Some(Query { q, c })
+        }
+
+        /// (instance, value) pairs of one collection; None when PDH fails.
+        pub fn read(&self) -> Option<Vec<(String, f64)>> {
+            // SAFETY: the buffer is sized by PDH's first call; item names point inside it.
+            unsafe {
+                if PdhCollectQueryData(self.q) != 0 {
+                    return None;
+                }
+                let (mut size, mut count) = (0u32, 0u32);
+                let st = PdhGetFormattedCounterArrayW(self.c, PDH_FMT_LARGE, &mut size, &mut count, None);
+                if st != PDH_MORE_DATA {
+                    return if st == 0 { Some(Vec::new()) } else { None };
+                }
+                let mut buf = vec![0u64; (size as usize).div_ceil(8) + 1];
+                let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+                if PdhGetFormattedCounterArrayW(self.c, PDH_FMT_LARGE, &mut size, &mut count, Some(items)) != 0 {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(count as usize);
+                for i in 0..count as usize {
+                    let it = &*items.add(i);
+                    let name = it.szName.to_string().unwrap_or_default();
+                    out.push((name, it.FmtValue.Anonymous.largeValue as f64));
+                }
+                Some(out)
+            }
+        }
+    }
+
+    impl Drop for Query {
+        fn drop(&mut self) {
+            // SAFETY: the query this struct opened.
+            unsafe {
+                PdhCloseQuery(self.q);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win {
+    use super::*;
+    pub fn exe_and_cmdline(_: u32) -> (Option<String>, Option<Vec<String>>) {
+        (None, None)
+    }
+    pub fn real_windows() -> HashMap<u32, Vec<u64>> {
+        HashMap::new()
+    }
+    pub struct Query;
+    impl Query {
+        pub fn open(_: &str) -> Option<Query> {
+            None
+        }
+        pub fn read(&self) -> Option<Vec<(String, f64)>> {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_of_instance_matches_python_regex() {
+        assert_eq!(pid_of_instance("pid_1234_luid_0x00000000_0x0000D3B5_phys_0"), Some(1234));
+        assert_eq!(pid_of_instance("PID_7_x"), Some(7));
+        assert_eq!(pid_of_instance("pid_x_pid_9_"), Some(9));
+        assert_eq!(pid_of_instance("pid_12"), None);
+        assert_eq!(pid_of_instance("luid_0x0"), None);
+    }
+
+    #[test]
+    fn own_process_is_read() {
+        // read-only: this test process's own row, exe and command line
+        let (procs, _) = collect_processes().expect("table");
+        let me = &procs[&std::process::id()];
+        let exe = std::env::current_exe().unwrap();
+        assert!(me.exe.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&exe.to_string_lossy())), "{me:?}");
+        assert!(me.cmdline.as_ref().is_some_and(|c| !c.is_empty()), "{me:?}");
+        let mut pdh = PdhGpu::new();
+        let (per, cap) = pdh.snapshot();
+        println!("windows: {}, pdh per-process: {:?}, adapter: {cap:?}", enum_real_windows().len(),
+                 per.map(|p| p.len()));
+    }
+}
