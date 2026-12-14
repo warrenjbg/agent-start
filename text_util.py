@@ -19,6 +19,13 @@ def short(name: str, limit: int = 22) -> str:
     return name if len(name) <= limit else name[: limit - 1] + "…"
 
 
+def exposed_warning(name: str, info: object) -> str:
+    """The warning for a launcher whose server listens beyond this PC (LauncherInfo.exposed), or ""."""
+    if not getattr(info, "exposed", False):
+        return ""
+    return f"{name} listens on {getattr(info, 'host', '?')}, so other devices on the network can reach it."
+
+
 # ----------------------------------------------------------------- context indicator (tokens)
 CONTEXT_AMBER = 0.60      # warn zone: auto-compression territory, and prompt + max_tokens + 8 <= n_ctx can bite early
 CONTEXT_RED = 0.80        # above this the window rule really can reject a request before 100%

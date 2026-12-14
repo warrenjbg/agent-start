@@ -72,7 +72,7 @@ from main_tray import AppTray
 from app_workers import (  # noqa: F401  (re-exported: the worker functions, the small helpers, the pre-check wait)
     FIT_PRECHECK_WAIT_S, _find_install_worker, _fit_check_worker, _fit_largest_worker, _park_foreign_config, _released,
     _refresh_autostart_worker, _save_backend_worker, _save_reopen_records, _stop_info, fit_largest_text, format_preview)
-from text_util import gb as _gb, short as _short
+from text_util import exposed_warning as _exposed_warning, gb as _gb, short as _short
 from version import __version__
 from vram_sampler import VramSampler
 from whitelist_modal import WhitelistModal
@@ -1904,11 +1904,51 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             except Exception as exc:  # noqa: BLE001 - LaunchError included: leave it to the user
                 log.info("found %s but could not set it up automatically: %s", self.engine.name, exc)
                 info = None
+            if info is not None and getattr(found[0], "auto_found", False):
+                self._ask_adopt_found(info)      # found by the search, not picked by the user: ask first
+                return
             if info is not None:
                 log.info("one clear choice: setting up %s with %s", self.engine.name, info.summary())
                 self.save_launcher(info, lambda err, info=info: self._auto_configured(info, err))
                 return
         self._request_preview()
+
+    def _ask_adopt_found(self, info: Any) -> None:
+        """A launcher the search found by itself (Found.auto_found) is used only after a yes to a question naming its
+        folder, .bat and interpreter, and vet_launcher() passing again on a worker (files may have changed since)."""
+        exe = (list(getattr(info, "argv", None) or []) or ["?"])[0]
+        msg = (f"Agent Start found {self.engine.name} on this PC:\n{getattr(info, 'strata_dir', '')}\n\n"
+               f"Use it? Turn on would start\n{exe}\nas {info.file_name} in that folder says.")
+        if warn := _exposed_warning(self.engine.name, info):
+            msg += f"\n\n{warn}"
+        self.show_window()
+        if not self._ask(messagebox.askyesno, msg):
+            log.info("found %s: the user did not use %s", self.engine.name, info.path)
+            self._request_preview()
+            return
+
+        def work() -> None:                      # (the filesystem and permission lists: not on the Tk thread)
+            vetted, err = None, None
+            try:
+                import strata_finder
+                vetted = strata_finder.vet_launcher(info.path)
+            except Exception as exc:  # noqa: BLE001 - LauncherError: the reason is shown
+                err = str(exc) or type(exc).__name__
+            self.post(self._found_vetted, vetted, err)
+
+        self._run_worker("hc-vet-launcher", work)
+
+    def _found_vetted(self, info: Any, err: str | None) -> None:
+        if self._destroyed:
+            return
+        if info is None:
+            log.warning("found %s not used: %s", self.engine.name, err)
+            self._note_until = 0.0
+            self._set_note(f"{self.engine.name} not set up\n{_short(err or 'the launcher could not be checked', 60)}")
+            self._request_preview()
+        elif self.state_name == IDLE and self._pending_launcher is None and not self.engine.is_configured(self.cfg):
+            log.info("found %s, the user agreed: setting up with %s", self.engine.name, info.summary())
+            self.save_launcher(info, lambda e, info=info: self._auto_configured(info, e))
 
     def _auto_configured(self, info: Any, err: str | None) -> None:
         if self._destroyed:
@@ -2269,6 +2309,9 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         done(err)
         if err is None and self.state_name in (ACTIVE, IDLE):
             self._apply_state()                           # the "applies next start" line / the set-up card
+        if warn := (_exposed_warning(self.engine.name, info) if err is None else ""):   # reachable from the network
+            log.warning("launcher %s: %s", info.path, warn)
+            self._set_note(warn)
 
     def _launcher_port_held(self) -> bool | None:
         """Worker (a port probe and a system-wide process scan): does OUR engine still hold the old launcher's

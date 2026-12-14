@@ -524,29 +524,88 @@ def test_update_offer() -> None:
 
 # ------------------------------------------------------------------------------------------------ first start
 def test_first_start_auto(tmp: Path) -> None:
-    """One Strata install with ONE launcher: set up without a click (nothing is started)."""
+    """One Strata install with ONE launcher: the user is asked first (folder, .bat, interpreter), the launcher is
+    checked again (vet_launcher) on a worker, then set up (nothing is started). Review finding: it was adopted
+    without asking."""
+    import dataclasses
+    import threading
     port = U._free_port()
     sdir = U.make_strata(tmp, "Strata-One", {"a": port})
-    found = strata_finder.Found(strata_dir=str(sdir), launchers=[str(sdir / "run-a.bat")], newest_mtime=time.time())
+    bat = str(sdir / "run-a.bat")
+    found = strata_finder.Found(strata_dir=str(sdir), launchers=[bat], newest_mtime=time.time())
     real, real_save, real_load = strata_finder.find_strata, config_store.save_config, config_store.load_config
+    real_vet, real_ask = strata_finder.vet_launcher, main.messagebox.askyesno
     strata_finder.find_strata = lambda roots=None, time_budget_s=8.0, max_depth=4, stop_evt=None: [found]
     cfg = dict(U.CFG, strata_dir="", launcher_bat="", launch_cmd=[], launch_cwd="")
     saved: list[dict] = []
     config_store.save_config = lambda c, *a, **k: saved.append(dict(c))
     config_store.load_config = lambda *a, **k: dict(cfg)
-    app, det, ep = U.new_app(cfg)
-    try:
+    asked: list[tuple[str, str]] = []
+    vetted: list[tuple[str, str]] = []
+    answer = {"yes": True}
+    vet_result: dict = {"fn": lambda p: launcher_bat.parse_bat(p)}   # the stub python.exe would fail the real one
+    main.messagebox.askyesno = lambda title, msg, **k: (asked.append((msg, threading.current_thread().name)),
+                                                        answer["yes"])[1]
+
+    def vet(p: str):
+        vetted.append((p, threading.current_thread().name))
+        return vet_result["fn"](p)
+    strata_finder.vet_launcher = vet
+
+    def first_start():
+        saved.clear()
+        asked.clear()
+        vetted.clear()
+        app, det, ep = U.new_app(cfg)
         app._no_finder = False
         app._maybe_find_strata()
-        check(pump_until(app, lambda: bool(saved), 4), "one install, one launcher: saved without a click")
+        return app, det, ep
+    app = None
+    try:
+        # No: nothing saved, the set-up card stays
+        answer["yes"] = False
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: bool(asked), 4), "one install, one launcher: the user is asked first")
+        msg = asked[0][0] if asked else ""
+        check(str(sdir) in msg and "run-a.bat" in msg and str(sdir / ".venv" / "Scripts" / "python.exe") in msg
+              and asked[0][1] == "MainThread", f"the question names the folder, the .bat and the interpreter ({msg!r})")
+        check(pump_until(app, lambda: app._setup_shown, 4) and not saved and not vetted
+              and not app.engine.is_configured(app.cfg), "No: nothing checked or saved, the set-up card shows")
+        close(app)
+        # Yes: checked again on a worker, then saved
+        answer["yes"] = True
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: bool(saved), 4), "Yes: saved")
         pump(app, 0.4)
+        check(len(vetted) == 1 and os.path.normcase(vetted[0][0]) == os.path.normcase(bat)
+              and vetted[0][1] != "MainThread", f"vet_launcher ran again, on a worker, before the save ({vetted})")
         check(bool(saved) and saved[-1].get("port") == port and os.path.normcase(str(saved[-1].get("launcher_bat")))
-              == os.path.normcase(str(sdir / "run-a.bat")), f"the launcher's own settings ({saved[-1:]})")
+              == os.path.normcase(bat), f"the launcher's own settings ({saved[-1:]})")
         check(app.engine.is_configured(app.cfg) and "Found Strata" in status(app) and app.state_name == "IDLE"
               and not ep.start_calls, f"configured, said so, nothing started ({status(app)!r})")
+        close(app)
+        # Yes, but the check now refuses it: the reason is shown, nothing saved
+        reason = "run-a.bat is not used automatically: another account can change python.exe"
+        vet_result["fn"] = lambda p: (_ for _ in ()).throw(launcher_bat.LauncherError(reason))
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: bool(vetted), 4) and pump_until(app, lambda: "not set up" in status(app), 4),
+              f"a refused launcher: says so ({status(app)!r})")
+        pump(app, 0.4)
+        check(not saved and not app.engine.is_configured(app.cfg) and "another account" in status(app),
+              f"...with the reason, nothing saved ({status(app)!r})")
+        close(app)
+        # a launcher that listens beyond this PC: the warning after the save
+        vet_result["fn"] = lambda p: dataclasses.replace(launcher_bat.parse_bat(p), host="0.0.0.0")
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: bool(saved), 4), "Yes: saved (exposed launcher)")
+        pump(app, 0.4)
+        check("listens on 0.0.0.0, so other devices on the network can reach it" in status(app),
+              f"the save warns that other devices can reach it ({status(app)!r})")
     finally:
         strata_finder.find_strata, config_store.save_config, config_store.load_config = real, real_save, real_load
-        close(app)
+        strata_finder.vet_launcher, main.messagebox.askyesno = real_vet, real_ask
+        if app is not None:
+            close(app)
 
 
 def test_first_start_search(tmp: Path) -> None:
