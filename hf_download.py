@@ -20,6 +20,11 @@ the disk); parse_repo(), url_allowed(), pending_part(), free_space() and space_o
     <name>.part.json sidecar, hashed while streaming, and renamed to <name> only after size and sha256 match the
     listing. An existing <name> is never overwritten. One download at a time per process. An overall deadline and
     a stop event are honoured between chunks.
+  * Ownership: other programs (browsers) also name unfinished downloads NAME.part, so a <name>.part is this app's
+    only when its sidecar carries the app mark AND the part's identity (file index, volume, creation time) that
+    was recorded right after the app created it, and the file there now has that identity. Only such a part is
+    resumed, emptied or deleted; anything else by that name (a sidecar without the identity included) is left
+    alone and the download refused ('exists').
   * Resume: a kept .part whose sidecar matches (repo, commit, path, size, sha256) is re-hashed, then the rest is
     requested with Range after a fresh resolve; only a 206 whose Content-Range starts exactly at the offset and
     names the full size is accepted. The whole file is hashed before it is accepted.
@@ -727,11 +732,6 @@ def _unlink(p: str) -> None:
         log.debug("hf: could not remove %s", os.path.basename(p), exc_info=True)
 
 
-def _discard(part: str, side: str) -> None:
-    _unlink(part)
-    _unlink(side)
-
-
 def _sidecar_expected(listing: RepoListing, file: HfFile) -> dict[str, object]:
     return {"app": SIDECAR_APP, "repo": listing.repo_id, "commit": listing.commit, "path": file.path,
             "size": file.size, "sha256": file.sha256}
@@ -770,52 +770,108 @@ def _write_sidecar(side: str, data: dict[str, object], *, exclusive: bool) -> No
         raise
 
 
-def _ours(side: str) -> bool:
-    """True when <name>.part.json is a note this app wrote. Only then may <name>.part be deleted or replaced:
-    other programs (browsers) also name their unfinished downloads NAME.part."""
+def _identity(st: Any) -> dict[str, int | None]:
+    """Who a file is, from os.lstat: its file index (st_ino), its volume (st_dev) and its creation time. A file that
+    another program deletes and makes again under the same name gets a new index (NTFS also keeps the old creation
+    time for a quick re-create - "tunnelling" - so the index is what tells them apart)."""
+    birth = getattr(st, "st_birthtime_ns", None)
+    if birth is None and os.name == "nt":
+        birth = getattr(st, "st_ctime_ns", None)          # Python 3.11 on Windows: st_ctime is the creation time
+    return {"ino": int(st.st_ino), "dev": int(st.st_dev), "birth_ns": int(birth) if birth is not None else None}
+
+
+def _part_identity(part: str) -> dict[str, int | None] | None:
+    """_identity of <name>.part when it is a plain file with a usable index; None otherwise (absent, a link,
+    unreadable, or a drive that reports no file index)."""
+    try:
+        st = os.lstat(part)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) \
+            or getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+        return None
+    ident = _identity(st)
+    return ident if ident["ino"] else None
+
+
+def _read_sidecar(side: str) -> dict[str, Any] | None:
+    """The note <name>.part.json as a dict when it is a small plain file of this app's (the app mark); else None."""
     try:
         n = _plain_size(side)
         if n is None or n > MAX_SIDECAR_BYTES:
-            return False
+            return None
         with open(side, "rb") as fh:
             d = json.loads(fh.read(MAX_SIDECAR_BYTES + 1).decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError, RecursionError, HfError):
+        return None
+    return d if isinstance(d, dict) and d.get("app") == SIDECAR_APP else None
+
+
+def _proven(part: str, note: dict[str, Any] | None) -> bool:
+    """Is <name>.part the very file this app created? The note must carry the identity the app recorded right
+    after creating it, and the file there now must have that identity. A note without one (written before the
+    identity was recorded, or by an older version) proves nothing."""
+    if note is None:
         return False
-    return isinstance(d, dict) and d.get("app") == SIDECAR_APP
+    want = note.get("part")
+    if not isinstance(want, dict) or set(want) != {"ino", "dev", "birth_ns"} or not _is_int(want.get("ino")) \
+            or not want["ino"] or not _is_int(want.get("dev")) \
+            or not (want.get("birth_ns") is None or _is_int(want.get("birth_ns"))):
+        return False
+    return _part_identity(part) == want
+
+
+def _not_ours(name: str) -> HfError:
+    return HfError("exists", f"{name} is already in the models folder and Agent Start cannot confirm it made it "
+                             "(another program's download?). It was left alone; move or delete it first.")
+
+
+def _discard_ours(part: str, side: str) -> None:
+    """Delete this app's <name>.part (only when its note proves it, _proven) and then the note. A part that is not
+    proven keeps its note too, so it stays 'not ours' and is never touched later."""
+    note = _read_sidecar(side)
+    if note is None:
+        return
+    if os.path.lexists(part):
+        if not _proven(part, note):
+            return
+        _unlink(part)
+        if os.path.lexists(part):
+            return
+    _unlink(side)
 
 
 def _clear_stale(part: str, side: str) -> None:
-    """Make room for a fresh <name>.part: an old part of this app's is deleted; anything else by that name is left
-    alone and the download refused (HfError 'exists')."""
-    if not os.path.lexists(part) and not os.path.lexists(side):
+    """Make room for a fresh <name>.part: an old part of this app's (proven by its note) is deleted, and a note of
+    this app's without a part; anything else by that name is left alone and the download refused (HfError
+    'exists')."""
+    part_there, side_there = os.path.lexists(part), os.path.lexists(side)
+    if not part_there and not side_there:
         return
-    if not _ours(side):
-        which = part if os.path.lexists(part) else side
-        raise HfError("exists", f"{os.path.basename(which)} is already in the models folder and was not made by "
-                                "Agent Start (another program's download?). It was left alone; move or delete "
-                                "it first.")
-    _discard(part, side)
+    note = _read_sidecar(side)
+    if part_there and not _proven(part, note):
+        raise _not_ours(os.path.basename(part))
+    if not part_there and note is None:
+        raise _not_ours(os.path.basename(side))
+    _discard_ours(part, side)
     if os.path.lexists(part) or os.path.lexists(side):
         raise HfError("disk", "An old partial download could not be deleted.")
 
 
 def _sidecar_matches(side: str, listing: RepoListing, file: HfFile) -> bool:
-    try:
-        n = _plain_size(side)
-        if n is None or n > MAX_SIDECAR_BYTES:
-            return False
-        with open(side, "rb") as fh:
-            d = json.loads(fh.read(MAX_SIDECAR_BYTES + 1).decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError, HfError):
+    """The note is this app's and names exactly this file at this commit (its recorded identity aside)."""
+    note = _read_sidecar(side)
+    if note is None or not _is_int(note.get("size")):
         return False
-    if not isinstance(d, dict) or not _is_int(d.get("size")):
-        return False
-    return d == _sidecar_expected(listing, file)
+    return {k: v for k, v in note.items() if k != "part"} == _sidecar_expected(listing, file)
 
 
 def _resumable(part: str, side: str, listing: RepoListing, file: HfFile) -> int:
+    """Bytes of a kept <name>.part that may be resumed: its note names this file and commit and proves the part
+    is the one this app created. 0 otherwise."""
     n = _plain_size(part)
-    if n is None or not 0 < n < file.size or not _sidecar_matches(side, listing, file):
+    if n is None or not 0 < n < file.size or not _sidecar_matches(side, listing, file) \
+            or not _proven(part, _read_sidecar(side)):
         return 0
     return n
 
@@ -923,16 +979,18 @@ def _download(listing: RepoListing, file: HfFile, dest_dir: str, progress: Calla
     job = _Job(listing, file, part, side, url, t, left, stop_evt, _Progress(progress, file.size))
     done, digest = job.run(offset)
     if done != file.size:
-        _discard(part, side)
+        _discard_ours(part, side)
         raise HfError("mismatch", "The downloaded file has the wrong size and was deleted. Try again.")
     if digest != file.sha256:
-        _discard(part, side)
+        _discard_ours(part, side)
         log.warning("hf download: sha256 mismatch for %s", file.name)
         raise HfError("mismatch", "The downloaded file did not match the checksum published on Hugging Face and "
                                   "was deleted. Try again.")
     if os.path.lexists(final):
         raise HfError("exists", f"{file.name} appeared in the models folder during the download; it was not "
                                 "overwritten.")
+    if not _proven(part, _read_sidecar(side)):     # still the very file this app wrote and hashed
+        raise _not_ours(os.path.basename(part))
     try:
         os.rename(part, final)       # never replaces an existing file on Windows
     except FileExistsError:
@@ -968,17 +1026,25 @@ class _Job:
                 log.debug("hf: close failed", exc_info=True)
 
     def _restart(self) -> None:
-        self._close()
-        _discard(self.part, self.side)
-        if _plain_size(self.part) is not None:
-            raise HfError("disk", "An old partial download could not be deleted.")
+        """Start the kept part over from zero: it is emptied through the handle this job holds (the same proven
+        file, its note stays valid), never deleted and made again by name."""
+        if self.fd is None:
+            _discard_ours(self.part, self.side)
+            if _plain_size(self.part) is not None:
+                raise HfError("disk", "An old partial download could not be deleted.")
+            return
+        try:
+            os.lseek(self.fd, 0, os.SEEK_SET)
+            os.ftruncate(self.fd, 0)
+        except OSError as e:
+            raise _disk_error("start the partial download over", e) from None
 
     def run(self, offset: int) -> tuple[int, str]:
         try:
             return self._run(offset)
         except _BadData:
             self._close()
-            _discard(self.part, self.side)
+            _discard_ours(self.part, self.side)
             raise
         finally:
             self._close()
@@ -991,6 +1057,11 @@ class _Job:
                 self.fd = os.open(self.part, os.O_RDWR | flags)
             except OSError as e:
                 raise _disk_error("open the partial download", e) from None
+            # open now (Windows lets nobody delete it while it is): proven again, so the file checked before the
+            # open is the file written to
+            if not _proven(self.part, _read_sidecar(self.side)):
+                self._close()
+                raise _not_ours(os.path.basename(self.part))
             try:
                 hasher = self._rehash(offset)
             except _Restart:
@@ -1122,6 +1193,19 @@ class _Job:
         except OSError as e:
             _unlink(self.side)
             raise _disk_error("create the file", e) from None
+        # the part is ours (O_EXCL) and open (nobody can delete it meanwhile): record who it is in the note, so a
+        # later run can prove that a <name>.part is this very file and not another program's of the same name
+        ident = _part_identity(self.part)
+        try:
+            if ident is None:
+                raise OSError("the drive reports no file index for the partial download")
+            _write_sidecar(self.side, {**_sidecar_expected(self.listing, self.file), "part": ident},
+                           exclusive=False)
+        except OSError as e:
+            self._close()
+            _unlink(self.part)                   # made by the O_EXCL open above, a moment ago
+            _unlink(self.side)
+            raise _disk_error("write the download notes", e) from None
 
     def _stream(self, resp: Any, offset: int, hasher: Any) -> int:
         assert self.fd is not None

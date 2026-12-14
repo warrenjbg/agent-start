@@ -216,6 +216,12 @@ def sha_of(p: str) -> str:
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
+def identity(p: str) -> dict:
+    """The identity the app records for a part it created (file index, volume, creation time), from lstat."""
+    st = os.lstat(p)
+    return {"ino": st.st_ino, "dev": st.st_dev, "birth_ns": getattr(st, "st_birthtime_ns", st.st_ctime_ns)}
+
+
 # ----------------------------------------------------------------------------------------- parse_repo
 
 def test_parse_repo():
@@ -739,9 +745,15 @@ def test_download_data():
     check("pending_part reports the kept bytes", hf.pending_part(d, f, lst) == 120_000)
     check("pending_part for another commit is 0", hf.pending_part(d, f, make_listing(f, COMMIT2)) == 0)
     side = json.loads(Path(part + ".json").read_text(encoding="utf-8"))
+    st = os.lstat(part)
     check("sidecar holds the app mark, repo, commit, path, size, sha256",
-          side == {"app": "agent-start", "repo": REPO, "commit": COMMIT, "path": NAME, "size": f.size,
-                   "sha256": SHA}, repr(side))
+          {k: v for k, v in side.items() if k != "part"}
+          == {"app": "agent-start", "repo": REPO, "commit": COMMIT, "path": NAME, "size": f.size,
+              "sha256": SHA}, repr(side))
+    check("...and the part's identity: file index, volume, creation time (as lstat reports them)",
+          side.get("part") == {"ino": st.st_ino, "dev": st.st_dev,
+                               "birth_ns": getattr(st, "st_birthtime_ns", st.st_ctime_ns)}
+          and st.st_ino != 0, repr(side.get("part")))
     only_allowed("short", d)
     ok, _ = no_raise(hf.discard_part, d, f)
     check("discard_part removes part + sidecar", ok and entries(d) == set(), repr(entries(d)))
@@ -844,11 +856,12 @@ def test_resume():
     only_allowed("commit", d)
 
     # this app's own part that cannot be resumed (larger than the file): discarded, fresh download
+    # (the note is written as the app writes it: with the part's identity, recorded after the part exists)
     d = newdir("odd")
     part = os.path.join(d, NAME + ".part")
     Path(part).write_bytes(PAYLOAD + b"xx")
     side = {"app": "agent-start", "repo": REPO, "commit": COMMIT, "path": NAME, "size": f.size, "sha256": SHA}
-    Path(part + ".json").write_text(json.dumps(side), encoding="utf-8")
+    Path(part + ".json").write_text(json.dumps({**side, "part": identity(part)}), encoding="utf-8")
     check("too large: pending_part 0", hf.pending_part(d, f, lst) == 0)
     cp = serve_file(f)
     ok, r = no_raise(hf.download, lst, f, d)
@@ -860,12 +873,25 @@ def test_resume():
     # note alone): never deleted, never written to; the download and discard_part refuse and nothing is requested
     foreign = PAYLOAD[:50_000]
     old_note = json.dumps({"repo": REPO, "commit": COMMIT, "path": NAME, "size": f.size, "sha256": SHA})
+    no_ident = json.dumps(side)                                    # the app's note as older versions wrote it
+    wrong_ident = json.dumps({**side, "part": {"ino": 1, "dev": 1, "birth_ns": 1}})
+    bad_ident = json.dumps({**side, "part": {"ino": 0, "dev": 1, "birth_ns": None}})
     for case, note in (("no sidecar", None), ("junk sidecar", "{junk"), ("sidecar without the app mark", old_note),
-                       ("sidecar of another app", json.dumps({"app": "other"})), ("sidecar is a list", "[1]")):
+                       ("sidecar of another app", json.dumps({"app": "other"})), ("sidecar is a list", "[1]"),
+                       ("the app's sidecar without the part's identity (not proven)", no_ident),
+                       ("the app's sidecar naming another file's identity", wrong_ident),
+                       ("the app's sidecar with an unusable identity", bad_ident),
+                       ("the app's sidecar, the part was replaced by another program", "replaced")):
         d = newdir("foreign")
         part = os.path.join(d, NAME + ".part")
         Path(part).write_bytes(foreign)
-        if note is not None:
+        if note == "replaced":                     # the note proved an earlier file; this one has a new index
+            Path(part + ".json").write_text(json.dumps({**side, "part": identity(part)}), encoding="utf-8")
+            os.remove(part)
+            Path(part).write_bytes(foreign)
+            check("(the new file of the same name has another identity)",
+                  identity(part) != json.loads(Path(part + ".json").read_text(encoding="utf-8"))["part"])
+        elif note is not None:
             Path(part + ".json").write_text(note, encoding="utf-8")
         before = {n: Path(d, n).read_bytes() for n in entries(d)}
         check(f"{case}: pending_part 0", hf.pending_part(d, f, lst) == 0)
