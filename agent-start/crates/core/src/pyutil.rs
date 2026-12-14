@@ -62,6 +62,21 @@ pub fn py_repr(x: f64) -> String {
     if s.contains('.') { s } else { s + ".0" }
 }
 
+/// Python's `str.isspace()` for one char (also `\s` in a str pattern): Unicode White_Space plus U+001C..U+001F.
+pub fn py_isspace(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// Python's `s.strip()` (no argument).
+pub fn py_strip(s: &str) -> &str {
+    s.trim_matches(py_isspace)
+}
+
+/// Python's `s.lstrip()` (no argument).
+pub fn py_lstrip(s: &str) -> &str {
+    s.trim_start_matches(py_isspace)
+}
+
 /// A watcher's `_num(cfg, key)`: cfg[key] as a finite float clamped to [lo, hi]; `dflt` for a missing key, a cfg
 /// that is not an object, or a value that is not a number (bool, text, null ...).
 pub fn cfg_num(cfg: &serde_json::Value, key: &str, dflt: f64, lo: f64, hi: f64) -> f64 {

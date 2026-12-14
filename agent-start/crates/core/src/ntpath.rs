@@ -80,6 +80,63 @@ pub fn basename(p: &str) -> String {
     split(p).1
 }
 
+/// (drive, root + rest) like `ntpath.splitdrive`.
+pub fn splitdrive(p: &str) -> (&str, &str) {
+    let (d, _, _) = splitroot(p);
+    (d, &p[d.len()..])
+}
+
+/// (root, ext) like `ntpath.splitext`: the last dot after the last separator, unless the name is only dots
+/// before it (".bashrc" has no extension).
+pub fn splitext(p: &str) -> (&str, &str) {
+    let sep = p.rfind(is_sep);
+    if let Some(dot) = p.rfind('.')
+        && sep.is_none_or(|s| dot > s)
+    {
+        let start = sep.map_or(0, |s| s + 1);
+        if p[start..dot].chars().any(|c| c != '.') {
+            return (&p[..dot], &p[dot..]);
+        }
+    }
+    (p, "")
+}
+
+/// `ntpath.join(a, b)` (Python 3.13+).
+pub fn join(a: &str, b: &str) -> String {
+    let (mut rd, mut rr, rp) = splitroot(a);
+    let mut rp = rp.to_string();
+    let (pd, pr, pp) = splitroot(b);
+    if !pr.is_empty() {
+        if !pd.is_empty() || rd.is_empty() {
+            rd = pd;
+        }
+        rr = pr;
+        rp = pp.to_string();
+    } else {
+        let mut relative = true;
+        if !pd.is_empty() && pd != rd {
+            if pd.to_lowercase() != rd.to_lowercase() {
+                rd = pd;
+                rr = pr;
+                rp = pp.to_string();
+                relative = false;
+            } else {
+                rd = pd;
+            }
+        }
+        if relative {
+            if rp.chars().next_back().is_some_and(|c| !is_sep(c)) {
+                rp.push('\\');
+            }
+            rp.push_str(pp);
+        }
+    }
+    if !rp.is_empty() && rr.is_empty() && rd.chars().next_back().is_some_and(|c| !matches!(c, ':' | '\\' | '/')) {
+        return format!("{rd}\\{rp}");
+    }
+    format!("{rd}{rr}{rp}")
+}
+
 /// Lower case, '/' as '\\'. Python asks the OS (LCMapStringEx), which maps one char to one char: a char whose
 /// Unicode lower case is longer (e.g. 'İ') stays as it is.
 pub fn normcase(p: &str) -> String {
