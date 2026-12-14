@@ -15,6 +15,7 @@ pub mod metrics_store;
 pub mod ntpath;
 pub mod pyjson;
 pub mod pyutil;
+pub mod ram_breakdown;
 pub mod ram_plan;
 pub mod resume_watch;
 pub mod text_util;
