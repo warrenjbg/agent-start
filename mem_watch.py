@@ -56,6 +56,10 @@ _MB = 1024.0 * 1024.0
 CT_TOLERANCE_S = 1.0             # psutil vs kernel create_time of the same process (measured: identical)
 MAX_GAP_S = 10.0                 # two observations further apart than this do not make a sustained period
 PROVIDER_REFRESH_S = 30.0        # how often the protected-pids provider (Strata's own pids) is asked again
+# When the engine is not found from exe paths and provider pids alone, the command lines of these processes are
+# read (Strata's server runs as "python serve\\server.py"): a few cached reads, never a read of every process.
+CMDLINE_CANDIDATES: frozenset[str] = frozenset({"python", "pythonw", "py"})
+CMDLINE_READS_PER_PASS = 8
 
 # ---------------------------------------------------------------------------------------------------- config
 
@@ -578,6 +582,19 @@ def system_process_table() -> dict[int, SysProc] | None:
         return None
 
 
+def _read_cmdline(info: ProcInfo) -> list[str] | None:
+    """One process's command line through its psutil handle (as the detector reads it); None when unreadable or
+    there is no handle (fakes). Only handed to the engine's protection rule: never logged, never run."""
+    proc = info.proc
+    if proc is None:
+        return None
+    try:
+        cmd = proc.cmdline()
+    except Exception:  # noqa: BLE001 - psutil.Error / OSError: unreadable = not known
+        return None
+    return [str(c) for c in cmd] if isinstance(cmd, (list, tuple)) else None
+
+
 def _avail_total_mb() -> tuple[float, float]:
     vm = psutil.virtual_memory()
     return vm.available / _MB, vm.total / _MB
@@ -620,6 +637,8 @@ class MemWatcher:
         self._provider_pids: set[int] = set()
         self._provider_at = -math.inf
         self._warned_table = False
+        self._cmdlines: dict[tuple[int, float], list[str] | None] = {}   # (pid, create_time) -> cmdline read
+        self._engine_missing_logged = False      # "engine not found" said once per arm
         self.last_scan_ms: float | None = None
         self.last_floor_mb: float | None = None
         self.last_avail_mb: float | None = None
@@ -653,6 +672,7 @@ class MemWatcher:
             self._given_baseline = b
             self._pass = None
             self._provider_at = -math.inf
+            self._engine_missing_logged = False
         w = self._watcher
         if w is not None:
             w.co_armed()
@@ -719,8 +739,19 @@ class MemWatcher:
         else:
             ctx = graph_context(cfg, self_pid=self.self_pid, extra_hard_pids=self._extra_pids(), session_ok=session_ok,
                                 engine_protects=self._engine_protects)
-        apps = group_apps(pinfos, ctx)
         tree = engine_tree(pinfos, ctx)
+        if tree is None:
+            # build_procinfos has no command lines; an engine known only by its command line (Strata's server.py
+            # outside strata_dir, provider pids unavailable) needs them, or the eviction rule is silently off
+            filled = self._with_cmdlines(pinfos)
+            if filled is not pinfos:
+                pinfos = filled
+                tree = engine_tree(pinfos, ctx)
+        if tree is None and not self._engine_missing_logged:
+            self._engine_missing_logged = True
+            log.info("mem_watch: the engine's processes were not found; the 'pushed out of RAM' rule waits until "
+                     "they are (the low-memory rule still runs)")
+        apps = group_apps(pinfos, ctx)
         smb = None if tree is None else sum(max(0, pinfos[p].rss or 0) for p in tree) / _MB
         pmb = private_mb(tree, pinfos, table)
         keys: set[str] = set()
@@ -734,6 +765,31 @@ class MemWatcher:
             if self._gen == gen:
                 self._pass = (gen, apps, smb, pmb)
         self.last_scan_ms = (time.perf_counter() - t0) * 1000.0
+
+    def _with_cmdlines(self, pinfos: dict[int, ProcInfo]) -> dict[int, ProcInfo]:
+        """pinfos with the command lines of the CMDLINE_CANDIDATES processes filled in (cached per (pid,
+        create_time), at most CMDLINE_READS_PER_PASS new reads per pass). The same dict when nothing was added."""
+        out: dict[int, ProcInfo] | None = None
+        reads = 0
+        live: set[tuple[int, float]] = set()
+        for pid, info in pinfos.items():
+            if info.cmdline is not None or info.create_time is None or norm(info.name) not in CMDLINE_CANDIDATES:
+                continue
+            key = (pid, float(info.create_time))
+            live.add(key)
+            if key not in self._cmdlines:
+                if reads >= CMDLINE_READS_PER_PASS:
+                    continue
+                reads += 1
+                self._cmdlines[key] = _read_cmdline(info)
+            cmd = self._cmdlines.get(key)
+            if cmd:
+                if out is None:
+                    out = dict(pinfos)
+                out[pid] = dataclasses.replace(info, cmdline=list(cmd))
+        for k in [k for k in self._cmdlines if k not in live]:
+            self._cmdlines.pop(k, None)                  # processes gone: forget their command lines
+        return pinfos if out is None else out
 
     def decide(self, now: float) -> list[MemReport]:
         """Run the pure decision on the apps from begin() (after the game check claimed its games)."""

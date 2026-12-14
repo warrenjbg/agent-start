@@ -404,6 +404,86 @@ def test_evicted_private() -> None:
         label = ("watcher: working set trimmed, private memory kept -> no eviction report" if not want else
                  "watcher: private memory pushed out -> one eviction report")
         check(label, [r.reason for r in reports] == ["evicted"] * want, str([(r.reason, r.title) for r in reports]))
+    test_engine_by_cmdline()
+
+
+class _CmdProc:
+    """A psutil.Process stand-in that only answers cmdline() (counted)."""
+
+    def __init__(self, cmd: list[str] | None, calls: list[int]) -> None:
+        self.cmd, self.calls = cmd, calls
+
+    def cmdline(self) -> list[str]:
+        self.calls.append(1)
+        if self.cmd is None:
+            raise psutil.AccessDenied(1)
+        return list(self.cmd)
+
+
+def test_engine_by_cmdline() -> None:
+    section("4d. an engine known only by its command line is still found (and its absence is said once)")
+    calls: list[int] = []
+    srv = 610
+    rows = {10: SysProc(0, ARM - 5000, 1, 100 * MB, 50 * MB), SELF: SysProc(10, ARM - 300, 1, 100 * MB, 50 * MB),
+            srv: SysProc(10, ARM - 200, 1, 30000 * MB, 29000 * MB)}
+    snap = [{"pid": 10, "name": "explorer.exe", "exe": SR + r"\explorer.exe", "create_time": ARM - 5000},
+            {"pid": SELF, "name": "AgentStart.exe", "exe": r"C:\Apps\AgentStart\AgentStart.exe",
+             "create_time": ARM - 300},
+            {"pid": srv, "name": "python.exe", "exe": r"C:\Py\python.exe", "create_time": ARM - 200,
+             "proc": _CmdProc(["python.exe", r"serve\server.py", "--port", "8080"], calls)}]
+    cfg = {**CFG, "strata_dir": ""}                      # not under strata_dir, no provider pids: cmdline only
+    records: list[logging.LogRecord] = []
+
+    class Grab(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+    grab = Grab(level=logging.INFO)
+    lg = logging.getLogger("agent_start")
+    old_level = lg.level
+    lg.addHandler(grab)
+    lg.setLevel(logging.INFO)
+    try:
+        mw = MemWatcher(cfg, table_fn=lambda: dict(rows), avail_fn=lambda: (3000.0, TOTAL), self_pid=SELF)
+        mw.arm()
+        mw.begin(snap, 0.0)
+        p = mw._pass
+        check("found through its command line: the engine's RAM and private RAM are known",
+              p is not None and abs((p[2] or 0) - 30000) < 1 and abs((p[3] or 0) - 29000) < 1, str(p and p[2:]))
+        mw.decide(0.0)
+        for i in range(3):
+            mw.begin(snap, 3.0 * (i + 1))
+            mw.decide(3.0 * (i + 1))
+        check("the command line is read once per process, then cached", len(calls) == 1, str(len(calls)))
+        check("no 'not found' message while it is found",
+              not any("were not found" in r.getMessage() for r in records))
+
+        many = [{"pid": 700 + i, "name": "python.exe", "exe": rf"C:\Tools\t{i}\python.exe", "create_time": ARM - 50,
+                 "proc": _CmdProc(None, calls)} for i in range(12)]
+        rows2 = {**{k: v for k, v in rows.items() if k != srv},
+                 **{700 + i: SysProc(10, ARM - 50, 1, 10 * MB, 5 * MB) for i in range(12)}}
+        mw2 = MemWatcher(cfg, table_fn=lambda: dict(rows2), avail_fn=lambda: (3000.0, TOTAL), self_pid=SELF)
+        mw2.arm()
+        calls.clear()
+        records.clear()
+        base = [s for s in snap if s["pid"] != srv]
+        mw2.begin(base + many, 0.0)
+        check("at most CMDLINE_READS_PER_PASS command lines are read in one pass",
+              len(calls) == mem_watch.CMDLINE_READS_PER_PASS, str(len(calls)))
+        mw2.begin(base + many, 3.0)
+        mw2.begin(base + many, 6.0)
+        check("...the rest on later passes, each process once", len(calls) == 12, str(len(calls)))
+        said = [r for r in records if "were not found" in r.getMessage()]
+        check("engine not found: said once per arm, at INFO", len(said) == 1 and said[0].levelno == logging.INFO,
+              str([(r.levelname, r.getMessage()) for r in said]))
+        mw2.arm()
+        mw2.begin(base + many, 9.0)
+        check("...and once again after a new arm",
+              len([r for r in records if "were not found" in r.getMessage()]) == 2)
+        check("only python-like processes are asked for their command line",
+              all(n in mem_watch.CMDLINE_CANDIDATES for n in ("python", "pythonw")))
+    finally:
+        lg.removeHandler(grab)
+        lg.setLevel(old_level)
 
 
 # ----------------------------------------------------------------------------------------- 5. grouping/protection
