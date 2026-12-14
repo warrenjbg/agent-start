@@ -186,8 +186,9 @@ class FakeTray:
     instances: list = []
 
     def __init__(self, title, icon_png, on_open, on_toggle, on_quit, class_name="AgentStartTray", on_lost=None,
-                 on_switch=None, on_balloon_click=None):
+                 on_switch=None, on_balloon_click=None, on_end_session=None):
         self.title, self.icon_png, self.on_lost = title, icon_png, on_lost
+        self.on_end_session = on_end_session
         self.on_switch, self.on_balloon_click = on_switch, on_balloon_click
         self.models: list = []
         self.on_open, self.on_toggle, self.on_quit = on_open, on_toggle, on_quit
@@ -216,6 +217,46 @@ class FakeTray:
 
     def stop(self):
         self.stopped, self.is_running = True, False
+
+
+def test_session_end() -> None:
+    """Review finding: at logoff / shutdown the tray thread waits (bounded) for a save with no box, then the app
+    exits without stopping the engine."""
+    import threading
+    import tray as tray_mod
+    real = tray_mod.TrayIcon
+    tray_mod.TrayIcon = FakeTray
+    app, det, ep = U.new_app()
+    try:
+        app._no_tray = False
+        app._start_tray()
+        t = app.tray
+        check(pump_until(app, lambda: t is not None and t.status, 3) and t.on_end_session is not None,
+              "the tray gets the session-end handler")
+        U.to_active(app, ep)
+        pump(app, 0.2)
+        app._save_state_later("logoff_probe", 7)              # a debounced state.json write still waiting
+        app.metrics_worker.served_acc = 30.0
+        before = app.usage.totals().total.served_s
+        stops, waited = len(ep.stop_calls), []
+        real_box = main.messagebox.askyesnocancel
+        main.messagebox.askyesnocancel = lambda *a, **k: (_ for _ in ()).throw(AssertionError("a box at logoff"))
+        try:
+            th = threading.Thread(target=lambda: (t.on_end_session(False), waited.append(1)))
+            th.start()
+            check(pump_until(app, lambda: bool(waited), 4), "WM_QUERYENDSESSION: the tray thread's wait returns")
+            check(config_store.load_state().get("logoff_probe") == 7 and app._state_save_id is None,
+                  "the debounced state.json write is saved at once")
+            check(abs(app.usage.totals().total.served_s - before - 30.0) < 1e-6, "the unsaved serving time is saved")
+            check(not app._destroyed and app.state_name == "ACTIVE", "the query alone does not exit")
+            threading.Thread(target=t.on_end_session, args=(True,)).start()
+            check(pump_until(app, lambda: app._destroyed, 4), "WM_ENDSESSION: the app exits by itself")
+            check(len(ep.stop_calls) == stops, "...without stopping the engine and without a box")
+        finally:
+            main.messagebox.askyesnocancel = real_box
+    finally:
+        tray_mod.TrayIcon = real
+        close(app)
 
 
 def test_tray() -> None:
@@ -1267,7 +1308,7 @@ def run() -> int:
     main._toast_worker = _fake_toast             # never show real Windows toasts from the tests
     tmp = Path(tempfile.mkdtemp(prefix="as_extras_"))
     try:
-        for fn, args in ((test_tool_gap, ()), (test_tray, ()), (test_update_offer, ()),
+        for fn, args in ((test_tool_gap, ()), (test_tray, ()), (test_session_end, ()), (test_update_offer, ()),
                          (test_first_start_auto, (tmp,)), (test_first_start_search, (tmp,)), (test_reopen_switch, ()),
                          (test_game_alert_and_tray_models, (tmp,)), (test_settings_switches, ()),
                          (test_review_fixes, ()), (test_v181_review, ()), (test_memory_trigger, ()),

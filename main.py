@@ -504,6 +504,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self.after(50, self._dark_caption)
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self.on_close_request)
+        self.protocol("WM_SAVE_YOURSELF", self._end_session_save)   # Tk on WM_QUERYENDSESSION (no tray icon)
         self._build_ui()
         self._set_status("Checking what is running…")
         self._apply_state()

@@ -9,6 +9,7 @@ before the app starts the tray).
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 import config_store
@@ -16,6 +17,8 @@ from app_consts import ACTIVE, APP_TITLE, ERROR, IDLE
 from metrics_store import context_visible
 
 log = logging.getLogger("agent_start")
+
+END_SESSION_WAIT_S = 3.0                 # logoff / shutdown: the tray thread waits this long for the save
 
 
 class AppTray:
@@ -36,7 +39,8 @@ class AppTray:
             t = tray_mod.TrayIcon(APP_TITLE, icon, on_open=lambda: post(self.show_window),
                                   on_toggle=lambda: post(self._tray_toggle), on_quit=lambda: post(self.quit_app),
                                   on_lost=lambda: post(self._tray_lost),
-                                  on_switch=lambda key: post(self._tray_switch, key))
+                                  on_switch=lambda key: post(self._tray_switch, key),
+                                  on_end_session=self._on_end_session)
             self.tray = t                          # X keeps quitting until the icon is really there (is_running)
             t.start_async(lambda ok: post(self._tray_started, t, ok))
         except Exception:  # noqa: BLE001
@@ -108,6 +112,39 @@ class AppTray:
                 t.set_models(models if len(models) >= 2 else None, cur, mkey[2])
         except Exception:  # noqa: BLE001
             log.debug("tray sync failed", exc_info=True)
+
+    def _on_end_session(self, final: bool) -> None:
+        """TRAY THREAD: Windows is logging off or shutting down (or Restart Manager closes the app). Saves what is
+        not on disk yet - no box, nothing asked - and waits for it at most END_SESSION_WAIT_S, because Windows ends
+        the process soon after this returns. The engine is not stopped: Windows ends it too."""
+        done = threading.Event()
+        self.post(self._end_session_save, done, final)
+        if not done.wait(END_SESSION_WAIT_S):
+            log.warning("session end: nothing saved within %.0f s", END_SESSION_WAIT_S)
+
+    def _end_session_save(self, done: threading.Event | None = None, final: bool = False) -> None:
+        """Tk thread: the non-interactive save at the session end (also Tk's WM_SAVE_YOURSELF when there is no
+        tray icon): the usage history and a debounced state.json write. final: then exit quietly, unless a
+        message box is up or an update is installing (the session end takes the app down anyway)."""
+        try:
+            if self._state_save_id is not None:
+                self.after_cancel(self._state_save_id)
+                self._state_save_id = None
+            pending, self._state_pending = dict(self._state_pending), {}
+            if pending:
+                config_store.save_state(pending)
+            if self.usage is not None:
+                self.metrics_worker.flush_served(self.usage)
+                self.usage.flush()
+            log.info("session end: usage history and settings saved")
+        except Exception:  # noqa: BLE001
+            log.exception("session end: save failed")
+        finally:
+            if done is not None:
+                done.set()                       # the tray thread returns to Windows now
+        if final and not self._destroyed and not self._box_open and not self.updates.installing:
+            log.info("session end: exiting without stopping %s (Windows ends it)", self.engine.name)
+            self.post(self._finish_exit)
 
     def _tray_switch(self, bat_path: str) -> None:
         """Tray menu > Switch model: the same as the ⇄ menu (asks first while a reply runs)."""
