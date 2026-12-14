@@ -47,7 +47,8 @@ Subagents must NOT edit files they don't own. If a contract is insufficient, say
 ## Strata facts (verified against Strata 0.2.10 `serve/server.py`)
 - Launch = `config["launch_cmd"]` (body of `run-swift-iq3_s.bat` minus `--open`), cwd = `config["strata_dir"]`.
 - `GET /health` → 200 `{"status":"ok","loaded":bool,"model":str,...,"service":"strata"}`.
-  `GET /v1/models` → 200 `{"data":[{"id":...}]}`. Server root = `config_store.server_root(endpoint_url)`.
+  `GET /v1/models` → 200 `{"data":[{"id":...}]}`. Server root = `http://127.0.0.1:<port>` (`metrics_worker.loopback_root`); identity, health, unload and
+  metrics requests never use `endpoint_url`, and auth headers are dropped for any host other than 127.0.0.1.
 - `POST /unload` and `POST /load` both exist. Both require header `Content-Type: application/json`, a body (send
   `{}` with Content-Length), and NO `Origin` header. `/unload` → 200 `{"status":...}`, or **409**
   `{"status":"busy"}` when a turn is running; `/unload?wait=<s>` waits up to s s for the turn. `/load` → 200
