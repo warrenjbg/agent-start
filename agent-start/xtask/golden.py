@@ -683,6 +683,69 @@ def metrics_store():
     return data
 
 
+# --- config_store -------------------------------------------------------------------------------------------------
+
+@generator
+def config_store():
+    import config_store as cs
+
+    files: list[bytes] = [
+        (ROOT / "config.default.json").read_bytes(),
+        b"{}", b"{}\n", b"\xef\xbb\xbf{\"port\": 9931}", b"{\r\n  \"port\": 9931,\r\n  \"x\": [1, 2]\r\n}\r\n",
+        b"[1]", b"null", b"5", b"\"x\"", b"", b"{nope", b"{\"a\": 1,}", b"{\"a\": \xff}", b"\xef\xbb\xbf",
+        "{\"name\": \"\u00e9\u4e2d\U0001f600\", \"esc\": \"\\u00e9\\ud83d\\ude00\\/\\b\\f\\n\\r\\t\\u0001\\u001f\"}"
+        .encode("utf-8"),
+        "{\"raw\": \"\x7f\u2028\u00a0 \"}".encode("utf-8"),
+        b"{\"f\": [0.1, 1.0, -0.0, 1e16, 1E-7, 1.5e300, 1e400, -1e400, 2.675, 100.0, 123456789.123456789]}",
+        b"{\"i\": [0, -0, 12345678901234567890123, -5, 9223372036854775808]}",
+        b"{\"n\": NaN, \"p\": Infinity, \"m\": -Infinity}",
+        b"{\"a\": 1, \"b\": 2, \"a\": 3}", b"{\"x\": {\"a\": 1, \"b\": 2, \"a\": 3}}",
+        b"{\"port\": \"9931\", \"game_dirs\": [], \"user_whitelist\": {\"x\": {\"y\": [[], {}, [{}]]}}}",
+        b"{\"t\": true, \"f\": false, \"z\": null, \"s\": \"\"}",
+        b"{\"lone\": \"\\ud800\"}",
+        b"{\"tab\": \"a\tb\"}",
+        b"  \t\r\n{\"ws\"  :  [ 1 ,2 ] }  \n\n",
+        b"{\"a\": 1} x",
+        b"{\"deep\": [[[[[[[[[[\"x\"]]]]]]]]]]}",
+        b"{\"q\": \"\\\"quoted\\\" \\\\ back\"}",
+        b"{\"k\\u00e9y\": 1, \"\": 2}",
+        b"{\"num\": 01}",
+        b"{\"num\": 1.}",
+        b"{\"num\": -}",
+    ]
+
+    def change(cfg):
+        cfg["port"] = 9931
+        cfg.pop("user_whitelist", None)
+        cfg["new_key"] = ["\u00e9\x01\"", 0.1, None]
+
+    data = {"files": [], "server_root": [], "temp_names": []}
+    with tempfile.TemporaryDirectory() as d:
+        for n, raw in enumerate(files):
+            p = Path(d) / f"c{n}.json"
+            q = Path(d) / f"s{n}.json"
+            p.write_bytes(raw)
+            try:
+                cs.save_config(cs.load_config(p), q)
+                saved = q.read_bytes().hex()
+            except Exception:  # noqa: BLE001 - any failure: the Rust side must fail too
+                saved = None
+            try:
+                cs.update(change, path=p)
+                updated = p.read_bytes().hex()
+            except Exception:  # noqa: BLE001
+                updated = None
+                assert p.read_bytes() == raw
+            data["files"].append({"in": raw.hex(), "saved": saved, "updated": updated})
+    for u in ["http://127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1/", "http://h:1", "http://h:1/v1//", "/v1", "",
+              "http://h/v10", "http://h/V1"]:
+        data["server_root"].append([u, cs.server_root(u)])
+    for nm in [".config-abcdefgh.json", ".config-ab_d1234.json", ".config-ABCDEFGH.json", ".config-dir1234.json",
+               ".config-dir12345.json", "config-abcdefgh.json", ".config-abcdefgh.json.bak", ".config-abcdefg\u00e9.json"]:
+        data["temp_names"].append([nm, bool(cs.CONFIG_TEMP_RE.fullmatch(nm))])
+    return data
+
+
 def load_plugins() -> None:
     """Generators kept in their own file: xtask/golden_<module>.py defining NAME and generate() -> data."""
     import importlib.util
