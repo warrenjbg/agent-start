@@ -15,3 +15,8 @@ config.json
 tests/.prompts/
 tests/*.txt
 tests/real_handles.json
+# run from source, the app keeps its data next to the code (config.json and state.json are above)
+usage.json
+usage.json.*.bad
+.usage-*.tmp
+.config-*.json
