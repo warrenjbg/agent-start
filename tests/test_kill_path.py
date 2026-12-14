@@ -508,6 +508,15 @@ def t_own_spawn_silent() -> None:
     check(len(workers) == 1, "...and the stop worker runs")
     m._state = "idle"
 
+    # our own spawn hung while ANOTHER program holds the port: ours is ended, the other listener is not touched
+    other = server(200, script=r"C:\Other\serve\server.py")
+    m2 = mgr()
+    m2._spawn_proc = sp
+    spy2 = Spy(m2, root=other, unload="unavailable", listening=True)
+    res2 = run_stop(m2)
+    check(spy2.killed == [["python.exe:100"]],
+          f"hung own spawn + another program on the port: ours is ended, the other is not ({spy2.killed})")
+
     root, foreign = m._locate_root(fallback=True)
     check(root is sp and foreign is None, "the stop finds our own spawn although the port is silent")
     spy = Spy(m, root=sp, unload="unavailable", listening=False)

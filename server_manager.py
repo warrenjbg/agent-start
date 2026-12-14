@@ -948,6 +948,21 @@ class EndpointManager:
 
     def _do_stop(self, result: dict, force: bool) -> None:
         root, foreign = self._locate_root(fallback=True)
+        if (foreign or (root is not None and not self._verified_engine(root))) and self._our_spawn_alive():
+            # the server THIS app started is hung while another program holds the port: end ours (identity =
+            # pid + create time of our own Popen) and leave the other listener alone
+            sp = self._spawn_proc
+            assert sp is not None
+            killed, errors = self._kill(self._kill_targets(sp))
+            result["killed_pids"] = killed
+            result["unload"] = "unavailable"
+            result["port_released"] = not self.is_running()
+            result["ok"] = not errors
+            if errors:
+                result["error"] = "; ".join(errors)
+            log.warning("stopped this app's own hung %s; port %s is held by another program (%s)",
+                        self._engine.name, self._port, foreign or self._unverified_msg(self._port, root))
+            return
         if foreign:
             result["error"] = foreign
             return
