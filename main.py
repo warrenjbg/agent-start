@@ -2280,9 +2280,9 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         def work() -> None:
             err, held = None, None
             try:
-                disk = config_store.load_config()         # re-read: keep whatever else changed on disk
-                self.engine.apply_launcher(disk, info)
-                config_store.save_config(disk)
+                # one locked load -> change -> save: a save by another thread in between is kept, not overwritten
+                # config_store.update added in the storage branch
+                config_store.update(lambda disk: self.engine.apply_launcher(disk, info))
             except Exception as exc:  # noqa: BLE001
                 log.exception("saving the launcher failed")
                 err = f"Save failed: {exc}"

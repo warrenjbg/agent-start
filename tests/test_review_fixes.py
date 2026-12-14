@@ -456,6 +456,40 @@ def test_dialog_does_not_hide_a_dead_engine() -> None:
         app.destroy()
 
 
+def test_launcher_save_is_one_locked_update() -> None:
+    """Review finding: saving a launcher did load -> change -> save of config.json by hand, so a save by another
+    thread in between was overwritten. It now goes through config_store.update (one locked step), on a worker."""
+    app, det, ep = U.new_app()
+    calls: list = []
+    got: list = []
+    had = hasattr(config_store, "update")
+    real_update = getattr(config_store, "update", None)
+
+    def update(fn, **k):
+        disk = {"other_key": "kept"}
+        fn(disk)
+        calls.append((disk, threading.current_thread().name))
+        return disk
+    config_store.update = update
+    info = SimpleNamespace(path="run-x.bat", file_name="run-x.bat")
+    try:
+        app.engine.apply_launcher = lambda d, i: d.update(launcher_bat=i.path)
+        app._launcher_saved = lambda *a: got.append(a)
+        app.save_launcher(info, lambda err: None)
+        check(U.pump_until(app, lambda: bool(got), 3.0), "the save reports back")
+        check(len(calls) == 1 and calls[0][0] == {"other_key": "kept", "launcher_bat": "run-x.bat"}
+              and calls[0][1] != "MainThread", f"one config_store.update, on a worker, keeps the other keys ({calls})")
+        check(got and got[0][1] is None, f"no error ({got[:1]})")
+    finally:
+        if had:
+            config_store.update = real_update
+        else:
+            del config_store.update
+        del app.engine.apply_launcher
+        del app._launcher_saved
+        app.destroy()
+
+
 # ------------------------------------------------------------------------------------------------ sweep dialog
 def test_sweep_dialog_clicks() -> None:
     app, det, ep = U.new_app()
@@ -489,7 +523,8 @@ def run() -> int:
               test_switch_waits_for_pending_stop, test_switch_restarts_after_reopen,
               test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen,
               test_system_reads_off_the_tk_thread, test_cancel_start_waits_for_the_arm,
-              test_dialog_does_not_hide_a_dead_engine, test_sweep_dialog_clicks):
+              test_dialog_does_not_hide_a_dead_engine, test_launcher_save_is_one_locked_update,
+              test_sweep_dialog_clicks):
         print(f"-- {t.__name__}")
         try:
             t()
