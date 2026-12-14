@@ -35,6 +35,7 @@ from .base import (
     dir_prefix,
     explicit_port,
     path_under,
+    wide_dir,
 )
 
 if TYPE_CHECKING:
@@ -126,6 +127,16 @@ def strata_scripts(proc: "psutil.Process") -> list[str]:
     return out
 
 
+def identity_prefix(cfg: Mapping[str, Any]) -> str:
+    """dir_prefix(strata_dir) for the identity rules ("lies under the Strata folder"), or '' when strata_dir is
+    empty or far too wide to prove anything (a drive root, the user profile, Program Files: base.wide_dir) - with
+    C:\\ as strata_dir, "under strata_dir" would be every program on the drive."""
+    sdir = str(cfg.get("strata_dir") or "").strip()
+    if not sdir or wide_dir(sdir):
+        return ""
+    return dir_prefix(sdir)
+
+
 class TunedLaunch:
     """A Strata launcher plus the user's context / vision choice for it (Settings). Everything else is the
     launcher's own (path, file_name, model_name, summary(), ...)."""
@@ -150,17 +161,22 @@ class StrataEngine(Engine):
         CAP_REQUEST_HISTORY, CAP_REQUEST_END, CAP_RAM_MODES,
     })
 
+    def __init__(self) -> None:
+        import load_progress                      # lazy: an engine module imports only engines.base at load time
+        # the furthest load phase reached so far: the bar never goes back when a phase line scrolls out of the
+        # 64 KB log tail; a new start (elapsed_s going back to 0) begins again by itself
+        self._progress = load_progress.PhaseTracker()
+
     # ------------------------------------------------------------------ identity (stop path)
     def is_server_process(self, name: str | None, cmdline: list[str] | None) -> bool:
         return is_strata_cmd(name, cmdline)
 
     def verified_by_process(self, proc: "psutil.Process", cfg: Mapping[str, Any]) -> bool:
-        prefix = dir_prefix(cfg.get("strata_dir"))
+        prefix = identity_prefix(cfg)
         return bool(prefix) and any(path_under(s, prefix) for s in strata_scripts(proc))
 
     def claims_port(self, cmdline: list[str], port: int, cfg: Mapping[str, Any]) -> bool:
-        sdir = str(cfg.get("strata_dir") or "")
-        sdir_n = os.path.normcase(os.path.abspath(sdir)).rstrip(os.sep) + os.sep if sdir else ""
+        sdir_n = identity_prefix(cfg)
         port_ok = explicit_port(cmdline) == port
         in_dir = bool(sdir_n) and any(os.path.normcase(os.path.abspath(str(t).strip('"'))).startswith(sdir_n)
                                       for t in cmdline[1:] if str(t).casefold().endswith(".py"))
@@ -177,14 +193,15 @@ class StrataEngine(Engine):
 
     def protects_process(self, cmdline: Iterable[str] | None, exe: str | None, cfg: Mapping[str, Any]) -> bool:
         """Loose on purpose (sweep protection only): the joined cmdline mentions serve\\server.py, or the exe
-        lives under strata_dir."""
+        lives under strata_dir - unless strata_dir is far too wide to say anything (a drive root, the profile:
+        wide_dir), where only the cmdline counts (the server's own tree stays protected as its descendants)."""
         if cmdline:
             try:
                 if SERVER_MARK in os.path.normcase(" ".join(str(c) for c in cmdline)):
                     return True
             except TypeError:
                 pass
-        prefix = dir_prefix(cfg.get("strata_dir"))
+        prefix = identity_prefix(cfg)
         if not exe or not prefix:
             return False
         try:
@@ -193,24 +210,32 @@ class StrataEngine(Engine):
             return False
 
     def owns_child(self, proc: "psutil.Process", cfg: Mapping[str, Any]) -> bool:
-        """engine\\strata.exe, strata-vision.exe, the venv python: an exe under strata_dir."""
-        prefix = dir_prefix(cfg.get("strata_dir"))
+        """Strata's own helpers, by the install's layout: any exe under strata_dir\\engine (strata.exe, its
+        siblings), a strata*.exe anywhere under strata_dir (strata-vision.exe), a python interpreter under
+        strata_dir (the venv's). Nothing else under strata_dir (a tool the user keeps there), and nothing at all
+        when strata_dir is too wide to mean anything (wide_dir: a drive root, the profile)."""
+        prefix = identity_prefix(cfg)
         if not prefix:
             return False
         try:
             exe = proc.exe() or ""
         except Exception:  # noqa: BLE001 - psutil.Error / OSError: unknown exe = not ours
             exe = ""
-        return bool(exe) and path_under(exe, prefix)
+        if not exe or not path_under(exe, prefix):
+            return False
+        if path_under(exe, prefix + "engine" + os.sep):
+            return True
+        base = os.path.basename(exe.strip('"')).casefold()
+        return (base.startswith("strata") and base.endswith(".exe")) or _is_python_exe(base)
 
     def launcher_process(self, root: "psutil.Process", cfg: Mapping[str, Any]) -> "psutil.Process | None":
-        """cmd.exe /c "<strata_dir>\\run-*.bat" (or the configured launcher .bat) that launched `root`, else None."""
-        sdir = str(cfg.get("strata_dir") or "").strip()
+        """cmd.exe /c "<strata_dir>\\run-*.bat" (or the configured launcher .bat) that launched `root`, else None.
+        A strata_dir too wide to mean anything (wide_dir) only allows the configured launcher .bat."""
+        prefix = identity_prefix(cfg) or None
         bat = str(cfg.get("launcher_bat") or "").strip()
         own_bat = os.path.normcase(os.path.abspath(bat)) if bat and os.path.isabs(bat) else None
-        if not sdir and own_bat is None:
+        if prefix is None and own_bat is None:
             return None
-        prefix = os.path.normcase(os.path.abspath(sdir)) + os.sep if sdir else None
         try:
             par = root.parent()
             if par is None or par.create_time() > root.create_time():
@@ -317,13 +342,18 @@ class StrataEngine(Engine):
 
     def auto_launch(self, found: list[Any], cfg: Mapping[str, Any]) -> Any:
         """One Strata install on this PC with exactly one launcher (one model) that can be read: use it. Several
-        launchers are several models: the user picks."""
+        launchers are several models: the user picks. The launcher was FOUND, not picked, so it must also pass
+        strata_finder.vet_launcher (the strict parse, its files exist, and the trust check: owned by this user /
+        Administrators / SYSTEM, nobody else can change it, a real Python); otherwise nothing is set up by itself."""
         try:
             if len(found) != 1 or len(list(getattr(found[0], "launchers", None) or [])) != 1:
                 return None
             path = self.preferred_launcher(found[0])
-            return self.read_launcher(path) if path else None
-        except Exception:  # noqa: BLE001 - LaunchError (a launcher that cannot be used) included: the user picks
+            if not path:
+                return None
+            import strata_finder                      # lazy: engines must not import app modules at load time
+            return strata_finder.vet_launcher(path)
+        except Exception:  # noqa: BLE001 - LauncherError (untrusted / unusable launcher) included: the user picks
             return None
 
     # launcher files: run-*.bat in the Strata folder (launcher_bat parses them; they are never executed)
@@ -416,8 +446,7 @@ class StrataEngine(Engine):
         return LaunchPlan(cmd=cmd, cwd=plan.cwd, env=dict(plan.env))
 
     def load_progress(self, log_text: str, elapsed_s: float, expected_s: float | None) -> tuple[str, float, str | None]:
-        import load_progress
-        return load_progress.parse(log_text, elapsed_s, expected_s)
+        return self._progress.parse(log_text, elapsed_s, expected_s)
 
     @staticmethod
     def config_path(cfg: Mapping[str, Any]) -> str | None:

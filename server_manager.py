@@ -20,6 +20,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from ctypes import wintypes
 from pathlib import Path
@@ -28,7 +29,7 @@ from typing import Callable
 import psutil
 
 import config_store
-from config_store import LOG_DIR, load_config, server_root
+from config_store import LOG_DIR, load_config
 from engines import get_engine
 from engines.base import (
     CAP_LAUNCHER_FILES,
@@ -48,6 +49,7 @@ from engines.base import explicit_port as _explicit_port  # noqa: F401
 from engines.base import norm_name as _norm_name
 from engines.base import path_under as _path_under  # noqa: F401
 from engines.strata import is_strata_cmd as _is_strata_cmd  # noqa: F401  (tests pin the strict Strata rule)
+from reopen import child_env
 
 log = logging.getLogger("agent_start")
 
@@ -56,6 +58,7 @@ _HEALTH_TIMEOUT_S = 2.0
 _PROBE_TIMEOUT_S = 1.0
 _PROBE_MIN_INTERVAL_S = 5.0
 _PROBE_VALID_S = 10.0
+_LOOPBACK = "127.0.0.1"                 # the only host the supervisor itself ever talks to
 _SIO_TCP_INITIAL_RTO = 0x98000011
 _RTO_PARAMS = struct.pack("<HBx", 0xFFFF, 0xFE)   # TCP_INITIAL_RTO_UNSPECIFIED_RTT, ..._NO_SYN_RETRANSMISSIONS
 
@@ -159,7 +162,11 @@ class EndpointManager:
 
     @property
     def _root_url(self) -> str:
-        return server_root(str(self._cfg.get("endpoint_url") or f"http://127.0.0.1:{self._port}/v1"))
+        """Where the supervisor's own requests go: ALWAYS 127.0.0.1 on the configured port, the port is_running()
+        and the process search look at. Never endpoint_url (what clients such as Hermes are told): a mismatched or
+        remote endpoint_url would let another server's answer 'prove' the local process, and would carry the API
+        key off this PC."""
+        return f"http://{_LOOPBACK}:{self._port}"
 
     def _timeout_cfg(self, key: str, default: float) -> float:
         try:
@@ -178,7 +185,7 @@ class EndpointManager:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 _no_syn_retries(s)
                 s.settimeout(0.2)
-                return s.connect_ex(("127.0.0.1", self._port)) == 0
+                return s.connect_ex((_LOOPBACK, self._port)) == 0
         except OSError:
             return False
 
@@ -203,7 +210,9 @@ class EndpointManager:
             if self._state == "stopping":
                 return False
             cancelling = self._state == "starting"
-            if not cancelling and not self.is_running():
+            # our own spawn counts as running even when it does not listen (hung, closed its socket): it holds
+            # memory, and only a stop can end it
+            if not cancelling and not self.is_running() and not self._our_spawn_alive():
                 return False
             if cancelling:
                 self._abort.set()
@@ -310,6 +319,10 @@ class EndpointManager:
         if method == "POST":
             data = b"{}"
             headers = {"Content-Type": "application/json", "Content-Length": str(len(data))}
+        if extra_headers and urllib.parse.urlsplit(url).hostname != _LOOPBACK:
+            # belt and braces (_root_url is loopback): the engine's headers (an API key) never leave this PC
+            log.warning("not sending the %s request headers to a host that is not %s", self._engine.name, _LOOPBACK)
+            extra_headers = None
         headers.update(extra_headers or {})
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
@@ -564,8 +577,9 @@ class EndpointManager:
                          probe: bool = True) -> bool:
         """Kill/unload-grade identity for a process _locate_root() matched by cmdline: the server we spawned,
         OR the engine proves it from process facts (Strata: its serve\\server.py lives under strata_dir), OR
-        the port's own answer identifies the engine (Strata: GET /health says service == 'strata').
-        A different project's look-alike on the port passes none of these."""
+        the port's own answer identifies the engine (Strata: GET /health says service == 'strata') - that last
+        one only for an engine whose answer is its alone (probe_proves_identity: not llama.cpp, whose server
+        other apps bundle). A different project's look-alike on the port passes none of these."""
         if self._is_own_spawn(root):
             return True
         try:
@@ -573,12 +587,28 @@ class EndpointManager:
                 return True
         except Exception:  # noqa: BLE001 - unknown = not verified
             log.exception("engine verification failed")
+        if not self._probe_proves_identity():
+            return False                         # its answer only says "a server of this kind is ready"
         if state is None and probe:
             state = self._probe()
         return state is not None and state.is_engine
 
+    def _probe_proves_identity(self) -> bool:
+        try:
+            return self._engine.probe_proves_identity is True
+        except Exception:  # noqa: BLE001 - unknown = the answer proves nothing
+            return False
+
     def _not_engine_msg(self, port: int, proc: psutil.Process) -> str:
         return f"port {port} held by {_proc_label(proc)} (pid {proc.pid}), not {self._engine.name}"
+
+    def _unverified_msg(self, port: int, proc: psutil.Process) -> str:
+        """A server process of this engine holds the port, but it is not proven to be the user's own."""
+        try:
+            what = str(self._engine.unverified_text() or "") or f"not {self._engine.name}"
+        except Exception:  # noqa: BLE001
+            what = f"not {self._engine.name}"
+        return f"port {port} held by {_proc_label(proc)} (pid {proc.pid}), {what}"
 
     def _launcher_cmd(self, root: psutil.Process) -> psutil.Process | None:
         """The wrapper process that launched `root` and ends with it (Strata: cmd.exe /c "...\\run-*.bat"), as
@@ -713,9 +743,15 @@ class EndpointManager:
             self._fire(on_error, msg)
 
     def _do_start(self, abort: threading.Event) -> tuple[str, str] | None:
+        name = self._engine.name
+        sp = self._spawn_proc
+        if self._our_spawn_alive() and sp is not None and not self.is_running():
+            # the server this app started earlier is still alive but does not answer: a second one would only
+            # fight it for the port and the memory
+            return "error", (f"{name} started earlier (pid {sp.pid}) is still running but not answering on port "
+                             f"{self._port} · turn it off first")
         if self.is_running():
             return self._adopt(abort)
-        name = self._engine.name
         try:
             plan = self._engine.plan_launch(self._cfg)
             program = str(plan.cmd[0]) if plan.cmd else ""
@@ -729,7 +765,7 @@ class EndpointManager:
             # whatever the engine planned: never hand a .bat/.cmd/script to CreateProcess (it runs via cmd.exe)
             return "error", f"launch command is not an existing .exe: {cmd[0] if cmd else '(empty)'}"
         log_path = self._new_log_path()
-        env = dict(os.environ)
+        env = child_env()                  # ours minus the venv / PyInstaller variables (see reopen.child_env)
         env.update({str(k): str(v) for k, v in (plan.env or {}).items()})
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         with self._lock:
@@ -802,8 +838,10 @@ class EndpointManager:
         timeout = self._timeout_cfg("ready_timeout_s", 180)
         deadline = time.monotonic() + timeout
         with self._lock:
-            self._spawn_proc = None
-            self._popen = None
+            ours = self._our_spawn_alive()          # the port is our own earlier spawn's: it stays ours
+            if not ours:
+                self._spawn_proc = None
+                self._popen = None
         while True:
             if abort.is_set():
                 return None
@@ -828,7 +866,7 @@ class EndpointManager:
                     model = self._fetch_model_id(h)
                     with self._lock:
                         self._model_id = model
-                        self._adopted = True
+                        self._adopted = not ours
                     self._prime_probe(model)
                     return "ready", ""
             if time.monotonic() >= deadline:
@@ -883,7 +921,9 @@ class EndpointManager:
             result["killed_pids"] = killed
             result["port_released"] = self._wait_port_released(self._timeout_cfg("stop_timeout_s", 20))
         else:
-            # nothing spawned (still validating, or adopting an external server we never kill)
+            # nothing of ours alive: the start was still validating, or it was adopting a server that already ran
+            # before it (not ours: a cancelled start leaves that one as it was; Turn off can still stop it once
+            # verified). Our own spawn, even one an adopt kept, was handled above.
             result["port_released"] = not self.is_running()
         with self._lock:
             self._spawn_proc = None
@@ -901,8 +941,9 @@ class EndpointManager:
             return
         if root is not None and not self._verified_engine(root):
             # a look-alike (Strata: a python running SOME serve\\server.py that is not under strata_dir and whose
-            # /health is not Strata): never unload or kill it
-            result["error"] = self._not_engine_msg(self._port, root)
+            # /health is not Strata; llama.cpp: a llama-server.exe this app did not start that is not the
+            # configured program on the configured port, e.g. one another app bundles): never unload or kill it
+            result["error"] = self._unverified_msg(self._port, root)
             result["port_released"] = not self.is_running()
             log.warning("stop refused: %s", result["error"])
             return
@@ -911,8 +952,9 @@ class EndpointManager:
         avail_before = _avail_mb()
         if root is None:
             # No engine process found for the port (listener PID hidden / not ours). Only talk to the port if
-            # its own answer says it IS the engine - never send an unload to an unidentified service.
-            if not self._probe().is_engine:
+            # its own answer says it IS the engine - never send an unload to an unidentified service, nor to one
+            # whose answer cannot tell the user's server from another app's (probe_proves_identity).
+            if not (self._probe_proves_identity() and self._probe().is_engine):
                 result["unload"] = "unavailable"
                 result["port_released"] = not self.is_running()
                 result["ok"] = result["port_released"]

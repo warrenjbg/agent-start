@@ -299,14 +299,26 @@ def test_synthetic() -> None:
     apps = by_pid(build_apps(procs2, ctx(tree_protected=detector.TREE_PROTECTED | {"brave"})))
     check("whitelisted root + its descendants protected", not apps)
 
-    # (d) Rule C: system-protected member excluded, its descendants still members
+    # (d) Rule C: a system-protected member is excluded AND the walk stops there. Changed on purpose (review fix):
+    # its descendants used to stay members (402 here), so an explorer.exe an app opened brought along every
+    # program started from that window.
     procs = {400: P(400, "tool.exe", 0, 10, rss_mb=900),
              401: P(401, "conhost.exe", 400, 11, rss_mb=500, exe="C:\\Windows\\System32\\conhost.exe"),
              402: P(402, "sub.exe", 401, 12, rss_mb=200)}
-    apps = by_pid(build_apps(procs, ctx()))
-    check("Rule C: conhost excluded from members and RAM, grandchild kept",
-          400 in apps and set(apps[400].member_pids) == {400, 402} and apps[400].ram_mb == 1100.0,
+    apps = by_pid(build_apps(procs, ctx(windows={400: [1]})))       # 900 MB alone: a candidate by its window
+    check("Rule C: conhost excluded from members and RAM, and nothing below it is a member",
+          400 in apps and set(apps[400].member_pids) == {400} and apps[400].ram_mb == 900.0,
           str(apps.get(400)))
+    procs = {1: P(1, "explorer.exe", 0, 1, exe="C:\\Windows\\explorer.exe"),
+             500: P(500, "editor.exe", 1, 10, rss_mb=900),
+             501: P(501, "explorer.exe", 500, 11, exe="C:\\Windows\\explorer.exe"),          # "open folder"
+             502: P(502, "word.exe", 501, 12, rss_mb=3000, exe="C:\\Office\\word.exe"),     # started from it
+             503: P(503, "helper.exe", 500, 13, rss_mb=100)}
+    apps = by_pid(build_apps(procs, ctx(windows={500: [1], 502: [2]})))
+    check("an app's explorer.exe child ends the walk: what was started from it is not the app's",
+          500 in apps and set(apps[500].member_pids) == {500, 503} and 502 not in apps[500].member_pids,
+          str({k: v.member_pids for k, v in apps.items()}))
+    check("...it is its own candidate instead", 502 in apps and apps[502].member_pids == [502])
     # SystemRoot root not a candidate, but its children are (UWP under svchost)
     procs = {500: P(500, "svchost.exe", 0, 1, exe="C:\\Windows\\System32\\svchost.exe"),
              501: P(501, "weird.exe", 0, 1, rss_mb=3000, exe="C:\\Windows\\weird.exe"),
@@ -395,6 +407,63 @@ def test_synthetic() -> None:
     check("norm strips one .exe", norm("Foo.EXE.exe") == "foo.exe" and norm("Code - Insiders.exe") == "code - insiders")
 
 
+# ----------------------------------------------------------------------------------------- 2b. seen members
+
+class _P:
+    """A stand-in member: only pid and create_time() are read by _only_seen (nothing is closed here)."""
+
+    def __init__(self, pid: int, ct: float) -> None:
+        self.pid, self._ct = pid, ct
+
+    def create_time(self) -> float:
+        return self._ct
+
+
+def test_seen_members() -> None:
+    section("2b. a real sweep keeps only the members the shown scan had (pure: nothing is closed)")
+
+    def app(pid: int, members: list, hwnds: list[int]) -> App:
+        return App(root=members[0], create_time=members[0].create_time(), members=list(members), hwnds=list(hwnds),
+                   pid=pid, name=f"app{pid}.exe", member_count=len(members), member_pids=[m.pid for m in members])
+
+    class Seam(ProcessDetector):
+        def __init__(self) -> None:
+            super().__init__({"user_whitelist": []})
+            self.apps: list[App] = []
+
+        def _scan_apps(self) -> list[App]:
+            return list(self.apps)
+
+    d = Seam()
+    try:
+        d.apps = [app(10, [_P(10, 100.0), _P(11, 101.0)], [7001])]
+        d.scan_killable_processes()
+        # the tree changed after the dialog was shown: a new child, a reused pid, a new window
+        later = app(10, [_P(10, 100.0), _P(11, 101.0), _P(12, 300.0), _P(13, 400.0)], [7001, 7002])
+        reused = app(10, [_P(10, 100.0), _P(11, 999.0)], [7001])
+        res: dict = {"failed": []}
+        got = d._only_seen([later], res)
+        check("members that joined after the scan are dropped",
+              len(got) == 1 and got[0].member_pids == [10, 11] and got[0].member_count == 2 and not res["failed"],
+              str(got and got[0].member_pids))
+        check("...and so are windows the scan did not have", got and got[0].hwnds == [7001])
+        got = d._only_seen([reused], res)
+        check("a member pid reused by another process (other create time) is dropped", got[0].member_pids == [10])
+        stranger = app(20, [_P(20, 200.0)], [])
+        res = {"failed": []}
+        check("an app the shown scan did not list is not closed at all",
+              d._only_seen([stranger], res) == [] and res["failed"]
+              and res["failed"][0]["error"] == "not in the list that was shown")
+        res = {"failed": []}
+        check("same root pid, other create time: not the app that was shown",
+              d._only_seen([app(10, [_P(10, 555.0)], [])], res) == [] and len(res["failed"]) == 1)
+        d.apps = []
+        d.scan_killable_processes()
+        check("a new scan replaces what was shown", d._only_seen([later], {"failed": []}) == [])
+    finally:
+        d.close()
+
+
 # ----------------------------------------------------------------------------------------- 3. real kill
 
 class OneChildDetector(ProcessDetector):
@@ -451,6 +520,14 @@ def test_real_kill() -> None:
             r = det.sweep_processes(dry_run=True)
             check("dry_run on seam lists child, kills nothing", r["names"] == [members[0].name()]
                   and r["candidates"] == 1 and all(m.is_running() for m in members))
+            # Changed on purpose (review fix): a real sweep closes only what scan_killable_processes() showed.
+            # Before, this sweep closed the child with no scan in between.
+            r = det.sweep_processes(dry_run=False, targets=[(members[0].pid, ct + 0.005)])
+            check("no scan shown yet => nothing closed, reported as not shown",
+                  r["closed_apps"] == [] and all(m.is_running() for m in members)
+                  and any(f.get("error") == "not in the list that was shown" for f in r["failed"]), str(r))
+            shown = det.scan_killable_processes()
+            check("the scan the user sees lists the child", [c["pid"] for c in shown] == [members[0].pid])
             t = time.perf_counter()
             r = det.sweep_processes(dry_run=False, targets=[(members[0].pid, ct + 0.005)])
             print(f"  kill run ({time.perf_counter() - t:.2f}s): {r}")
@@ -577,7 +654,7 @@ class AppsSeamDetector(ProcessDetector):
         return list(self._apps)
 
 
-LR_KEYS = {"name", "exe", "cmdline", "cwd", "category", "create_time", "elevated", "aumid"}
+LR_KEYS = {"name", "exe", "cmdline", "cwd", "category", "create_time", "elevated", "aumid", "argv_seal"}
 
 
 def _spawn_tree(tmpdir: Path, marker: str) -> tuple[subprocess.Popen, psutil.Process, list[psutil.Process]]:
@@ -642,6 +719,7 @@ def test_launch_records() -> None:
             check("dry_run: launch_records == [] and nothing killed",
                   dr["launch_records"] == [] and dr["names"] == [app.name] and all(m.is_running() for m in members),
                   str(dr))
+            det.scan_killable_processes()                 # what the user is shown (a real sweep closes only that)
             dr = det.sweep_processes(dry_run=False, targets=[(root.pid, want_ct + 5.0)])
             check("non-matching target: launch_records == []", dr["launch_records"] == [] and root.is_running())
             r = det.sweep_processes(dry_run=False, targets=[(root.pid, want_ct)])
@@ -656,6 +734,9 @@ def test_launch_records() -> None:
                 check("record exe = root exe (absolute)", os.path.normcase(x["exe"]) == os.path.normcase(want_exe)
                       and os.path.isabs(x["exe"]), x["exe"])
                 check("record cmdline = root cmdline", x["cmdline"] == want_cmd, str(x["cmdline"]))
+                import reopen
+                check("record arguments sealed in this run (reopen may pass them on)",
+                      reopen.argv_sealed(reopen.LaunchRecord.from_dict(x)), str(x.get("argv_seal")))
                 check("record cwd = spawn cwd", os.path.normcase(x["cwd"].rstrip("\\"))
                       == os.path.normcase(str(tmpdir)), x["cwd"])
                 check("record elevated False, aumid None", x["elevated"] is False and x["aumid"] is None, str(x))
@@ -670,6 +751,7 @@ def test_launch_records() -> None:
         app2 = _seam_app(root2, [], category="game")
         det2 = AppsSeamDetector([app2])
         try:
+            det2.scan_killable_processes()
             r = det2.sweep_processes(dry_run=False, targets=[(root2.pid, root2.create_time())])
             check("failed app: listed in failed, no launch record",
                   r["failed"] and r["launch_records"] == [] and r["closed_apps"] == [] and root2.is_running(), str(r))
@@ -714,8 +796,8 @@ def test_launch_records() -> None:
 
 
 def main() -> int:
-    for fn in (test_synthetic, test_real_scan, test_real_kill, test_whitelist, test_candidates_and_gpu,
-               test_launch_records):
+    for fn in (test_synthetic, test_seen_members, test_real_scan, test_real_kill, test_whitelist,
+               test_candidates_and_gpu, test_launch_records):
         try:
             fn()
         except Exception:

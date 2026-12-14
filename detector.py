@@ -13,6 +13,7 @@ build_apps() takes only plain data (ProcInfo dict + GraphContext), so unit tests
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import logging
 import os
 import re
@@ -407,7 +408,8 @@ def _released_pids(procs: dict[int, ProcInfo], graph: ProcGraph, ctx: GraphConte
         ct = procs[pid].create_time
         if ct is None:
             continue
-        if any(rp == pid and abs(float(rct) - float(ct)) <= 0.01 for rp, rct in ctx.released):
+        if any(rp == pid and abs(float(rct) - float(ct)) <= CREATE_TIME_TOLERANCE
+               for rp, rct in ctx.released):
             out.add(pid)
             out |= graph.descendants(pid)
     return out
@@ -493,8 +495,12 @@ def build_apps(procs: dict[int, ProcInfo], ctx: GraphContext) -> list[App]:
             if protected_tree(pid):
                 dropped = True                     # Rule B
                 break
-            if not _system_protected(procs[pid], ctx):
-                members.append(pid)                # Rule C excludes system-protected from kill set
+            if pid != rpid and _system_protected(procs[pid], ctx):
+                # Rule C: a system-protected process is never in the kill set, and the walk stops there: what IT
+                # started is not this app's (an explorer.exe the app opened would bring every program started from
+                # that window along)
+                continue
+            members.append(pid)
             stack.extend(graph.children.get(pid, ()))
         if dropped or not members:
             continue
@@ -640,6 +646,30 @@ class _PdhGpu:
 
 # --------------------------------------------------------------------------------------------- detector
 
+@dataclass(frozen=True)
+class _Seen:
+    """One app as the scan the user saw listed it: its root's create time, members {pid: create time}, windows."""
+    create_time: float
+    members: dict[int, float]
+    hwnds: frozenset[int]
+
+
+def _proc_time(p: psutil.Process) -> float | None:
+    try:
+        return float(p.create_time())
+    except (psutil.Error, OSError, TypeError, ValueError):
+        return None
+
+
+def _member_times(members: Iterable[psutil.Process]) -> dict[int, float]:
+    out: dict[int, float] = {}
+    for m in members:
+        ct = _proc_time(m)
+        if ct is not None:
+            out[int(m.pid)] = ct
+    return out
+
+
 class ProcessDetector:
     def __init__(self, config: dict | None = None,
                  protected_pids_provider: Callable[[], set[int]] | None = None,
@@ -651,6 +681,7 @@ class ProcessDetector:
         self._pdh = _PdhGpu()
         self._self_pid = os.getpid()
         self._session = session_id_of(self._self_pid)
+        self._seen: dict[int, _Seen] = {}          # root pid -> what the last scan_killable_processes() showed
 
     # ---- internals --------------------------------------------------------------------------------
 
@@ -734,13 +765,46 @@ class ProcessDetector:
     # ---- public API -------------------------------------------------------------------------------
 
     def scan_killable_processes(self) -> list[dict]:
+        """The candidates to SHOW the user. What this scan found is remembered: a real sweep closes only
+        processes that were in it (see _only_seen)."""
         try:
             apps = self._locked_scan()
         except Exception:
             log.exception("scan_killable_processes failed")
             return []
         apps = sorted(apps, key=lambda a: (-a.ram_mb, a.name.casefold(), a.pid))
+        seen: dict[int, _Seen] = {}
+        for a in apps:
+            seen[int(a.pid)] = _Seen(float(a.create_time), _member_times(a.members), frozenset(a.hwnds))
+        with self._lock:
+            self._seen = seen
         return [a.to_dict() for a in apps]
+
+    def _only_seen(self, selected: list[App], result: dict) -> list[App]:
+        """A real sweep re-scans (protection rules are applied again at that moment) and then keeps, of each app,
+        only the members (pid + create time) and windows the scan the user saw had for it. A process that joined
+        the app's tree after that scan - or a whole app that scan did not list - is never closed."""
+        with self._lock:
+            seen = dict(self._seen)
+        out: list[App] = []
+        for a in selected:
+            s = seen.get(int(a.pid))
+            if s is None or abs(s.create_time - float(a.create_time)) >= CREATE_TIME_TOLERANCE:
+                log.warning("sweep: %s (pid %s) was not in the list that was shown; left running", a.name, a.pid)
+                result["failed"].append({"name": a.name, "pid": a.pid, "error": "not in the list that was shown"})
+                continue
+            kept: list[psutil.Process] = []
+            for m in a.members:
+                ct = _proc_time(m)
+                want = s.members.get(int(m.pid))
+                if ct is not None and want is not None and abs(ct - want) < CREATE_TIME_TOLERANCE:
+                    kept.append(m)
+            if len(kept) != len(a.members):
+                log.info("sweep: %s - leaving %d process(es) that started after the scan running", a.name,
+                         len(a.members) - len(kept))
+            out.append(dataclasses.replace(a, members=kept, hwnds=[h for h in a.hwnds if h in s.hwnds],
+                                           member_count=len(kept), member_pids=sorted(m.pid for m in kept)))
+        return out
 
     def sweep_processes(self, dry_run: bool = False,
                         targets: list[tuple[int, float]] | None = None) -> dict:
@@ -774,6 +838,8 @@ class ProcessDetector:
                 selected = [a for a in apps
                             if any(a.pid == tp and abs(a.create_time - tc) < CREATE_TIME_TOLERANCE
                                    for tp, tc in tlist)]
+                if not dry_run:
+                    selected = self._only_seen(selected, result)
             result["names"] = [a.name for a in selected]
             if dry_run:
                 result["closed_apps"] = [a.name for a in selected]
@@ -851,7 +917,7 @@ class ProcessDetector:
         result["closed_apps"] = closed
         result["launch_records"] = closed_records
         result["ram_freed_mb"] = round(float(freed), 1)
-        result["failed"] = list(failed.values())
+        result["failed"] = list(result.get("failed") or []) + list(failed.values())
         time.sleep(1.0)
         after = self.gpu_dedicated_used_mb()
         result["vram_freed_mb"] = (None if before is None or after is None
@@ -1046,10 +1112,23 @@ def _safe_call(fn: Callable[[], object], default: object) -> object:
         return default
 
 
+def _seal_argv(exe: str, cmdline: list[str]) -> str | None:
+    """reopen.seal_argv: marks argv as read from the live process in THIS run, so reopen may pass it on (a record
+    from state.json without a valid seal starts the program without arguments). None when it cannot be made."""
+    if not cmdline:
+        return None
+    try:
+        import reopen
+        return reopen.seal_argv(exe, cmdline)
+    except Exception:  # noqa: BLE001 - no seal = the app is reopened without its arguments
+        log.debug("seal_argv failed", exc_info=True)
+        return None
+
+
 def capture_launch_record(app: App) -> dict | None:
     """Describe how to start `app` again (its group ROOT process) while it is still running.
 
-    Returns {name, exe, cmdline, cwd, category, create_time, elevated, aumid} or None when the root is
+    Returns {name, exe, cmdline, cwd, category, create_time, elevated, aumid, argv_seal} or None when the root is
     already gone / unknown. Never raises; costs a few ms (psutil exe/cmdline/cwd + one OpenProcess).
     """
     t0 = time.perf_counter()
@@ -1070,15 +1149,18 @@ def capture_launch_record(app: App) -> dict | None:
             cmdline = _safe_call(root.cmdline, None)
             cwd = _safe_call(root.cwd, None)
             ctime = _safe_call(root.create_time, None)
+            exe_abs = os.path.abspath(str(exe)) if exe else ""
+            argv = [str(c) for c in cmdline] if isinstance(cmdline, list) else []
             rec = {
                 "name": str(app.name or _safe_call(root.name, "") or ""),
-                "exe": os.path.abspath(exe) if exe else "",
-                "cmdline": [str(c) for c in cmdline] if isinstance(cmdline, list) else [],
+                "exe": exe_abs,
+                "cmdline": argv,
                 "cwd": str(cwd) if cwd else "",
                 "category": str(app.category),
                 "create_time": float(ctime if ctime is not None else app.create_time),
                 "elevated": _token_elevated(hproc),
                 "aumid": _process_aumid(hproc),
+                "argv_seal": _seal_argv(exe_abs, argv),
             }
         finally:
             if hproc:

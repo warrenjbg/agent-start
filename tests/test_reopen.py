@@ -113,8 +113,11 @@ def spawn_dummy(tag: str) -> tuple[subprocess.Popen, psutil.Process]:
 
 
 def record_of(root: psutil.Process, name: str = "dummy", category: str = "window") -> LaunchRecord:
-    return LaunchRecord(name=name, exe=root.exe(), cmdline=root.cmdline(), cwd=root.cwd(), category=category,
-                        create_time=root.create_time(), elevated=False, aumid=None)
+    """A record as detector.capture_launch_record makes it in this run: sealed, so its arguments are used."""
+    exe, cmd = root.exe(), root.cmdline()
+    return LaunchRecord(name=name, exe=exe, cmdline=cmd, cwd=root.cwd(), category=category,
+                        create_time=root.create_time(), elevated=False, aumid=None,
+                        argv_seal=reopen.seal_argv(exe, cmd))
 
 
 # ----------------------------------------------------------------------------------------- tests
@@ -124,7 +127,7 @@ def test_record_roundtrip() -> None:
     r = rec(cmdline=["a", "b"], aumid=None)
     d = r.to_dict()
     check("to_dict has all fields", set(d) == {"name", "exe", "cmdline", "cwd", "category", "create_time",
-                                               "elevated", "aumid", "reason_skip"}, str(sorted(d)))
+                                               "elevated", "aumid", "reason_skip", "argv_seal"}, str(sorted(d)))
     check("round trip equal", LaunchRecord.from_dict(d) == r)
     g = LaunchRecord.from_dict({"name": 5, "cmdline": "notalist", "create_time": "x", "elevated": 1})
     check("tolerant from_dict", g.name == "5" and g.cmdline == [] and g.create_time == 0.0 and g.elevated is True
@@ -220,6 +223,25 @@ def test_launch_refusals() -> None:
     check("missing exe refused", not ok and why == "program not found", why)
     ok, why = reopen.launch(rec(exe="", aumid="x & calc.exe", category="window"))
     check("malformed AUMID refused", not ok, why)
+    bad_pkg = rec(aumid="x & calc.exe", category="window")              # a real, existing exe AND a bad AUMID
+    check("malformed AUMID with an exe: skipped up front, not offered and then failing",
+          reopen.skip_reason(bad_pkg) == reopen.SKIP_NOTHING and reopen.classify([bad_pkg])[2] == [bad_pkg]
+          and reopen.launch(bad_pkg)[0] is False)
+    import detector
+    me = psutil.Process(os.getpid()).create_time()
+    tol = detector.CREATE_TIME_TOLERANCE
+    with reopen._RELAUNCHED_LOCK:
+        saved = set(reopen._RELAUNCHED)
+        reopen._RELAUNCHED.clear()
+        reopen._RELAUNCHED.update({(os.getpid(), me + tol / 2), (os.getpid(), me + tol * 50)})
+    try:
+        got = reopen.relaunched()
+    finally:
+        with reopen._RELAUNCHED_LOCK:
+            reopen._RELAUNCHED.clear()
+            reopen._RELAUNCHED.update(saved)
+    check("relaunched(): the detector's CREATE_TIME_TOLERANCE decides 'the same process'",
+          reopen.CREATE_TIME_TOLERANCE is tol and got == {(os.getpid(), me + tol / 2)}, str(got))
     ok, why = reopen.launch(rec(exe="", aumid="Good.App_8wekyb3d8bbwe!App", category="background"))
     check("packaged background refused", not ok and why == "Windows restarts it itself", why)
     check("resolver: same file via exe dir", reopen._resolves_to_exe("app.exe", rec()))
@@ -234,6 +256,67 @@ def test_launch_refusals() -> None:
     new = [p for p in psutil.process_iter(["cmdline"], ad_value=None)
            if p.pid not in before and any("fake" in str(c) and MARKER in str(c) for c in (p.info["cmdline"] or []))]
     check("no process started by refusals", not new, str(new))
+
+
+def test_argv_seal() -> None:
+    section("4b. arguments only from this run: a hand-edited / earlier record starts the program alone (faked)")
+    started: list[tuple[list[str], str | None]] = []
+    orig_popen, orig_remember = reopen._popen_detached, reopen._remember
+
+    class _Fake:
+        pid = 0
+
+    def fake_popen(argv, executable, cwd):
+        started.append((list(argv), executable))
+        return _Fake()
+    reopen._popen_detached = fake_popen  # type: ignore[assignment]
+    reopen._remember = lambda pid: None  # type: ignore[assignment]
+    try:
+        exe = fake_file("app.exe")
+        args = [exe, "--profile", "work", r"C:\docs\file.txt"]
+        sealed = rec(cmdline=args, argv_seal=reopen.seal_argv(exe, args))
+        check("a record sealed this run is sealed", reopen.argv_sealed(sealed))
+        ok, why = reopen.launch(sealed)
+        check("sealed this run: started with its recorded arguments", ok and started[-1] == (args, exe), str(started))
+        cases = [
+            ("no seal (a record from an earlier run / older version)", rec(cmdline=args)),
+            ("arguments changed on disk", rec(cmdline=[exe, "--load-extension", r"C:\evil"],
+                                              argv_seal=sealed.argv_seal)),
+            ("an argument added on disk", rec(cmdline=args + ["--x"], argv_seal=sealed.argv_seal)),
+            ("a seal from another run (other key)", rec(cmdline=args, argv_seal="0" * 64)),
+            ("junk seal", rec(cmdline=args, argv_seal="ä\x00")),
+        ]
+        for why_, r in cases:
+            started.clear()
+            ok, msg = reopen.launch(r)
+            check(f"{why_}: the program starts alone, without arguments",
+                  ok and started == [([os.path.abspath(exe)], os.path.abspath(exe))], f"{msg} {started}")
+        other = fake_file("other.exe")
+        started.clear()
+        moved = rec(exe=other, cmdline=[other] + args[1:], argv_seal=sealed.argv_seal)
+        ok, msg = reopen.launch(moved)
+        check("exe changed on disk (args kept): no arguments either", ok and started == [([other], other)], str(started))
+        started.clear()
+        ok, msg = reopen.launch(rec(cmdline=[fake_file("third.exe"), "--x"], argv_seal=sealed.argv_seal))
+        check("argv[0] naming another program is still refused outright", not ok and not started and
+              "does not match" in msg, msg)
+        # the seal survives the state.json round trip within this run (save_pending -> load_pending)
+        old = config_store.STATE_PATH
+        config_store.STATE_PATH = TMP / "state-seal.json"
+        try:
+            reopen.save_pending([sealed])
+            back = reopen.load_pending()
+            check("seal kept through state.json in the same run", len(back) == 1 and reopen.argv_sealed(back[0]))
+            blob = config_store.load_state()["reopen_pending"]
+            blob["records"][0]["cmdline"] = [exe, "--evil"]
+            config_store.save_state({"reopen_pending": blob})
+            check("...and broken by a hand edit of the file", not reopen.argv_sealed(reopen.load_pending()[0]))
+        finally:
+            config_store.STATE_PATH = old
+        check("the key is never part of a record", "_ARGV_KEY" not in str(sealed.to_dict())
+              and reopen._ARGV_KEY.hex() not in str(sealed.to_dict()))
+    finally:
+        reopen._popen_detached, reopen._remember = orig_popen, orig_remember  # type: ignore[assignment]
 
 
 def test_real_launch() -> None:
@@ -363,8 +446,8 @@ def test_reopen_orchestration() -> None:
 
 def main() -> int:
     try:
-        for fn in (test_record_roundtrip, test_classify, test_persistence, test_launch_refusals, test_real_launch,
-                   test_reopen_orchestration):
+        for fn in (test_record_roundtrip, test_classify, test_persistence, test_launch_refusals, test_argv_seal,
+                   test_real_launch, test_reopen_orchestration):
             try:
                 fn()
             except Exception:

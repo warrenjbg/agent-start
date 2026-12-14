@@ -124,6 +124,120 @@ def t_strata_identity() -> None:
     check(not e.verified_by_process(inside, {}), "no strata_dir configured: process facts prove nothing")
 
 
+def t_strata_auto_launch_vetted() -> None:
+    """A FOUND Strata launcher is set up by itself only through strata_finder.vet_launcher (strict parse, files
+    present, ownership / permission / real-Python trust check) - never through the plain read_launcher a launcher
+    the user picked in Settings goes through."""
+    import ast
+
+    import launcher_bat
+    import strata_finder
+    e = StrataEngine()
+    found = type("Found", (), {"launchers": [S + r"\run-swift.bat"], "strata_dir": S})()
+    e.preferred_launcher = lambda f: S + r"\run-swift.bat"  # type: ignore[method-assign]
+
+    def no_plain_read(path):
+        raise AssertionError("auto_launch used read_launcher for a found install")
+    e.read_launcher = no_plain_read  # type: ignore[method-assign]
+    real_vet = strata_finder.vet_launcher
+    calls: list[str] = []
+    sentinel = object()
+    try:
+        strata_finder.vet_launcher = lambda p: (calls.append(p), sentinel)[1]  # type: ignore[assignment]
+        check(e.auto_launch([found], {}) is sentinel and calls == [S + r"\run-swift.bat"],
+              f"one found launcher: vetted by strata_finder.vet_launcher and used ({calls})")
+
+        def untrusted(p):
+            raise launcher_bat.LauncherError("run-swift.bat is not used automatically: another account can change it")
+        strata_finder.vet_launcher = untrusted  # type: ignore[assignment]
+        check(e.auto_launch([found], {}) is None, "a launcher that fails the trust check: no automatic set-up")
+    finally:
+        strata_finder.vet_launcher = real_vet  # type: ignore[assignment]
+    src = (Path(__file__).resolve().parents[1] / "engines" / "strata.py").read_text(encoding="utf-8")
+    top = [n for n in ast.parse(src).body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    names = {a.name for n in top for a in n.names} | {n.module or "" for n in top if isinstance(n, ast.ImportFrom)}
+    check("strata_finder" not in names and "launcher_bat" not in names,
+          "engines/strata.py imports strata_finder / launcher_bat lazily (no import cycle at load time)")
+
+
+def t_strata_load_progress() -> None:
+    """Strata's progress bar keeps the furthest load phase reached (load_progress.PhaseTracker): a phase line that
+    scrolled out of the log tail does not send it back; a new start (elapsed back near 0) begins again."""
+    e = StrataEngine()
+    lines = "\n".join(["[strata] loading the model ...", "[strata] reading the model's weights ...",
+                       "[strata] loading the experts into RAM (about 45 GB) ..."])
+    l1, f1, d1 = e.load_progress(lines, 20, 60)
+    scrolled = "\n".join(["[strata] still starting (40 s) - please wait ..."] * 50)
+    l2, f2, d2 = e.load_progress(scrolled, 24, 60)
+    check(l1 == l2 == "Loading experts into RAM" and f2 >= f1 >= 0.25 and d2 == d1 == "about 45 GB",
+          f"phase kept when its line scrolls out of the tail ({l1} {f1:.2f} -> {l2} {f2:.2f} {d2})")
+    l3, f3, _ = e.load_progress(scrolled, 1, 60)
+    check(l3 == "Launching" and f3 < 0.25, f"a new start (elapsed back to 1 s) starts the bar over ({l3} {f3:.2f})")
+    check(StrataEngine()._progress is not e._progress, "each engine object has its own tracker")
+    from engines.llama_cpp import LlamaCppEngine
+    lab, frac, det = LlamaCppEngine().load_progress("", 30, 60)
+    check(lab == "Starting llama-server" and abs(frac - 0.5) < 1e-9 and det is None,
+          f"llama.cpp's load_progress (base class, time-based) is unchanged ({lab} {frac} {det})")
+
+
+def t_strata_wide_dir() -> None:
+    """A strata_dir at a drive root, the user profile or another folder that holds far more than Strata proves
+    nothing: with C:\\ as strata_dir, "under strata_dir" would be every program on the drive."""
+    env = {"USERPROFILE": r"C:\Users\me", "SystemRoot": r"C:\Windows", "ProgramFiles": r"C:\Program Files",
+           "LOCALAPPDATA": r"C:\Users\me\AppData\Local"}
+    for d, want, why in (("", True, "empty"), ("C:\\", True, "a drive root"), ("C:", True, "a bare drive"),
+                         ("D:\\", True, "another drive's root"), (r"\\nas\share", True, "a share root"),
+                         (r"C:\Users\me", True, "the user profile"), (r"C:\Users", True, "the folder above it"),
+                         (r"C:\Users\me\Downloads", True, "Downloads"), (r"C:\Users\me\Desktop\\", True, "Desktop"),
+                         (r"C:\Windows", True, "Windows"), (r"C:\Program Files", True, "Program Files"),
+                         (r"C:\Users\me\AppData\Local", True, "LocalAppData"),
+                         (r"C:\Users\me\Strata", False, "a folder in the profile"),
+                         (r"C:\Users\me\Downloads\Strata", False, "a folder in Downloads"),
+                         (r"C:\Program Files\Strata", False, "a folder in Program Files"),
+                         (r"C:\AI\Strata", False, "a plain install folder"), (r"C:\Strata", False, "C:\\Strata")):
+        check(base.wide_dir(d, env) is want, f"wide_dir: {why} ({d!r}) -> {want}")
+
+    e = StrataEngine()
+    prof = os.environ.get("USERPROFILE") or r"C:\Users\nobody"
+
+    def j(d: str, *parts: str) -> str:                # "c:" + "engine" must be c:\engine, not the drive-relative c:engine
+        return d.rstrip("\\/") + "\\" + "\\".join(parts)
+    reset()
+    srv_c = FakeProc(1, "python.exe", [r"C:\py\python.exe", r"C:\x\serve\server.py"], r"C:\py\python.exe")
+    srv_p = FakeProc(2, "python.exe", ["python", prof + r"\x\serve\server.py"], r"C:\py\python.exe")
+    for sdir, proc in (("C:\\", srv_c), ("c:", srv_c), (prof, srv_p), (os.path.dirname(prof), srv_p)):
+        cfg = {"strata_dir": sdir}
+        check(not e.verified_by_process(proc, cfg), f"strata_dir {sdir!r}: a server script under it proves nothing")
+        check(not e.owns_child(FakeProc(9, "x.exe", [], j(sdir, "engine", "x.exe")), cfg)
+              and not e.owns_child(FakeProc(10, "strata.exe", [], j(sdir, "engine", "strata.exe")), cfg),
+              f"strata_dir {sdir!r}: no exe under it is a Strata helper")
+        check(not e.protects_process(["x.exe"], j(sdir, "Apps", "x.exe"), cfg)
+              and e.protects_process(["python", r"C:\x\serve\server.py"], r"C:\py\python.exe", cfg),
+              f"strata_dir {sdir!r}: only the command line protects (not 'every exe on the drive')")
+        check(not e.claims_port(["python", j(sdir, "serve", "server.py")], 8080, cfg),
+              f"strata_dir {sdir!r}: no --port, so no claim on the default port")
+    reset()
+    par = FakeProc(50, "cmd.exe", ["cmd.exe", "/c", r"C:\run-x.bat"], r"C:\Windows\System32\cmd.exe", None, ctime=50)
+    root = FakeProc(100, "python.exe", [r"C:\py\python.exe", r"C:\serve\server.py"], r"C:\py\python.exe", 50)
+    check(e.launcher_process(root, {"strata_dir": "C:\\"}) is None, "strata_dir C:\\: a run-*.bat on C:\\ is no launcher")
+    check(e.launcher_process(root, {"strata_dir": "C:\\", "launcher_bat": r"C:\run-x.bat"}) is par,
+          "...the configured launcher .bat still is")
+
+    # owns_child follows the install's layout, not "anything under strata_dir"
+    cfg = {"strata_dir": S}
+    for exe, want, why in ((S + r"\engine\strata.exe", True, "engine\\strata.exe"),
+                           (S + r"\engine\helper.exe", True, "another exe in engine\\"),
+                           (S + r"\strata-vision.exe", True, "strata-vision.exe"),
+                           (S + r"\bin\strata-vision.exe", True, "strata-vision.exe in a subfolder"),
+                           (PY, True, "the venv python"), (S + r"\.venv\Scripts\pythonw.exe", True, "the venv pythonw"),
+                           (S + r"\tools\other.exe", False, "a tool the user keeps in the Strata folder"),
+                           (S + r"\enginex\strata2.exe", True, "strata*.exe (by name)"),
+                           (S + r"\enginex\x.exe", False, "engineX\\ is not engine\\"),
+                           (r"C:\AI\StrataX\engine\strata.exe", False, "a sibling folder"),
+                           (r"C:\Py\python.exe", False, "a python outside strata_dir")):
+        check(e.owns_child(FakeProc(7, os.path.basename(exe), [exe], exe), cfg) is want, f"owns_child: {why} -> {want}")
+
+
 def t_strata_launch() -> None:
     e = StrataEngine()
     tmp = Path(tempfile.mkdtemp(prefix="agentstart-eng-"))
@@ -459,6 +573,107 @@ def t_api_key_headers() -> None:
           "pollers take the config and each run's log path")
 
 
+def t_loopback_only() -> None:
+    """The supervisor's own requests (identity probe, unload, busy check, the API key) go to 127.0.0.1:<port>
+    whatever endpoint_url says - the port is_running() and the process search look at. No socket is opened here:
+    the opener only records the request."""
+    import urllib.error
+
+    class Rec:
+        def __init__(self) -> None:
+            self.reqs: list = []
+
+        def open(self, req, timeout=None):
+            self.reqs.append(req)
+            raise urllib.error.URLError("recorded only")
+
+    for url in ("http://example.com:8080/v1", f"http://192.168.1.5:{PORT}/v1", "http://127.0.0.1:1234/v1",
+                "http://localhost:1/v1", ""):
+        m = EndpointManager({"port": PORT, "endpoint_url": url}, notify=False, engine=FakeLlama())
+        check(m._root_url == f"http://127.0.0.1:{PORT}", f"endpoint_url {url!r}: requests still go to loopback:{PORT}")
+        rec = Rec()
+        m._opener = rec  # type: ignore[assignment]
+        r = m._http("GET", "/health", 1.0, {"Authorization": "Bearer s3cret"})
+        req = rec.reqs[0] if rec.reqs else None
+        check(r.code is None and req is not None and req.full_url == f"http://127.0.0.1:{PORT}/health"
+              and req.get_header("Authorization") == "Bearer s3cret",
+              f"...the request itself (and its key) goes to 127.0.0.1:{PORT} ({req.full_url if req else None})")
+
+    class Remote(EndpointManager):                 # a root that is not loopback (only possible by overriding)
+        @property
+        def _root_url(self) -> str:
+            return "http://evil.example:80"
+
+    m = Remote({"port": PORT}, notify=False, engine=FakeLlama())
+    rec = Rec()
+    m._opener = rec  # type: ignore[assignment]
+    m._http("GET", "/slots", 1.0, {"Authorization": "Bearer s3cret"})
+    check(bool(rec.reqs) and rec.reqs[0].get_header("Authorization") is None,
+          "_http never attaches the engine's headers for a host that is not 127.0.0.1")
+
+
+def t_child_env() -> None:
+    """The engine the app starts does not inherit the installed build's own Tcl/Tk and PyInstaller variables
+    (nothing is started here: Popen is replaced by a recorder that refuses)."""
+    import threading
+
+    import reopen
+    tmp = Path(tempfile.mkdtemp(prefix="agentstart-env-"))
+    prog = tmp / "server.exe"
+    prog.write_bytes(b"")
+
+    class Launchable(FakeLlama):
+        def plan_launch(self, cfg):
+            return LaunchPlan(cmd=[str(prog), "--port", str(PORT)], cwd=str(tmp), env={"ENGINE_VAR": "1"})
+
+    seen: list[dict] = []
+
+    def fake_popen(cmd, **kw):
+        seen.append(dict(kw.get("env") or {}))
+        raise OSError("recorder: nothing is started")
+
+    extra = {"TCL_LIBRARY": r"C:\bundle\_tcl_data", "TK_LIBRARY": r"C:\bundle\_tk_data", "_MEIPASS2": r"C:\bundle",
+             "_PYI_APPLICATION_HOME_DIR": r"C:\bundle", "_PYI_PARENT_PROCESS_LEVEL": "1",
+             "__PYVENV_LAUNCHER__": r"C:\venv\Scripts\python.exe", "KEEP_ME": "yes"}
+    saved_env = {k: os.environ.get(k) for k in extra}
+    real_popen, had_frozen, real_frozen = sm.subprocess.Popen, hasattr(sys, "frozen"), getattr(sys, "frozen", None)
+    try:
+        os.environ.update(extra)
+        sm.subprocess.Popen = fake_popen  # type: ignore[assignment]
+        for frozen in (True, False):
+            if frozen:
+                sys.frozen = True  # type: ignore[attr-defined]
+            elif hasattr(sys, "frozen"):
+                del sys.frozen  # type: ignore[attr-defined]
+            seen.clear()
+            m = EndpointManager({"port": PORT}, notify=False, engine=Launchable(), log_dir=tmp / "logs")
+            m.is_running = lambda: False  # type: ignore[method-assign]
+            out = m._do_start(threading.Event())
+            env = seen[0] if seen else {}
+            gone = [k for k in ("TCL_LIBRARY", "TK_LIBRARY", "_MEIPASS2", "_PYI_APPLICATION_HOME_DIR",
+                                "_PYI_PARENT_PROCESS_LEVEL") if k in env]
+            check(out is not None and out[0] == "error" and len(seen) == 1, f"frozen={frozen}: the launch was recorded")
+            if frozen:
+                check(not gone, f"installed build: Tcl/Tk and PyInstaller variables are not passed on ({gone})")
+            else:
+                check(len(gone) == 5, f"from source: nothing of the user's own environment is removed ({gone})")
+            check(env.get("KEEP_ME") == "yes" and env.get("ENGINE_VAR") == "1" and "__PYVENV_LAUNCHER__" not in env,
+                  f"frozen={frozen}: the rest stays, the engine's own variables are added, the venv marker is not")
+    finally:
+        sm.subprocess.Popen = real_popen  # type: ignore[assignment]
+        if had_frozen:
+            sys.frozen = real_frozen  # type: ignore[attr-defined]
+        elif hasattr(sys, "frozen"):
+            del sys.frozen  # type: ignore[attr-defined]
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    env = reopen.child_env({"tcl_library": "x", "_pyi_x": "y", "Path": "p"}, frozen=True)
+    check(env == {"Path": "p"}, f"names are matched case-insensitively ({env})")
+
+
 def t_review_fixes() -> None:
     """Independent review: the key never goes to a port that did not identify itself; engines without unload can
     still say "busy"; the registry finds engine modules by itself."""
@@ -635,8 +850,9 @@ def t_base_defaults() -> None:
 
 
 def main() -> int:
-    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_launch, t_sweep_protection, t_other_engine_stop,
-              t_engine_cannot_widen, t_api_key_headers, t_review_fixes, t_command_launch, t_base_defaults):
+    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_auto_launch_vetted, t_strata_load_progress, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
+              t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_child_env, t_review_fixes, t_command_launch,
+              t_base_defaults):
         try:
             t()
         except Exception as exc:  # noqa: BLE001

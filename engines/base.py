@@ -74,7 +74,8 @@ class ServiceState:
     """What one probe of the port says.
 
     answered   the port gave a reply this engine can judge (False: nothing there yet / unreadable)
-    is_engine  the reply positively identifies THIS engine (kill/unload-grade proof)
+    is_engine  the reply positively identifies THIS engine; kill/unload-grade proof only for an engine with
+               probe_proves_identity (otherwise it only says the server is up)
     loaded     a model is loaded and can serve; None = unknown
     model      model id if the probe carries one
     """
@@ -161,8 +162,9 @@ class MetricsSample:
     vram_mb   (used MB, total MB) as the engine sees the GPU, if it reports it
     last_end  set on the poll where a request was seen to have just finished AND the engine could tell how
               (needs CAP_REQUEST_END); otherwise None
-    context_tokens  the context the engine holds right now (tokens): the running request's prompt size while busy,
-                    the newest finished request's while idle; None = the engine does not report it
+    context_tokens  an ESTIMATE of the context the engine holds (tokens): the largest prompt + output tokens among
+                    the live request and the requests that finished within 2 minutes of the newest one
+                    (metrics_store computes it so); None = the engine does not report it
     context_window  the engine's context window (the max_context it reports); None = unknown
     """
     model: str | None = None
@@ -301,6 +303,42 @@ def dir_prefix(d: str | None) -> str:
         return ""
 
 
+_WIDE_ENV = ("SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData",
+             "USERPROFILE", "PUBLIC", "APPDATA", "LOCALAPPDATA")
+_WIDE_PROFILE_DIRS = ("Desktop", "Documents", "Downloads")
+
+
+def wide_dir(d: str | None, env: Mapping[str, str] | None = None) -> bool:
+    """True for a folder too wide to prove anything by "this exe lies under it": empty, a drive or share root, the
+    Windows folder, Program Files, ProgramData, the user profile (and AppData), the profile's Desktop / Documents /
+    Downloads - or any folder that CONTAINS one of those (C:\\Users). A folder inside one of them is fine."""
+    d = str(d or "").strip().strip('"')
+    if not d or (len(d) >= 2 and d[1] == ":" and not d[2:].strip("\\/")):
+        return True                                      # empty, "C:" (abspath would make it the cwd), "C:\"
+    env = os.environ if env is None else env
+    try:
+        forms = {os.path.normcase(p(d)).rstrip("\\/") for p in (os.path.abspath, os.path.realpath)}
+    except (OSError, ValueError):
+        return True
+    for f in forms:
+        if not os.path.splitdrive(f)[1].strip("\\/"):
+            return True                                  # C:\ or \\server\share
+    wide: list[str] = [str(env.get(k) or "") for k in _WIDE_ENV]
+    prof = str(env.get("USERPROFILE") or "")
+    if prof:
+        wide += [os.path.join(prof, sub) for sub in _WIDE_PROFILE_DIRS]
+    for w in wide:
+        if not w.strip():
+            continue
+        try:
+            nw = os.path.normcase(os.path.abspath(w)).rstrip("\\/")
+        except (OSError, ValueError):
+            continue
+        if any(nw == f or nw.startswith(f + os.sep) for f in forms):
+            return True
+    return False
+
+
 def path_under(path: str | None, prefix: str) -> bool:
     """True iff `path` (also after resolving links) lies under `prefix` (a dir_prefix() result)."""
     if not path or not prefix:
@@ -343,9 +381,19 @@ class Engine:
     # relies on the engine saying when an agent is between tool calls (CAP_REQUEST_END / LiveSample.in_tool_call).
     # An engine that cannot say so should set a longer wait here.
     idle_grace_s: float | None = None
+    # Does probe()'s is_engine prove WHICH server answers (kill/unload-grade)? True when the answer is this
+    # engine's alone (Strata's /health names service "strata"). False when other programs ship the same server
+    # and it answers them the same way (llama-server.exe is bundled by other apps): the probe then only says the
+    # port is ready, and a stop or an unload needs the process the app spawned or verified_by_process.
+    probe_proves_identity: bool = True
 
     def can(self, capability: str) -> bool:
         return capability in self.capabilities
+
+    def unverified_text(self) -> str:
+        """How a refused stop names what it found when a server process of this engine holds the port but could
+        not be verified as the user's own ("port 9931 held by llama-server.exe (pid 4242), <this>")."""
+        return f"not {self.name}"
 
     # ===================================================================== REQUIRED: identity (stop path)
     def is_server_process(self, name: str | None, cmdline: list[str] | None) -> bool:
