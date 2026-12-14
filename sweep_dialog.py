@@ -20,10 +20,6 @@ _BG = T.BG
 _ROW_BG = T.SURFACE
 _MUTED = T.TEXT_2
 _WARN = T.AMBER
-_DANGER = T.DANGER
-_DANGER_HOVER = T.DANGER_HOVER
-_NEUTRAL = T.RAISED
-_NEUTRAL_HOVER = T.RAISED_HOVER
 
 
 def _gb(mb: float | None) -> str:
@@ -164,14 +160,14 @@ class SweepDialog(ctk.CTkToplevel):
             ram_box = ctk.CTkFrame(self, fg_color="transparent")
             ram_box.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
             self._ram_head = ctk.CTkLabel(ram_box, text=self._ram.summary, anchor="w", height=15,
-                                          font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold"))
+                                          font=T.font(11, "semibold"))
             self._ram_head.pack(fill="x")
             self._ram_live = ctk.CTkLabel(ram_box, text="", anchor="w", height=15, text_color=_MUTED,
                                           font=ctk.CTkFont(family=T.ui_family(), size=11))
             self._ram_live.pack(fill="x")
 
         ctk.CTkLabel(self, text="Close apps to free RAM?", anchor="w",
-                     font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")).grid(
+                     font=T.font(14, "semibold")).grid(
             row=0, column=0, sticky="ew", padx=12, pady=(10, 0))
         ctk.CTkLabel(self, text="Force-closes apps — unsaved work is lost.", anchor="w",
                      text_color=_WARN, font=ctk.CTkFont(family=T.ui_family(), size=11)).grid(
@@ -181,12 +177,12 @@ class SweepDialog(ctk.CTkToplevel):
         self._list.grid(row=3, column=0, sticky="nsew", padx=12)
         self._list.grid_columnconfigure(1, weight=1)
         small = ctk.CTkFont(family=T.ui_family(), size=11)
-        name_font = ctk.CTkFont(family=T.ui_family(), size=12, weight="bold")
+        name_font = T.font(12, "semibold")
         for i, cand in enumerate(candidates):
             ticked = int(cand.get("pid", -1)) in pre if pre is not None else bool(cand.get("preselect"))
             var = ctk.BooleanVar(value=ticked)
-            cb = ctk.CTkCheckBox(self._list, fg_color=T.TEXT, hover_color=T.PRIMARY_HOVER, checkmark_color=T.BG, border_color=T.TEXT_3, corner_radius=4, text="", width=22, checkbox_width=18, checkbox_height=18,
-                                 variable=var, command=self._update_buttons)
+            cb = ctk.CTkCheckBox(self._list, text="", width=22, checkbox_width=18, checkbox_height=18,
+                                 variable=var, command=self._update_buttons, **T.CHECKBOX)
             cb.grid(row=i, column=0, sticky="nw", padx=(6, 4), pady=4)
             cell = ctk.CTkFrame(self._list, fg_color="transparent")
             cell.grid(row=i, column=1, sticky="ew", pady=3)
@@ -204,25 +200,21 @@ class SweepDialog(ctk.CTkToplevel):
 
         if self._reopen_var is not None:
             ctk.CTkCheckBox(self, text=f"Reopen these when {engine_name} stops (games: one click)", variable=self._reopen_var,
-                            font=small, text_color=_MUTED, fg_color=T.TEXT, hover_color=T.PRIMARY_HOVER,
-                            checkmark_color=T.BG, border_color=T.TEXT_3, corner_radius=4,
-                            checkbox_width=16, checkbox_height=16).grid(
+                            font=small, text_color=_MUTED, checkbox_width=16, checkbox_height=16,
+                            **T.CHECKBOX).grid(
                 row=4, column=0, sticky="w", padx=14, pady=(8, 0))
 
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.grid(row=5, column=0, sticky="ew", padx=12, pady=(8, 12))
         btns.grid_columnconfigure((0, 1), weight=1, uniform="b")
-        self._close_btn = ctk.CTkButton(btns, text="Close selected & start", height=32,
-                                        fg_color=_DANGER, hover_color=_DANGER_HOVER,
-                                        command=lambda: self._click("close_and_start"))
+        self._close_btn = ctk.CTkButton(btns, text="Close selected & start", height=32, font=T.font(13, "semibold"),
+                                        command=lambda: self._click("close_and_start"), **T.button("danger"))
         self._close_btn.grid(row=0, column=0, columnspan=2, sticky="ew")
-        ctk.CTkButton(btns, text="Start without closing", height=28, fg_color=_NEUTRAL,
-                      hover_color=_NEUTRAL_HOVER, font=ctk.CTkFont(family=T.ui_family(), size=12),
-                      command=lambda: self._click("start_only")).grid(
+        ctk.CTkButton(btns, text="Start without closing", height=28, font=T.font(12),
+                      command=lambda: self._click("start_only"), **T.button("secondary")).grid(
             row=1, column=0, sticky="ew", padx=(0, 4), pady=(6, 0))
-        ctk.CTkButton(btns, text="Cancel", height=28, fg_color="transparent", border_width=1,
-                      border_color=_NEUTRAL_HOVER, hover_color=_NEUTRAL, font=ctk.CTkFont(family=T.ui_family(), size=12),
-                      command=lambda: self._click("cancel")).grid(
+        ctk.CTkButton(btns, text="Cancel", height=28, font=T.font(12),
+                      command=lambda: self._click("cancel"), **T.button("ghost")).grid(
             row=1, column=1, sticky="ew", padx=(4, 0), pady=(6, 0))
 
         self._update_buttons()

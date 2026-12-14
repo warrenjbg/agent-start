@@ -1,47 +1,85 @@
-"""Design tokens for Agent Start — "PC front panel": quiet graphite chrome, one status-LED accent.
+"""Design tokens for Agent Start: a calm Windows 11 utility on a neutral dark surface scale, one green accent.
 
-Direction: exact, calm, a bit mechanical. The only rich element is the memory gauge; everything else is neutral.
-All spacing is on a 4 px grid. Two weights (400 / 600 for the one status line).
+Surfaces step up in lightness, never in hue: BG (the window) < SURFACE (cards) < RAISED (controls, tonal buttons,
+tracks) < RAISED_HOVER; HAIRLINE is the one 1 px border/separator colour. Text has three readable steps (TEXT,
+TEXT_2, TEXT_MUTED, all >= 4.5:1 on BG, SURFACE and RAISED) and TEXT_3 for marks that are not read (idle dot,
+placeholders, disabled text).
+
+The accent is the engine's green: the primary button ("Turn on", Save, Download), the serving status, live values
+and the engine's share of the memory bar. Status colours are semantic: green serving, amber busy / warning, red
+error, grey idle, blue reading a prompt. Destructive buttons are red and only appear on destructive actions.
+
+Spacing is one scale (SP_1..SP_6 = 4 / 8 / 12 / 16 / 24 px), radii are one scale (R_SMALL 6 for chips and icon
+buttons, R_CONTROL 8 for buttons and inputs, R_CARD 12 for cards; a big button uses R_BUTTON_L 10), and type is one
+scale (FS_*) on Segoe UI Variable with Segoe UI as the fallback. Every value here is logical px: CustomTkinter
+scales them, graphs.py multiplies its canvas sizes by the widget scaling itself.
+
+There is no light theme: the app forces CustomTkinter's dark mode (main.py), so one set of tokens is enough.
 """
 from __future__ import annotations
 
 import ctypes
 import logging
 import tkinter.font as tkfont
+from typing import Any
 
-# --- graphite ramp (neutral; surfaces never carry hue) -------------------------------------------------------------
-BG = "#141415"          # window
-SURFACE = "#1C1C1E"     # cards, lists, gauge track
-RAISED = "#26262A"      # secondary buttons, hover rows
-HAIRLINE = "#2C2C30"    # 1 px separators / borders
-TEXT = "#EDEDEB"        # primary text, primary button fill
-TEXT_2 = "#A1A1A6"      # secondary text
-TEXT_3 = "#6E6E73"      # muted marks: idle LED, placeholders, disabled text (3.6:1 on BG: not for small text
-                        # that has to be read)
-TEXT_MUTED = "#8E8E93"  # muted text that is read: captions, notes, dashes in tables (5.6:1 on BG)
-ON_PRIMARY = "#141415"  # text on the off-white primary button
-PRIMARY_HOVER = "#D9D9D6"  # hover of the off-white primary button / ticked checkbox
-RAISED_HOVER = "#303035"   # hover of RAISED controls, outline of ghost buttons
-DANGER = "#B4363B"         # destructive action (sweep dialog), toned into the palette
-DANGER_HOVER = "#9C2F33"
+# --- neutral surface scale (no hue) -----------------------------------------------------------------------------------
+BG = "#131417"           # window / base
+SURFACE = "#1B1C20"      # cards, lists, graph canvases
+RAISED = "#26272C"       # elevated: tonal buttons, inputs, gauge tracks, hover rows
+RAISED_HOVER = "#303137"  # hover of RAISED controls
+HAIRLINE = "#2B2C32"     # the one 1 px border / separator colour
 
-# --- the one accent: status-LED green; semantic tones toned into the palette ---------------------------------------
-ACCENT = "#3CC77E"      # active LED, Strata segment, progress fill
-AMBER = "#E0A33A"       # busy LED (starting / stopping / loading)
-BLUE = "#4DB6F5"        # model reading a prompt (LED + activity bar), as Strata's Monitor
-RED = "#E5484D"         # error LED + error text
-RED_TEXT = "#F2A7A9"    # error copy on dark (contrast-safe)
-APPS_SEG = "#55555B"    # "other apps" gauge segment
+# --- text (contrast on BG / SURFACE / RAISED) ---------------------------------------------------------------------------
+TEXT = "#ECEDEF"         # primary text                        15.7 / 14.5 / 12.7 : 1
+TEXT_2 = "#A8ABB2"       # secondary text                       8.0 /  7.4 /  6.5 : 1
+TEXT_MUTED = "#8B8F97"   # tertiary text that is read: captions, units, notes, dashes in tables
+                         #                                       5.7 /  5.2 /  4.6 : 1
+TEXT_3 = "#666A72"       # marks that are not read: idle dot, placeholders, disabled text (3.4:1 on BG)
+
+# --- the one accent (the engine's green) ---------------------------------------------------------------------------------
+ACCENT = "#3DCB83"       # primary button fill, serving status, live values, the engine's memory segment
+ACCENT_HOVER = "#5AD597"
+ON_ACCENT = "#07140D"    # text on the accent (9.0:1)
+
+# Older names, still read by code that predates the accent primary: they now point at the accent.
+PRIMARY_HOVER = ACCENT_HOVER
+ON_PRIMARY = ON_ACCENT
+
+# --- semantic status colours ---------------------------------------------------------------------------------------------
+AMBER = "#E9AB3F"        # busy (starting / stopping / loading) and warnings
+BLUE = "#5AB8F0"         # the model is reading a prompt (dot + activity bar), as Strata's Monitor
+RED = "#E5484D"          # error dot, error marks
+RED_TEXT = "#F4A9AB"     # error copy on dark (9.7:1 on BG)
+DANGER = "#C4393F"       # destructive button fill (white text 5.3:1)
+DANGER_HOVER = "#AD3238"
+ON_DANGER = "#FFFFFF"
 
 LED = {"IDLE": TEXT_3, "STARTING": AMBER, "STOPPING": AMBER, "LOADING": AMBER, "ACTIVE": ACCENT, "ERROR": RED}
 
-# --- radii (nested: card 12 → control 10; small icon buttons 8) ----------------------------------------------------------------------------
-R_CARD = 12
-R_CONTROL = 10
+# --- data colours ------------------------------------------------------------------------------------------------------
+APPS_SEG = "#4B4D55"     # neutral data grey: finished-request bars, "everything else" in the memory bar
+# Muted categorical ramp for the memory bar's per-app slices, assigned by rank (biggest first). Mid lightness so no
+# slice outshines the engine's green; no green in it, so the engine stays the only green; ordered so neighbouring
+# slices differ in hue by >= 90 degrees (blue, ochre, violet, teal, rose, khaki, orchid, terracotta).
+SEGMENT_COLORS = ("#6E8FC4", "#C0925A", "#9A7BC0", "#4FA3A0", "#C27480", "#A6A25E", "#B57AAE", "#C98A6A")
 
-GEAR_GLYPH = "\uE713"   # Segoe Fluent Icons "Settings"
-CHEVRON_DOWN = "\uE70D"  # stats section collapsed
-CHEVRON_UP = "\uE70E"    # stats section expanded
+# --- spacing, radii, type --------------------------------------------------------------------------------------------
+SP_1, SP_2, SP_3, SP_4, SP_6 = 4, 8, 12, 16, 24
+R_SMALL = 6              # chips, icon buttons, checkboxes
+R_CONTROL = 8            # buttons, inputs, menus
+R_BUTTON_L = 10          # the main window's big primary button
+R_CARD = 12              # cards (nested: card 12 > control 8)
+
+FS_CAPTION = 11          # captions, units, legends, table notes
+FS_BODY = 12             # body text, secondary buttons
+FS_LABEL = 13            # labels that lead a row, primary buttons in dialogs
+FS_TITLE = 15            # dialog titles, numbers that lead a card
+FS_HEADLINE = 16         # the main window's primary button
+
+GEAR_GLYPH = ""    # Segoe Fluent Icons "Settings"
+CHEVRON_DOWN = ""  # section collapsed
+CHEVRON_UP = ""    # section expanded
 
 _FAMILY_CACHE: dict[str, str] = {}
 
@@ -64,10 +102,21 @@ def ui_family() -> str:
     return _pick("Segoe UI Variable Text", "Segoe UI")
 
 
+def display_family() -> str:
+    """The optical size for numbers and titles of 15 px and up."""
+    return _pick("Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI")
+
+
 def semibold() -> tuple[str, str]:
     """(family, weight) for the 600 weight: Windows' own Semibold family when it is installed (Tk only knows
     normal and bold, so the weight comes from the family), else the UI family in bold."""
     family = _pick("Segoe UI Variable Text Semibold", "Segoe UI Semibold", "")
+    return (family, "normal") if family else (ui_family(), "bold")
+
+
+def display_semibold() -> tuple[str, str]:
+    """(family, weight) for semibold numbers and titles of 15 px and up."""
+    family = _pick("Segoe UI Variable Display Semibold", "Segoe UI Variable Text Semibold", "Segoe UI Semibold", "")
     return (family, "normal") if family else (ui_family(), "bold")
 
 
@@ -79,10 +128,20 @@ def icon_family() -> str:
     return _pick("Segoe Fluent Icons", "Segoe MDL2 Assets")
 
 
+def font(size: int = FS_BODY, weight: str = "normal", display: bool = False) -> Any:
+    """A CTkFont on the type scale. weight "semibold" uses the Semibold family (see semibold()); display=True picks
+    the Display optical size (titles, big numbers)."""
+    import customtkinter as ctk
+    if weight == "semibold":
+        family, w = display_semibold() if display else semibold()
+        return ctk.CTkFont(family=family, size=size, weight=w)
+    return ctk.CTkFont(family=display_family() if display else ui_family(), size=size, weight=weight)
+
+
 def mix(fg: str, bg: str, alpha: float) -> str:
     """`fg` at `alpha` opacity over `bg` as a solid #RRGGBB.
 
-    tk.Canvas has no alpha, so graph area fills are pre-blended tints of existing tokens (no new palette colours).
+    tk.Canvas and CTk have no alpha, so tints (status badges, graph fills) are pre-blended from existing tokens.
     """
     a = min(1.0, max(0.0, float(alpha)))
     f = [int(fg[i:i + 2], 16) for i in (1, 3, 5)]
@@ -90,8 +149,37 @@ def mix(fg: str, bg: str, alpha: float) -> str:
     return "#" + "".join(f"{round(fc * a + bc * (1 - a)):02X}" for fc, bc in zip(f, b))
 
 
-def fmt_gb(mb: float | None, digits: int = 1) -> str:
-    return f"{(mb or 0.0) / 1024.0:.{digits}f} GB"
+def tint(color: str, alpha: float = 0.16, bg: str = BG) -> str:
+    """A status colour as a quiet background (status badge, hover of a coloured row)."""
+    return mix(color, bg, alpha)
+
+
+# --- component styles: keyword arguments for CustomTkinter widgets ---------------------------------------------------------
+# Button hierarchy, the same in every window: one primary (filled accent) per view, secondary actions tonal
+# (RAISED), quiet actions ghost (no fill), destructive actions red (only for an action that removes or closes
+# something). Use as ctk.CTkButton(parent, text=..., **T.button("primary"), ...).
+_BUTTONS: dict[str, dict[str, Any]] = {
+    "primary": {"fg_color": ACCENT, "hover_color": ACCENT_HOVER, "text_color": ON_ACCENT,
+                "text_color_disabled": mix(ON_ACCENT, ACCENT, 0.55)},
+    "secondary": {"fg_color": RAISED, "hover_color": RAISED_HOVER, "text_color": TEXT,
+                  "text_color_disabled": TEXT_3},
+    "ghost": {"fg_color": "transparent", "hover_color": RAISED, "text_color": TEXT_2, "text_color_disabled": TEXT_3},
+    "danger": {"fg_color": DANGER, "hover_color": DANGER_HOVER, "text_color": ON_DANGER,
+               "text_color_disabled": mix(ON_DANGER, DANGER, 0.55)},
+}
+
+
+def button(kind: str = "secondary", radius: int = R_CONTROL) -> dict[str, Any]:
+    """CTkButton colours + corner radius for one rung of the button hierarchy (primary / secondary / ghost / danger)."""
+    return {**_BUTTONS[kind], "corner_radius": radius, "border_width": 0}
+
+
+CHECKBOX: dict[str, Any] = {"fg_color": ACCENT, "hover_color": ACCENT_HOVER, "checkmark_color": ON_ACCENT,
+                            "border_color": TEXT_3, "corner_radius": 4, "border_width": 2}
+SWITCH: dict[str, Any] = {"progress_color": ACCENT, "fg_color": RAISED_HOVER, "button_color": TEXT,
+                          "button_hover_color": "#FFFFFF"}
+ENTRY: dict[str, Any] = {"fg_color": RAISED, "border_color": HAIRLINE, "border_width": 1, "text_color": TEXT,
+                         "placeholder_text_color": TEXT_3, "corner_radius": R_CONTROL}
 
 
 def dark_caption(win) -> None:

@@ -100,6 +100,8 @@ class FakeHf:
         self.active = 0
         self.lock = threading.Lock()
         self.list_calls = 0
+        self.batch_error: HfError | None = None   # check_batch raises this when set
+        self.batch_calls: list[list] = []
 
     def parse_repo(self, text):
         m = re.fullmatch(r"(?:https?://)?(?:huggingface\.co/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/\S*)?",
@@ -117,10 +119,16 @@ class FakeHf:
             raise HfError("not_found")
         return r
 
+    def check_batch(self, files):
+        self.batch_calls.append(list(files))
+        if self.batch_error is not None:
+            raise self.batch_error
+        hf_download.check_batch(files)            # pure: the real duplicate-name rule
+
     def pending_part(self, dest, file, listing):
         return self.pending.get(file.path, 0)
 
-    def discard_part(self, dest, file):
+    def discard_part(self, dest, file, listing=None):
         self.pending.pop(file.path, None)
 
     def free_space(self, dest):
@@ -667,6 +675,31 @@ def x_span(dlg, w) -> tuple[float, float]:
     return left, left + w.winfo_width() / scale
 
 
+def test_batch_refused(root) -> None:
+    """A batch hf_download.check_batch refuses (two files saved under one local name): its sentence is shown as
+    an error, nothing is downloaded and the ticks stay for the user to fix."""
+    hf = FakeHf()
+    hf.batch_error = HfError("refused", "Two of the chosen files would both be saved as model.gguf "
+                                        "(Q4/model.gguf and Q8/model.gguf). Choose one of them.")
+    dlg, _done = open_dialog(root, hf)
+    try:
+        dlg.set_repo(REPO)
+        dlg.list_files()
+        check(pump_until(root, lambda: len(dlg.row_texts()) == 5), "refused batch: listing arrives")
+        dlg.flow.toggle(dlg.flow.rows[0])
+        dlg.flow.toggle(dlg.flow.rows[1])
+        pump(root, 0.05)
+        dlg._download_btn.invoke()
+        pump(root, 0.2)
+        eq((dlg.message_text(), hf.download_calls, dlg.flow.phase, dlg.ticked_rows()),
+           (hf.batch_error.message, 0, "list", [0, 1]),
+           "the refusal's own sentence, no download, the ticks kept")
+        eq(len(hf.batch_calls), 1, "check_batch asked once, before anything is fetched")
+        shot(dlg, "download_batch_refused")
+    finally:
+        close_dialog(root, dlg)
+
+
 def test_batch(root) -> Path | None:
     """Several ticked files: checkbox marks, 'Download N files', no Discard, 'File 2 of 3: ...' while it runs."""
     hf = FakeHf()
@@ -885,12 +918,15 @@ def test_folder_view(root) -> Path | None:
         eq((label_look(qt)[:2], str(qt._label.cget("justify")), str(qt.cget("anchor"))), ((T_.TEXT, 12), "left", "nw"),
            "the question: 12 px, TEXT, left-aligned")
         kb, yb = dlg._keep_btn, dlg._yes_btn
-        eq((str(kb.cget("fg_color")), int(kb.cget("border_width")), str(kb.cget("border_color")),
-            str(kb.cget("text_color")), str(kb.cget("font").cget("weight"))),
-           ("transparent", 1, T_.RAISED_HOVER, T_.TEXT, "normal"), "Keep: an outline button, as Close")
-        eq((str(yb.cget("fg_color")), str(yb.cget("hover_color")), str(yb.cget("text_color")),
-            str(yb.cget("font").cget("weight"))), (T_.DANGER, T_.DANGER_HOVER, T_.TEXT, "bold"),
-           "Delete for good: the danger fill, bold")
+        cb = dlg._close_btn
+        eq((str(kb.cget("fg_color")), int(kb.cget("border_width")), str(kb.cget("text_color")),
+            str(kb.cget("font").cget("weight"))),
+           (str(cb.cget("fg_color")), int(cb.cget("border_width")), str(cb.cget("text_color")), "normal"),
+           "Keep: the tonal secondary button, as Close")
+        eq((str(kb.cget("fg_color")), str(yb.cget("fg_color")), str(yb.cget("hover_color")),
+            str(yb.cget("text_color")), str(yb.cget("font").cget("weight"))),
+           (T_.RAISED, T_.DANGER, T_.DANGER_HOVER, T_.ON_DANGER, "bold"),
+           "Delete for good: the danger fill, white bold text")
         yl, yr = x_span(dlg, yb)
         kl, kr = x_span(dlg, kb)
         check(abs(yr - (dd.WIDTH - dd.PAD)) <= 1 and abs(yl - kr - 8) <= 1,
@@ -1083,7 +1119,7 @@ def run() -> int:
     try:
         for fn in (test_enter_and_bad_repo, test_list_and_select, test_resume_and_discard, test_progress_and_cancel,
                    test_done, test_errors, test_long_list_scrolls, test_change_folder, test_close_paths,
-                   test_batch, test_folder_view, test_folder_switch_rules):
+                   test_batch, test_batch_refused, test_folder_view, test_folder_switch_rules):
             gc.collect()
             print(f"-- {fn.__name__}", flush=True)
             try:

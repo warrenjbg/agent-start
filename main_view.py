@@ -1,19 +1,24 @@
-"""The main window's drawing code, moved verbatim out of main.AgentStartApp (class AppView, a mixin).
+"""The main window's drawing code (class AppView, a mixin of main.AgentStartApp).
 
-AppView builds the window (_build_ui) and redraws it: the status line and its detail line, the power button, the
-activity bar, the stats panels and their pins, the window's height and position. Its methods are the old
-AgentStartApp methods, character for character; main.AgentStartApp inherits them (class AgentStartApp(AppView,
-ctk.CTk)), so `self` is always the app. The on/off logic, the workers and the wiring stay in main.py.
+AppView builds the window (_build_ui) and redraws it: the header (status badge, summary, timer, model switch,
+gear), its detail line, the primary button, the activity bar, the panels (memory with its per-app breakdown, context,
+VRAM, decode, prompt reading) and their pins, the window's height and position. main.AgentStartApp is declared as
+class AgentStartApp(AppView, AppTray, ctk.CTk), so `self` is always the app. The on/off logic, the workers and the
+wiring stay in main.py.
 
 The constants below are the ones only this drawing code reads, with the sizes and colours derived from them that
 the tests read (SETUP_H, PENDING_H, PILL_COLORS, LOADING_COLOR); main.py re-exports them under their old names.
 Names that main.py's own code also reads (the layout sizes, the panels, the state names, STATS_MS) are in
 app_consts.py.
+
+Layout (logical px, the window is WIDTH 360): 16 px side margins everywhere. BASE_H 110 = 18 top + 28 header + 16 +
+48 button. The detail line adds DETAIL_H 18 (8 + 16 line + 10 - 16), the load progress bar PROGRESS_H 14 (4 bar + 10).
 """
 from __future__ import annotations
 
 import ctypes
 import logging
+import threading
 import time
 import tkinter
 from typing import Any
@@ -21,11 +26,15 @@ from typing import Any
 import customtkinter as ctk
 from customtkinter.windows.widgets.core_widget_classes import DropdownMenu
 
+import config_store
+import ram_breakdown
 import theme as T
-from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, PANELS, STARTING, STATS_GAP, STATS_MS, STOPPING,
-                        WIDTH)
-from graphs import BarGraph, ContextGauge, LineGraph, StatRow, fmt_rate
-from text_util import context_level as _ctx_level, context_readout as _ctx_readout, fmt_tokens as _fmt_tokens, short as _short
+from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, MEM_CARD_H, PANELS, STARTING, STATS_GAP, STATS_MS,
+                        STOPPING, WIDTH)
+from graphs import BarGraph, ContextGauge, LineGraph, MemGauge, StatRow, fmt_rate
+from metrics_store import context_visible
+from text_util import context_level as _ctx_level, context_readout as _ctx_readout
+from text_util import fmt_tokens as _fmt_tokens, short as _short
 
 log = logging.getLogger("agent_start")
 
@@ -36,7 +45,7 @@ _CTX_VALUE = {"normal": T.TEXT, "amber": T.AMBER, "red": T.RED_TEXT}
 
 PIN_GLYPH, PINNED_GLYPH = "\uE718", "\uE842"    # Segoe Fluent Icons "Pin" (outline) / "PinnedFill"
 
-# Status line: (title, LED colour) per state. Sentence case, no shouting pill.
+# Status badge: (title, dot colour) per state. Sentence case; the badge is the dot colour as a quiet tint.
 STATUS = {
     IDLE: ("Idle", T.LED["IDLE"]),
     STARTING: ("Starting", T.LED["STARTING"]),
@@ -46,13 +55,24 @@ STATUS = {
 }
 LOADING_STATUS = ("Loading", T.LED["LOADING"])
 LOW_RAM_STATUS = ("Serving", T.AMBER)   # Strata fell back to reading experts from the SSD (amber LED + summary)
-# Compact header (v1.1): status line + optional one-line detail. Spacing is measured from the rendered text so the
-# detail line sits 10 px from the status text above and 10 px from the button / progress bar below.
-DETAIL_INDENT = 32                       # window margin 16 + LED 8 + gap 8: the detail aligns with the state text
-DETAIL_WRAP = 360 - DETAIL_INDENT - 16
-GAP_HEAD_BUTTON = 12                     # status line -> button when no detail is shown
-GAP_DETAIL_TOP = 4                       # status row (28 px, title centred) -> detail line
+# Header: status badge + summary, then an optional one-line detail, then the primary button. Every block starts at
+# the 16 px window margin: the badge, the detail line, the button and the cards share one left edge.
+MARGIN = 16                              # window side margin (cards, button, header)
+HEAD_TOP = 18                            # window top -> header row
+HEAD_H = 28                              # the header row (the icon buttons are 28 px)
+HEAD_PADX = (10, 12)                     # the header row's frame: 6 px of it is the hover tint around the badge
+BADGE_INSET = 6                          # header frame -> badge: badge left edge = HEAD_PADX[0] + 6 = MARGIN
+BADGE_H = 24
+BADGE_PADX = (9, 10)                     # inside the badge: left of the dot, right of the title
+DOT = 8                                  # the status dot
+DOT_GAP = 6                              # dot -> title
+DETAIL_INDENT = MARGIN                   # the detail line starts under the badge's left edge
+DETAIL_WRAP = 360 - DETAIL_INDENT - MARGIN
+GAP_HEAD_BUTTON = 16                     # header -> button when no detail is shown
+GAP_DETAIL_TOP = 8                       # header -> detail line
 GAP_AFTER_DETAIL = 10                    # detail line -> button / progress bar
+BUTTON_H = 48                            # the primary button: full width (WIDTH - 2 * MARGIN)
+PROGRESS_BAR_H = 4
 SETUP_CARD_GAP = 12                      # status line -> the set-up card (nothing configured, an install was found)
 SETUP_CARD_H = 52
 SETUP_HINT_GAP = 8                       # button -> "or open Settings…"
@@ -63,20 +83,71 @@ CARD_TOP = 14                            # button -> first panel
 BAR_H = 14                               # the expand bar at the bottom
 BAR_PAD = 5                              # above and below the bar
 SWITCH_GLYPH = "\uE8AB"                  # Segoe Fluent Icons "Switch"
-ACT_BAR_X = 22                           # activity bar under the status line: starts at the state text...
+ACT_BAR_X = BADGE_INSET                  # activity bar along the header's bottom: starts under the badge...
 ACT_BAR_RIGHT = 36                       # ...and ends before the gear (logical px)
 ACT_STATUS = {"reading": ("Reading", T.BLUE), "generating": ("Generating", T.ACCENT), "queued": ("Queued", T.AMBER)}
-# Kept for tests/back-compat: the LED colour per state.
+# Kept for tests/back-compat: the dot (LED) colour per state.
 PILL_COLORS = {k: v[1] for k, v in STATUS.items()}
 LOADING_COLOR = LOADING_STATUS[1]
+BADGE_TINT = 0.16                        # the badge background: the dot colour at 16 % over the window colour
 
-# Toggle styles: (fg, hover, text colour). Primary = off-white; everything else is a quiet raised surface.
-TOGGLE_ON = (T.TEXT, T.PRIMARY_HOVER, T.ON_PRIMARY)
+
+def badge_color(dot: str) -> str:
+    """The status badge's background for a dot colour (idle grey gets the raised surface, not a grey tint)."""
+    return T.RAISED if dot == T.LED["IDLE"] else T.tint(dot, BADGE_TINT)
+
+
+# Button styles: (fg, hover, text colour). Turn on is the window's one primary (accent) action; Turn off and Cancel
+# are tonal; Stopping… waits on the card colour.
+TOGGLE_ON = (T.ACCENT, T.ACCENT_HOVER, T.ON_ACCENT)
 TOGGLE_OFF = (T.RAISED, T.RAISED_HOVER, T.TEXT)
 TOGGLE_CANCEL = (T.RAISED, T.RAISED_HOVER, T.TEXT)
 TOGGLE_WAIT = (T.SURFACE, T.SURFACE, T.TEXT_3)
 
 METRICS_FAILS_SHOWN = 3                  # consecutive failed polls before "Metrics unavailable"
+
+# Memory panel: a fixed MEM_CARD_H (73) body with placed rows - title 10..26, bar 34..44, legend 51..66 - then the
+# per-app list while it is open: a caption row and one row per group, RAM_LIST_BOTTOM under the last.
+MEM_HEAD_Y = 10
+MEM_BAR_Y = 34
+MEM_LEGEND_Y = 51
+MEM_LEGEND_H = 15
+RAM_CAPTION_H = 22
+RAM_ROW_H = 20
+RAM_BAR_W = 56                           # the thin proportional bar of a row (scaled to the biggest row)
+RAM_VALUE_W = 58
+RAM_LIST_BOTTOM = 10
+RAM_MIN_SLICE_PX = 3                     # an app slice narrower than this folds into "Other" on the bar
+RAM_SYSTEM_COLOR = T.mix(T.APPS_SEG, T.SURFACE, 0.55)   # "System / kernel": a darker grey than "Other"
+
+
+def ram_list_height(rows: int) -> int:
+    """Logical px the open per-app list adds to the Memory panel for `rows` shown rows."""
+    return RAM_CAPTION_H + rows * RAM_ROW_H + RAM_LIST_BOTTOM
+
+
+def ram_row_color(row: ram_breakdown.Row) -> str:
+    """A breakdown row's colour on the bar and in the list: the categorical ramp by rank, grey for the rest."""
+    if row.kind == "app" and 0 <= row.rank < len(T.SEGMENT_COLORS):
+        return T.SEGMENT_COLORS[row.rank]
+    return RAM_SYSTEM_COLOR if row.kind == "system" else T.APPS_SEG
+
+
+class _GaugePart:
+    """Stands in for the frame main.py's _apply_memory places for a memory segment: place(relwidth=f) and
+    place_forget() set that part's fraction and redraw the canvas bar once (after_idle)."""
+
+    def __init__(self, view: Any, key: str) -> None:
+        self._view, self._key = view, key
+
+    def place(self, **kw: Any) -> None:
+        self._view._set_mem_frac(self._key, kw.get("relwidth", 0.0))
+
+    def place_forget(self) -> None:
+        self._view._set_mem_frac(self._key, 0.0)
+
+    def winfo_ismapped(self) -> bool:
+        return self._view._mem_fracs.get(self._key, 0.0) > 0
 
 
 class AppView:
@@ -94,70 +165,73 @@ class AppView:
         return ctk.CTkFont(family=T.mono_family(), size=size)
 
     def _build_ui(self) -> None:
-        """Front-panel layout on a 4 px grid: status line, detail, progress, power button, memory card."""
+        """Header (status badge · summary · timer · switch · gear), detail line, progress, primary button, panels."""
         self.configure(fg_color=T.BG)
         self.grid_columnconfigure(0, weight=1)
 
-        # Status line: LED · state · short summary · caret … timer · gear. The status part (not the gear) is one
-        # click target that reveals the optional detail line; it is drawn on a frame that tints on hover.
-        top = ctk.CTkFrame(self, fg_color="transparent", height=28, corner_radius=8)
-        top.grid(row=0, column=0, sticky="ew", padx=(10, 12), pady=(14, 0))
+        # Header: badge (dot + state) · short summary · caret … timer · switch · gear. The status part (not the
+        # icon buttons) is one click target that reveals the optional detail line; its frame tints on hover.
+        top = ctk.CTkFrame(self, fg_color="transparent", height=HEAD_H, corner_radius=T.R_CONTROL)
+        top.grid(row=0, column=0, sticky="ew", padx=HEAD_PADX, pady=(HEAD_TOP, 0))
         top.grid_columnconfigure(2, weight=1)
         self.head = top
-        self.led = ctk.CTkFrame(top, width=8, height=8, corner_radius=4, fg_color=T.LED["IDLE"])
-        self.led.grid(row=0, column=0, padx=(6, 8))
-        self.pill = ctk.CTkLabel(top, text="Idle", font=self._font(15, "bold"), text_color=T.TEXT,
-                                 anchor="w", height=20)
-        self.pill.grid(row=0, column=1, sticky="w")
-        self._summary_font = self._font(12)
+        self.badge = ctk.CTkFrame(top, fg_color=badge_color(T.LED["IDLE"]), height=BADGE_H,
+                                  corner_radius=BADGE_H // 2)
+        self.badge.grid(row=0, column=0, padx=(BADGE_INSET, 0))
+        self.led = ctk.CTkFrame(self.badge, width=DOT, height=DOT, corner_radius=DOT // 2, fg_color=T.LED["IDLE"])
+        self.led.grid(row=0, column=0, padx=(BADGE_PADX[0], DOT_GAP), pady=(BADGE_H - DOT) // 2)
+        self.pill = ctk.CTkLabel(self.badge, text="Idle", font=T.font(T.FS_LABEL, "semibold"), text_color=T.TEXT,
+                                 anchor="w", height=BADGE_H - 4)
+        self.pill.grid(row=0, column=1, sticky="w", padx=(0, BADGE_PADX[1]))
+        self._summary_font = self._font(T.FS_BODY)
         self.summary = ctk.CTkLabel(top, text="", font=self._summary_font, text_color=T.TEXT_2, anchor="w",
                                     height=20)
-        self.summary.grid(row=0, column=2, sticky="w", padx=(8, 0))
+        self.summary.grid(row=0, column=2, sticky="w", padx=(10, 0))
         self.caret = ctk.CTkLabel(top, text="", font=ctk.CTkFont(family=T.icon_family(), size=8),
-                                  text_color=T.TEXT_3, width=12, height=20)
+                                  text_color=T.TEXT_MUTED, width=12, height=20)
         self.caret.grid(row=0, column=3, padx=(4, 0))
-        self.elapsed = ctk.CTkLabel(top, text="", font=self._mono(12), text_color=T.TEXT_2, height=20)
+        self.elapsed = ctk.CTkLabel(top, text="", font=self._font(T.FS_BODY), text_color=T.TEXT_2, height=20)
         self.elapsed.grid(row=0, column=4, padx=(6, 4))
-        self.gear = ctk.CTkButton(top, text=T.GEAR_GLYPH, width=28, height=28, corner_radius=8,
-                                  font=ctk.CTkFont(family=T.icon_family(), size=14),
-                                  fg_color="transparent", hover_color=T.RAISED, text_color=T.TEXT_2,
-                                  text_color_disabled=T.HAIRLINE, command=self.open_settings)
+        icon_btn = {"width": 28, "height": 28, "corner_radius": T.R_CONTROL, "fg_color": "transparent",
+                    "hover_color": T.RAISED, "text_color": T.TEXT_2, "text_color_disabled": T.TEXT_3}
+        self.gear = ctk.CTkButton(top, text=T.GEAR_GLYPH, font=ctk.CTkFont(family=T.icon_family(), size=14),
+                                  command=self.open_settings, **icon_btn)
         self.gear.grid(row=0, column=6)
-        self.switch_btn = ctk.CTkButton(top, text=SWITCH_GLYPH, width=28, height=28, corner_radius=8,
-                                        font=ctk.CTkFont(family=T.icon_family(), size=13),
-                                        fg_color="transparent", hover_color=T.RAISED, text_color=T.TEXT_2,
-                                        text_color_disabled=T.HAIRLINE, command=self.open_model_menu)
+        # main.py grids the switch button into column 5 (between the timer and the gear) when there is a choice
+        self.switch_btn = ctk.CTkButton(top, text=SWITCH_GLYPH, font=ctk.CTkFont(family=T.icon_family(), size=13),
+                                        command=self.open_model_menu, **icon_btn)
         self._model_menu = DropdownMenu(self, values=[], command=self._on_model_menu, fg_color=T.SURFACE,
-                                        hover_color=T.RAISED, text_color=T.TEXT, font=self._font(12))
-        # 2 px activity bar along the bottom of the status row (prompt read progress): no extra height
-        self.act_track = tkinter.Frame(top, bg=T.HAIRLINE, height=2, highlightthickness=0, bd=0)
+                                        hover_color=T.RAISED, text_color=T.TEXT, font=self._font(T.FS_BODY))
+        # 2 px activity bar along the bottom of the header (prompt read progress): no extra height
+        self.act_track = tkinter.Frame(top, bg=T.RAISED, height=2, highlightthickness=0, bd=0)
         self.act_fill = tkinter.Frame(self.act_track, bg=T.BLUE, highlightthickness=0, bd=0)
         self._act_frac: float | None = None
-        for w in (top, self.led, self.pill, self.summary, self.caret, self.elapsed):
+        for w in (top, self.badge, self.led, self.pill, self.summary, self.caret, self.elapsed):
             w.bind("<Button-1>", self._on_head_click)
             w.bind("<Enter>", lambda _e: self._head_hover(True))
             w.bind("<Leave>", lambda _e: self._head_hover(False))
 
         # The detail line: hidden unless the user opened it or the state needs it (loading, warnings, errors,
-        # notes). Indented to the state text (LED 8 + gap 8). Wraps to a second line only for long errors.
-        self._detail_font = self._font(12)
-        self._detail_link_font = ctk.CTkFont(family=T.ui_family(), size=12, underline=True)
+        # notes). It starts at the window margin, under the badge. Wraps to a second line only for long errors.
+        self._detail_font = self._font(T.FS_BODY)
+        self._detail_link_font = ctk.CTkFont(family=T.ui_family(), size=T.FS_BODY, underline=True)
         self.preview = ctk.CTkLabel(self, text="", font=self._detail_font, text_color=T.TEXT_2, anchor="w",
                                     justify="left", wraplength=DETAIL_WRAP, height=16)
         self.preview.bind("<Button-1>", self._on_preview_click)
 
-        # Progress: gridded only while Strata loads.
-        self.progress = ctk.CTkProgressBar(self, height=4, corner_radius=2, fg_color=T.SURFACE,
-                                           progress_color=T.ACCENT, border_width=0)
+        # Progress: gridded only while the engine loads.
+        self.progress = ctk.CTkProgressBar(self, height=PROGRESS_BAR_H, corner_radius=PROGRESS_BAR_H // 2,
+                                           fg_color=T.RAISED, progress_color=T.ACCENT, border_width=0)
         self.progress.set(0)
 
-        # The button, and under it (centred) the pending-stop line: "Turns off after this reply · Cancel".
+        # The primary button (full width), and under it (centred) the pending-stop line: "Turns off after this
+        # reply · Cancel".
         self.btn_box = ctk.CTkFrame(self, fg_color="transparent")
-        self.btn_box.grid(row=3, column=0, pady=(GAP_HEAD_BUTTON, 0))
-        self.toggle = ctk.CTkButton(self.btn_box, text="Turn on", width=180, height=56, corner_radius=T.R_CARD,
-                                    font=self._font(16, "bold"), command=self.on_toggle,
-                                    text_color_disabled=T.TEXT_3)
-        self.toggle.pack()
+        self.btn_box.grid(row=3, column=0, sticky="ew", padx=MARGIN, pady=(GAP_HEAD_BUTTON, 0))
+        self.toggle = ctk.CTkButton(self.btn_box, text="Turn on", height=BUTTON_H, corner_radius=T.R_BUTTON_L,
+                                    font=T.font(T.FS_HEADLINE, "semibold"), command=self.on_toggle,
+                                    text_color_disabled=T.TEXT_3, border_width=0)
+        self.toggle.pack(fill="x")
         # set-up card (nothing configured yet, the engine found an install): what was found, centred; the main
         # button below it is the one action ("Choose model"), with a pointer to Settings under it
         self.setup_card = ctk.CTkFrame(self, fg_color=T.SURFACE, corner_radius=T.R_CARD, height=SETUP_CARD_H)
@@ -166,16 +240,16 @@ class AppView:
         self.setup_card.grid_rowconfigure((0, 3), weight=1)
         self._setup_head = ctk.CTkFrame(self.setup_card, fg_color="transparent")
         self._setup_head.grid(row=1, column=0)
-        self.setup_title = ctk.CTkLabel(self._setup_head, text="", font=self._font(13, "bold"), text_color=T.TEXT,
+        self.setup_title = ctk.CTkLabel(self._setup_head, text="", font=T.font(T.FS_LABEL, "semibold"), text_color=T.TEXT,
                                         height=18)
         self.setup_title.pack(side="left")
         self.setup_tag = ctk.CTkLabel(self._setup_head, text="", font=self._font(10), text_color=T.TEXT_2, height=16,
-                                      fg_color=T.RAISED, corner_radius=6)
+                                      fg_color=T.RAISED, corner_radius=T.R_SMALL)
         self.setup_line = ctk.CTkLabel(self.setup_card, text="", font=self._detail_font, text_color=T.TEXT_2,
                                        height=16)
         self.setup_line.grid(row=2, column=0)
         self.setup_hint = ctk.CTkLabel(self.btn_box, text="or open Settings to set it up by hand",
-                                       font=self._detail_font, text_color=T.TEXT_2, height=16)
+                                       font=self._detail_font, text_color=T.TEXT_MUTED, height=16)
         self._setup_shown = False
         self._launch_infos: dict[str, Any] = {}  # menu key -> launcher info (engines without launcher files)
         self.pending_box = ctk.CTkFrame(self.btn_box, fg_color="transparent")
@@ -197,36 +271,106 @@ class AppView:
             c.grid_columnconfigure(0, weight=1)
         card = ctk.CTkFrame(self, fg_color=T.SURFACE, corner_radius=0)
         card.grid_columnconfigure(0, weight=1)
-        self.mem_card = card                     # the Memory panel
-        head = ctk.CTkFrame(card, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", pady=(10, 6))     # the card's 12 px inset comes from the panel
+        self.mem_card = card                     # the Memory panel: a fixed MEM_CARD_H body + the per-app list
+        body = ctk.CTkFrame(card, fg_color="transparent", height=MEM_CARD_H, corner_radius=0)
+        body.grid(row=0, column=0, sticky="ew")  # the card's 12 px inset comes from the panel's padx
+        # Fixed rows, placed (CTk scales place's x / y; heights come from the constructors): title row, the bar,
+        # the legend. The body keeps MEM_CARD_H whatever the fonts measure, so the window's height stays what
+        # app_consts says.
+        head = ctk.CTkFrame(body, fg_color="transparent", height=16, corner_radius=0)
+        head.place(x=0, y=MEM_HEAD_Y, relwidth=1)
         head.grid_columnconfigure(0, weight=1)
-        self.mem_title = ctk.CTkLabel(head, text="Memory", font=self._font(12), text_color=T.TEXT_2,
-                                      anchor="w", height=16)
+        self.mem_title = ctk.CTkLabel(head, text="Memory", font=self._font(T.FS_BODY), text_color=T.TEXT_2,
+                                      anchor="w", height=16, cursor="hand2")
         self.mem_title.grid(row=0, column=0, sticky="w")
-        self.telemetry = ctk.CTkLabel(head, text="", font=self._mono(11), text_color=T.TEXT_3, anchor="e",
-                                      height=16)
+        self.telemetry = ctk.CTkLabel(head, text="", font=self._font(T.FS_CAPTION), text_color=T.TEXT_MUTED,
+                                      anchor="e", height=16)
         self.telemetry.grid(row=0, column=1, sticky="e")
-        self._add_pin(head, "memory", column=2)
+        self.ram_chevron = ctk.CTkButton(head, text=T.CHEVRON_DOWN, width=20, height=16, corner_radius=4,
+                                         font=ctk.CTkFont(family=T.icon_family(), size=9), fg_color="transparent",
+                                         hover_color=T.RAISED, text_color=T.TEXT_MUTED, command=self.toggle_ram_list)
+        self.ram_chevron.grid(row=0, column=2, padx=(6, 0))
+        self._add_pin(head, "memory", column=3)
 
-        self.gauge = ctk.CTkFrame(card, height=8, corner_radius=4, fg_color=T.RAISED)
-        self.gauge.grid(row=1, column=0, sticky="ew")
-        self.gauge.grid_propagate(False)
-        self._seg_apps = ctk.CTkFrame(self.gauge, height=8, corner_radius=4, fg_color=T.APPS_SEG)
-        self._seg_strata = ctk.CTkFrame(self.gauge, height=8, corner_radius=4, fg_color=T.ACCENT)
+        self.gauge = ctk.CTkFrame(body, height=MemGauge.BAR, fg_color=T.SURFACE, corner_radius=0)
+        self.gauge.place(x=0, y=MEM_BAR_Y, relwidth=1)
+        self.mem_gauge = MemGauge(self.gauge)
+        self.mem_gauge.place(x=0, y=0, relwidth=1, relheight=1)
+        self.mem_gauge.configure(cursor="hand2")
+        # main.py's _apply_memory sizes these two as before (place / place_forget); they hand the fractions to the
+        # canvas bar instead of drawing frames of their own
+        self._mem_fracs = {"apps": 0.0, "engine": 0.0}
+        self._mem_draw_id: str | None = None
+        self._seg_apps = _GaugePart(self, "apps")
+        self._seg_strata = _GaugePart(self, "engine")
+        for w in (self.mem_title, self.mem_gauge):
+            w.bind("<Button-1>", lambda _e: self.toggle_ram_list())
 
-        legend = ctk.CTkFrame(card, fg_color="transparent")
-        legend.grid(row=2, column=0, sticky="ew", pady=(8, 10))
+        legend = ctk.CTkFrame(body, fg_color="transparent", height=MEM_LEGEND_H, corner_radius=0)
+        legend.place(x=0, y=MEM_LEGEND_Y, relwidth=1)
         self.legend = {}
-        for col, (key, color, label) in enumerate((("apps", T.APPS_SEG, "Apps"), ("strata", T.ACCENT, self.engine.name),
-                                                   ("free", T.RAISED, "Free"))):
+        for col, (key, label) in enumerate((("strata", self.engine.name), ("apps", "Apps"), ("free", "Free"))):
             cell = ctk.CTkFrame(legend, fg_color="transparent")
-            cell.grid(row=0, column=col, sticky="w", padx=(0, 14))
-            ctk.CTkFrame(cell, width=8, height=8, corner_radius=2, fg_color=color).grid(row=0, column=0,
-                                                                                        padx=(0, 6))
-            lbl = ctk.CTkLabel(cell, text=f"{label} –", font=self._mono(11), text_color=T.TEXT_2, height=14)
+            cell.grid(row=0, column=col, sticky="w", padx=(0, 16))
+            if key == "apps":                            # the apps' slices: a three-colour swatch
+                sw = ctk.CTkFrame(cell, width=12, height=8, fg_color="transparent", corner_radius=0)
+                for i in range(3):
+                    ctk.CTkFrame(sw, width=4, height=8, corner_radius=0,
+                                 fg_color=T.SEGMENT_COLORS[i]).place(x=4 * i, y=0)
+            else:
+                sw = ctk.CTkFrame(cell, width=8, height=8, corner_radius=2,
+                                  fg_color=T.ACCENT if key == "strata" else T.RAISED,
+                                  border_width=0 if key == "strata" else 1, border_color=T.TEXT_3)
+            sw.grid(row=0, column=0, padx=(0, 6))
+            lbl = ctk.CTkLabel(cell, text=f"{label} –", font=self._font(T.FS_CAPTION), text_color=T.TEXT_2,
+                               height=MEM_LEGEND_H)
             lbl.grid(row=0, column=1)
             self.legend[key] = (lbl, label)
+
+        # What else uses the RAM (the chevron, the bar or its title open it): built once, filled from the scan.
+        self.ram_list = ctk.CTkFrame(card, fg_color="transparent", corner_radius=0)
+        self.ram_list.grid_columnconfigure(0, weight=1)
+        cap = ctk.CTkFrame(self.ram_list, fg_color="transparent", height=RAM_CAPTION_H, corner_radius=0)
+        cap.grid(row=0, column=0, sticky="ew")
+        cap.grid_propagate(False)
+        cap.grid_columnconfigure(0, weight=1)
+        self.ram_caption = ctk.CTkLabel(cap, text="", font=T.font(T.FS_CAPTION, "semibold"),
+                                        text_color=T.TEXT_MUTED, anchor="w", height=RAM_CAPTION_H)
+        self.ram_caption.grid(row=0, column=0, sticky="w")
+        self.ram_total = ctk.CTkLabel(cap, text="", font=self._font(T.FS_CAPTION), text_color=T.TEXT_MUTED,
+                                      anchor="e", height=RAM_CAPTION_H)
+        self.ram_total.grid(row=0, column=1, sticky="e")
+        self._ram_rows: list[dict[str, Any]] = []
+        for i in range(ram_breakdown.TOP_N + 2):         # the biggest groups, Other, System / kernel
+            f = ctk.CTkFrame(self.ram_list, fg_color="transparent", height=RAM_ROW_H, corner_radius=0)
+            f.grid_propagate(False)
+            f.grid_columnconfigure(1, weight=1)
+            dot = ctk.CTkFrame(f, width=8, height=8, corner_radius=2, fg_color=T.APPS_SEG)
+            dot.grid(row=0, column=0, padx=(0, 8), pady=(RAM_ROW_H - 8) // 2)
+            name = ctk.CTkLabel(f, text="", font=self._font(T.FS_BODY), text_color=T.TEXT, anchor="w",
+                                height=RAM_ROW_H - 2)
+            name.grid(row=0, column=1, sticky="w")
+            count = ctk.CTkLabel(f, text="", font=self._font(T.FS_CAPTION), text_color=T.TEXT_MUTED, anchor="e",
+                                 height=RAM_ROW_H - 2)
+            count.grid(row=0, column=2, sticky="e", padx=(6, 8))
+            bar = ctk.CTkProgressBar(f, width=RAM_BAR_W, height=4, corner_radius=2, border_width=0,
+                                     fg_color=T.RAISED, progress_color=T.APPS_SEG)
+            bar.grid(row=0, column=3)
+            value = ctk.CTkLabel(f, text="", font=T.font(T.FS_BODY, "semibold"), text_color=T.TEXT_2,
+                                 anchor="e", width=RAM_VALUE_W, height=RAM_ROW_H - 2)
+            value.grid(row=0, column=4, sticky="e")
+            f.grid(row=i + 1, column=0, sticky="ew")
+            self._ram_rows.append({"frame": f, "dot": dot, "name": name, "count": count, "bar": bar,
+                                   "value": value})
+        self._ram_scan: ram_breakdown.RamScan | None = None
+        self._ram_wake = False
+        self._ram_scan_fn = ram_breakdown.scan             # test seam: (engine pids) -> RamScan | None
+        try:
+            self._ram_open = bool(config_store.load_state().get("ram_list_open"))
+        except Exception:  # noqa: BLE001 - a hand-edited state.json must not cost the window
+            self._ram_open = False
+        self._apply_ram_list(fit=False)
+        threading.Thread(target=self._ram_loop, name="hc-ram", daemon=True).start()
 
         # Graph panels
         self.row_context = StatRow(self, "Context", ContextGauge, fg_color=T.SURFACE)
@@ -253,6 +397,14 @@ class AppView:
                                      fg_color="transparent", hover_color=T.SURFACE, text_color=T.TEXT_3,
                                      command=self.toggle_stats)
 
+    def _paint_status(self, title: str, dot: str) -> None:
+        """The status badge: title, dot colour and the badge tint that goes with it (only what changed)."""
+        if self.pill.cget("text") != title:
+            self.pill.configure(text=title)
+        if self.led.cget("fg_color") != dot:
+            self.led.configure(fg_color=dot)
+            self.badge.configure(fg_color=badge_color(dot))
+
     def _style_toggle(self, text: str, colors: tuple[str, str, str], state: str) -> None:
         fg, hover, txt = colors
         self.toggle.configure(text=text, fg_color=fg, hover_color=hover, text_color=txt, state=state)
@@ -265,8 +417,7 @@ class AppView:
         low = st == ACTIVE and self._engine_load is not None and self._engine_load.mode == "low_ram"
         if low and self.loaded is not False:
             title, led = LOW_RAM_STATUS
-        self.pill.configure(text=title)
-        self.led.configure(fg_color=led)
+        self._paint_status(title, led)
         self._sync_setup(st)
         if st in (IDLE, ERROR):
             self._style_toggle(self.engine.setup_action if self._setup_shown else "Turn on", TOGGLE_ON, "normal")
@@ -293,7 +444,7 @@ class AppView:
             self._set_pending_line(None)
         if st != getattr(self, "_launchers_state", None) and st in (IDLE, ACTIVE):
             self._launchers_state = st
-            self._refresh_launchers()            # the ✓ / tray submenu follow a switch made while serving
+            self._refresh_launchers(wait=False)  # the ✓ / tray submenu follow a switch made while serving
         # watch from Turn on (a game started during the load alerts once Strata is ready)
         self.watch.arm_games(st in (STARTING, ACTIVE))
         self.watch.arm_memory(st == ACTIVE and self.loaded is True)
@@ -332,7 +483,7 @@ class AppView:
         if act is not None:
             title, led = ACT_STATUS[act["kind"]]
             summary, detail, frac = self._activity_texts(act, model)
-            self.pill.configure(text=title)              # first: the summary's room depends on the state's width
+            self._paint_status(title, led)               # first: the summary's room depends on the state's width
             q = f" · {act['queued']} queued"
             if act["queued"] and summary.endswith(q) and not self._fits_summary(summary):
                 summary, detail = summary[: -len(q)], detail + q     # keep the numbers whole; queue goes below
@@ -356,8 +507,7 @@ class AppView:
                 summary = self.engine.low_ram_label
         elif self._gpu_fit_slow():
             detail, color = self.engine.gpu_fit_serving, T.AMBER
-        self.pill.configure(text=title)
-        self.led.configure(fg_color=led)
+        self._paint_status(title, led)
         self._set_act_bar(frac)
         # the detail line carries the context indicator's warning colour unless a state warning already colours it
         detail_color = self._context_color() if color == T.TEXT_2 else None
@@ -416,17 +566,23 @@ class AppView:
             parts.append(f"last reply {series[-1]:.0f} tok/s")
         return " · ".join(parts)
 
+    def _context_fresh(self) -> bool:
+        """The context figures may be shown: serving, and the last metrics poll succeeded (a stale reading - and its
+        red level - must not hold the detail line open)."""
+        return context_visible(self.state_name, getattr(self, "_metrics_fails", 0))
+
     def _context_readout(self) -> str | None:
-        """'Context: 513K / 1M (49%)' while the engine reports its window and the context it holds, else None."""
+        """'Context: 513K / 1M (49%)' while the engine reports its window and the context it holds and the last
+        poll succeeded, else None."""
         m = getattr(self, "metrics", None)
-        ro = m.context_readout() if m is not None else None
+        ro = m.context_readout() if m is not None and self._context_fresh() else None
         return _ctx_readout(*ro) if ro else None
 
     def _context_color(self) -> str | None:
         """The context indicator's warning colour for the detail line: amber from 60% of the window, red above
         80% (the engine rejects prompt + max_tokens before 100%); None while normal or unknown."""
         m = getattr(self, "metrics", None)
-        ro = m.context_readout() if m is not None else None
+        ro = m.context_readout() if m is not None and self._context_fresh() else None
         if not ro:
             return None
         level = _ctx_level(ro[0] / ro[1])
@@ -470,8 +626,9 @@ class AppView:
     def _summary_budget(self) -> int:
         """Logical px left for the summary on the status line. CTkFont.measure is unscaled, like the layout."""
         used = self.pill.cget("font").measure(self.pill.cget("text"))
-        # row margins 10+12, LED 8 + pads 6/8, summary pad 8, caret 12 + pad 4, timer pads 6+4, gear 28, 2 spare
-        fixed = WIDTH - 22 - 22 - 8 - 16 - 10 - 28 - 2
+        # header margins 10+12, badge inset 6, badge pads 9+10 + dot 8 + gap 6, summary pad 10, caret 12 + pad 4,
+        # timer pads 6+4, gear 28, 2 spare
+        fixed = (WIDTH - sum(HEAD_PADX) - BADGE_INSET - sum(BADGE_PADX) - DOT - DOT_GAP - 10 - 16 - 10 - 28 - 2)
         if self.switch_btn.winfo_manager():
             fixed -= 28 + 2
         timer = (self.elapsed.cget("font").measure(self.elapsed.cget("text")) + 10) if self.elapsed.cget("text") else 0
@@ -522,7 +679,7 @@ class AppView:
         busy = self.state_name == STARTING and self._start_phase == "server"
         clickable = has and not forced
         self.caret.configure(text=(T.CHEVRON_UP if show else T.CHEVRON_DOWN) if clickable else "")
-        for w in (self.head, self.led, self.pill, self.summary, self.caret, self.elapsed):
+        for w in (self.head, self.badge, self.led, self.pill, self.summary, self.caret, self.elapsed):
             try:
                 w.configure(cursor="hand2" if clickable else "")
             except Exception:  # noqa: BLE001 - CTkFrame without cursor support
@@ -535,22 +692,22 @@ class AppView:
             return
         self._layout_key = key
         if setup:
-            self.setup_card.grid(row=2, column=0, sticky="ew", padx=16,
+            self.setup_card.grid(row=2, column=0, sticky="ew", padx=MARGIN,
                                  pady=(GAP_AFTER_DETAIL if show else SETUP_CARD_GAP, 0))
             self.setup_hint.pack(pady=(SETUP_HINT_GAP, 0))
         else:
             self.setup_card.grid_remove()
             self.setup_hint.pack_forget()
         if show:
-            self.preview.grid(row=1, column=0, sticky="ew", padx=(DETAIL_INDENT, 16), pady=(GAP_DETAIL_TOP, 0))
+            self.preview.grid(row=1, column=0, sticky="ew", padx=(DETAIL_INDENT, MARGIN), pady=(GAP_DETAIL_TOP, 0))
         else:
             self.preview.grid_remove()
         if busy:
-            self.progress.grid(row=2, column=0, sticky="ew", padx=16,
+            self.progress.grid(row=2, column=0, sticky="ew", padx=MARGIN,
                                pady=(GAP_AFTER_DETAIL if show else GAP_HEAD_BUTTON, 0))
         else:
             self.progress.grid_remove()
-        self.btn_box.grid(row=3, column=0,
+        self.btn_box.grid(row=3, column=0, sticky="ew", padx=MARGIN,
                           pady=(GAP_AFTER_DETAIL if (show or busy or setup) else GAP_HEAD_BUTTON, 0))
         if self._pending_shown:
             self.pending_box.pack(pady=(PENDING_GAP, 0))
@@ -815,6 +972,139 @@ class AppView:
             row.set_value(f"{fmt_rate(series[-1])} tok/s", T.TEXT, "last")
         else:
             row.set_value("–", T.TEXT_3)
+
+    # ------------------------------------------------------------------ memory bar + per-app breakdown
+    def _set_mem_frac(self, key: str, frac: Any) -> None:
+        """main.py's memory sample (through _GaugePart): one part's share of RAM; the bar redraws once per sample."""
+        try:
+            f = max(0.0, float(frac or 0.0))
+        except (TypeError, ValueError):
+            f = 0.0
+        self._mem_fracs[key] = f
+        if self._mem_draw_id is None and not self._destroyed:
+            self._mem_draw_id = self.after_idle(self._draw_mem_gauge)
+
+    def _ram_rows_now(self) -> list[ram_breakdown.Row]:
+        """The breakdown rows for the last scan and the last memory sample (main.py's (total, avail, engine))."""
+        used = engine = None
+        mem = getattr(self, "_mem", None)
+        if mem:
+            total, avail, engine_mb = mem
+            used = max(0.0, float(total) - float(avail))
+            engine = None if engine_mb is None else min(used, max(0.0, float(engine_mb)))
+        return ram_breakdown.breakdown(self._ram_scan, used, engine)
+
+    def _draw_mem_gauge(self) -> None:
+        """The memory bar: the engine (accent) first, then the other apps - one muted slice per big app once a scan
+        is in, Other and System / kernel in greys - and free memory as the track."""
+        self._mem_draw_id = None
+        if self._destroyed:
+            return
+        fe, fa = self._mem_fracs["engine"], self._mem_fracs["apps"]
+        parts: list[tuple[str, float]] = [(T.ACCENT, fe)] if fe > 0 else []
+        rows = self._ram_rows_now()
+        width = max(1, self.mem_gauge.winfo_width())
+        split = ram_breakdown.bar_parts(rows, fa, RAM_MIN_SLICE_PX / width)
+        parts += [(ram_row_color(r), f) for r, f in split] if split else [(T.APPS_SEG, fa)]
+        self.mem_gauge.set_parts(parts)
+        if self._ram_open:
+            self._fill_ram_rows(rows)
+
+    def toggle_ram_list(self) -> None:
+        """The chevron, the bar or its title: show / hide what else uses the RAM (remembered in state.json)."""
+        self._ram_open = not self._ram_open
+        self._save_state_later("ram_list_open", self._ram_open)
+        scan = self._ram_scan
+        if self._ram_open and (scan is None or time.monotonic() - scan.at > ram_breakdown.SCAN_S):
+            self._ram_wake = True                       # stale: the worker scans again within a second
+        self._apply_ram_list()
+
+    def _apply_ram_list(self, fit: bool = True) -> None:
+        glyph = T.CHEVRON_UP if self._ram_open else T.CHEVRON_DOWN
+        if self.ram_chevron.cget("text") != glyph:
+            self.ram_chevron.configure(text=glyph)
+        if self._ram_open:
+            self.ram_list.grid(row=1, column=0, sticky="ew", pady=(0, RAM_LIST_BOTTOM))
+            self._fill_ram_rows()
+        else:
+            self.ram_list.grid_remove()
+        if fit:
+            self._fit_height(force=True)
+            self._keep_on_screen()
+
+    def _ram_rows_shown(self) -> int:
+        """Rows the open list shows now (the 'Collecting…' row counts as one)."""
+        return sum(1 for r in self._ram_rows if r["frame"].winfo_manager())
+
+    @staticmethod
+    def _set(widget: Any, **kw: Any) -> None:
+        """configure() only what changed (the list refills every memory sample while it is open)."""
+        new = {k: v for k, v in kw.items() if str(widget.cget(k)) != str(v)}
+        if new:
+            widget.configure(**new)
+
+    def _fill_ram_rows(self, rows: list[ram_breakdown.Row] | None = None) -> None:
+        """One line per group: colour dot · name · process count · a thin bar (share of the biggest) · size; then
+        Other and System / kernel. Before the first scan: one 'Collecting…' line."""
+        if rows is None:
+            rows = self._ram_rows_now()
+        has_engine = self._mem_fracs.get("engine", 0.0) > 0
+        self._set(self.ram_caption, text=f"BESIDES {self.engine.name.upper()}" if has_engine else "BY APP")
+        self._set(self.ram_total, text=f"{ram_breakdown.fmt_mb(sum(r.mb for r in rows))} in use" if rows else "")
+        before = self._ram_rows_shown()
+        peak = max((r.mb for r in rows), default=0.0) or 1.0
+        for i, w in enumerate(self._ram_rows):
+            if i >= max(1, len(rows)):
+                if w["frame"].winfo_manager():
+                    w["frame"].grid_remove()
+                continue
+            if not rows:                                 # no scan yet
+                self._set(w["dot"], fg_color=T.SURFACE)
+                self._set(w["name"], text="Collecting…", text_color=T.TEXT_MUTED)
+                self._set(w["count"], text="")
+                self._set(w["value"], text="")
+                w["bar"].set(0)
+            else:
+                r = rows[i]
+                color = ram_row_color(r)
+                self._set(w["dot"], fg_color=color)
+                self._set(w["name"], text=_short(r.label, 26) if r.kind == "app" else r.label,
+                          text_color=T.TEXT if r.kind == "app" else T.TEXT_2)
+                self._set(w["count"], text=f"×{r.count}" if r.kind == "app" and r.count > 1 else "")
+                self._set(w["bar"], progress_color=color)
+                w["bar"].set(min(1.0, max(0.0, r.mb / peak)))
+                self._set(w["value"], text=ram_breakdown.fmt_mb(r.mb))
+            if not w["frame"].winfo_manager():
+                w["frame"].grid()
+        if self._ram_rows_shown() != before and self._ram_open:
+            self._fit_height()
+
+    def _apply_ram_scan(self, result: ram_breakdown.RamScan) -> None:
+        """One scan (worker -> Tk thread): the bar's slices and the list follow it."""
+        if self._destroyed or result is None:
+            return
+        self._ram_scan = result
+        self._draw_mem_gauge()
+
+    def _ram_loop(self) -> None:
+        """Worker (hc-ram): one breakdown scan right away, then every SCAN_S while the window is visible; paused
+        while it is hidden in the tray or minimised (`_iconic`); the open list asks for a fresh one (`_ram_wake`).
+        Reads the process table only (no engine port); hands the result to the Tk thread through post()."""
+        stop = self._stop_evt
+        last: float | None = None
+        while not stop.is_set():
+            due = last is None or time.monotonic() - last >= ram_breakdown.SCAN_S or self._ram_wake
+            if due and not self._iconic and not self._destroyed:
+                self._ram_wake = False
+                last = time.monotonic()
+                try:
+                    pids = set(self.endpoint.protected_pids() or ())
+                except Exception:  # noqa: BLE001 - no engine (or a stub): nothing to count apart
+                    pids = set()
+                result = self._ram_scan_fn(pids)
+                if result is not None:
+                    self.post(self._apply_ram_scan, result)
+            stop.wait(1.0)
 
 
 def _work_area(win) -> tuple[int, int, int, int] | None:
