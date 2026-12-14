@@ -346,6 +346,64 @@ def test_evicted() -> None:
     got, _ = series(st, lambda t: strata_at(1500, big(name="Game.exe", mb=6000)), NOW, NOW + 60, 300)
     check("an app that meets both rules is reported once (the eviction comes first)",
           [(t - NOW, r.reason) for t, r in got] == [(6.0, "evicted")], str([(t - NOW, r.reason) for t, r in got]))
+    test_evicted_private()
+
+
+def test_evicted_private() -> None:
+    section("4c. the eviction rule judges the engine's PRIVATE working set (mapped model pages may be trimmed)")
+    st0 = MemState(arm_time=ARM)
+    _r, st0 = decide(st0, [], ARM + 1, 3000.0, TOTAL, FAST, strata_mb=40000.0, engine_private_mb=2000.0)
+    check("baseline: the peak is the private working set", st0.peak_strata_mb == 2000.0, str(st0.peak_strata_mb))
+    got, _ = dseries(st0, [av(mb=2500)], 300.0, NOW, NOW + 60, strata_mb=3000.0, engine_private_mb=2000.0)
+    check("llama.cpp with a memory-mapped model: working set 40 -> 3 GB, private unchanged -> never", got == [],
+          str(got))
+    st1 = MemState(arm_time=ARM)
+    _r, st1 = decide(st1, [], ARM + 1, 3000.0, TOTAL, FAST, strata_mb=48000.0, engine_private_mb=47000.0)
+    got, _ = dseries(st1, [av(mb=2500)], 300.0, NOW, NOW + 60, strata_mb=2000.0, engine_private_mb=1500.0)
+    check("Strata's private memory pushed out (47 -> 1.5 GB) -> reported after 6 s",
+          [(t - NOW, r.reason, r.strata_mb) for t, r in got] == [(6.0, "evicted", 1500.0)],
+          str([(t - NOW, r.reason, r.strata_mb) for t, r in got]))
+    got, _ = dseries(st1, [av(mb=2500)], 300.0, NOW, NOW + 60, strata_mb=2000.0)
+    check("no private figure given (fakes): the working set is judged as before", len(got) == 1, str(got))
+
+    # private_mb(): kernel rows whose create_time matches only
+    procs = {1: P(1, "a.exe", ct=100.0), 2: P(2, "b.exe", ct=200.0), 3: P(3, "c.exe", ct=300.0)}
+    table = {1: SysProc(9, 100.0, 1, 50 * MB, 30 * MB), 2: SysProc(9, 999.0, 1, 70 * MB, 60 * MB)}
+    check("private_mb(): matching rows summed, a reused pid / missing row skipped",
+          mem_watch.private_mb({1, 2, 3}, procs, table) == 30.0, str(mem_watch.private_mb({1, 2, 3}, procs, table)))
+    check("private_mb(): no tree / no table -> None",
+          mem_watch.private_mb(None, procs, table) is None and mem_watch.private_mb({1}, procs, None) is None)
+
+    # the watcher feeds both figures: an engine whose mapped pages are trimmed is never reported as evicted
+    eng, app = 600, 500
+    snap = [{"pid": 10, "name": "explorer.exe", "exe": SR + r"\explorer.exe", "create_time": ARM - 5000},
+            {"pid": SELF, "name": "AgentStart.exe", "exe": r"C:\Apps\AgentStart\AgentStart.exe",
+             "create_time": ARM - 300},
+            {"pid": eng, "name": "llama-server.exe", "exe": r"D:\llama\llama-server.exe", "create_time": ARM - 200}]
+    rows = {10: SysProc(0, ARM - 5000, 1, 100 * MB, 50 * MB), SELF: SysProc(10, ARM - 300, 1, 100 * MB, 50 * MB),
+            eng: SysProc(10, ARM - 200, 1, 40000 * MB, 2000 * MB)}
+    avail = [3000.0]
+    for trimmed_private, want in ((2000, 0), (300, 1)):
+        reports: list[MemReport] = []
+        mw = MemWatcher(CFG, on_app=reports.append, table_fn=lambda: dict(rows), avail_fn=lambda: (avail[0], TOTAL),
+                        protected_pids=lambda: [eng], self_pid=SELF)
+        mw.arm()
+        arm = mw._state.arm_time if mw._state is not None else ARM
+        rows[eng] = SysProc(10, ARM - 200, 1, 40000 * MB, 2000 * MB)
+        avail[0] = 3000.0
+        mw.begin(snap, 0.0)
+        mw.decide(0.0)                                   # baseline
+        rows[eng] = SysProc(10, ARM - 200, 1, 3000 * MB, trimmed_private * MB)
+        rows[app] = SysProc(10, arm + 1, 1, 2500 * MB, 2400 * MB)
+        avail[0] = 300.0
+        game_like = snap + [{"pid": app, "name": "Game.exe", "exe": r"C:\Apps\Game\Game.exe", "create_time": arm + 1}]
+        for i in range(1, 8):
+            mw.begin(game_like, i * 3.0)
+            for r in mw.decide(i * 3.0):
+                mw.deliver(r)
+        label = ("watcher: working set trimmed, private memory kept -> no eviction report" if not want else
+                 "watcher: private memory pushed out -> one eviction report")
+        check(label, [r.reason for r in reports] == ["evicted"] * want, str([(r.reason, r.title) for r in reports]))
 
 
 # ----------------------------------------------------------------------------------------- 5. grouping/protection
@@ -453,6 +511,9 @@ def test_inputs() -> None:
           and row.create_time is not None and abs(row.create_time - me.create_time()) < 0.01, str(row))
     check("kernel table: own working set matches psutil rss within 64 MB",
           row is not None and abs(row.wset - me.memory_info().rss) < 64 * MB)
+    check("kernel table: own private working set read (0 < private <= working set, near psutil's uss)",
+          row is not None and 0 < row.wset_private <= row.wset
+          and abs(row.wset_private - me.memory_full_info().uss) < 64 * MB, str(row))
     print(f"  kernel table: {len(real or {})} processes in {ms:.1f} ms")
 
 
