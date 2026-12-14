@@ -11,11 +11,13 @@ Recycle Bin) and only after every check below passed, immediately before its one
      and is a plain regular file reached by its own path: not a symlink, not a junction or any
      other reparse point, and its realpath is the path itself                                 else "link"
   4. its size and modification time are the ones the user was shown                          else "changed"
-  5. no running llama-server.exe was started with it                                         else "serving"
-  6. Windows lets it go: in use by a program -> "in_use", any other error -> "failed"
+  5. it is not marked read-only (FILE_ATTRIBUTE_READONLY)                                    else "read_only"
+  6. no running llama-server.exe was started with it                                         else "serving"
+  7. Windows lets it go: in use by a program -> "in_use", any other error -> "failed"
 
 Every refusal raises ModelFileError (kind + one sentence for the user) and leaves every file as it was. Nothing in
-this module renames, writes, recurses or expands a pattern; one call removes one file.
+this module renames, writes, recurses or expands a pattern; one call removes one file. delete() returns the bytes
+that removal freed: 0 when the file has other hard links (its data stays on the drive under those names).
 """
 from __future__ import annotations
 
@@ -31,12 +33,14 @@ import psutil
 
 log = logging.getLogger("agent_start")
 
-KINDS = frozenset({"not_gguf", "outside", "link", "missing", "changed", "serving", "in_use", "failed"})
+KINDS = frozenset({"not_gguf", "outside", "link", "missing", "changed", "read_only", "serving", "in_use",
+                   "failed"})
 SERVER_EXE = "llama-server.exe"
 # llama-server options whose value is a model file (short and long names); any other argument that ends in .gguf
 # (--model-draft, --lora, ...) is taken too.
 _PATH_FLAGS = frozenset({"-m", "--model", "-mm", "--mmproj", "-md", "--model-draft"})
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_FILE_ATTRIBUTE_READONLY = 0x1
 _IN_USE_WINERRORS = frozenset({5, 32, 1224})  # access denied, sharing violation, mapped into a program's memory
 _SEP_RE = re.compile(r"[\\/]+")
 _BAD_SEGMENTS = frozenset({".", "..", "?"})   # '..' spellings and the \\?\ and \\.\ device prefixes
@@ -47,6 +51,8 @@ _MESSAGES = {
     "link": "{name} is a link to another place, not a plain file, so Agent Start did not delete it.",
     "missing": "{name} is no longer in the models folder.",
     "changed": "{name} has changed since the list was made, so it was not deleted; refresh the list and try again.",
+    "read_only": "{name} is marked read-only, so Agent Start did not delete it; clear Read-only in its Properties "
+                 "first if you want it gone.",
     "serving": "{name} is the model an engine is running right now; turn the engine off first, then delete it.",
     "in_use": "{name} is in use by another program; close that program, then try again.",
     "failed": "{name} could not be deleted ({detail}).",
@@ -268,7 +274,11 @@ def delete(file: ModelFile, folder: str, serving: Iterable[str] = frozenset(), *
     if st.st_size != file.size or st.st_mtime_ns != file.mtime_ns:
         raise _refuse("changed", name)
 
-    # 5. no engine serves it
+    # 5. not marked read-only (Windows would refuse with access denied, which reads like "in use")
+    if getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_READONLY:
+        raise _refuse("read_only", name)
+
+    # 6. no engine serves it
     try:
         keys = _serving_keys(serving)
     except Exception:  # noqa: BLE001 - an unreadable list cannot prove the file is free
@@ -276,12 +286,17 @@ def delete(file: ModelFile, folder: str, serving: Iterable[str] = frozenset(), *
     if os.path.normcase(os.path.realpath(path)) in keys:
         raise _refuse("serving", name)
 
-    # 6. the one removal
+    # 7. the one removal
     try:
         remove(path)
     except OSError as e:
         if isinstance(e, PermissionError) or getattr(e, "winerror", None) in _IN_USE_WINERRORS:
             raise _refuse("in_use", name) from None
         raise _refuse("failed", name, e.strerror or type(e).__name__) from None
+    links = getattr(st, "st_nlink", 1)
+    if isinstance(links, int) and links > 1:          # other names keep the data: nothing was freed
+        log.info("model_files: deleted %s (%d bytes, %d other hard links keep the data: 0 bytes freed)", name,
+                 st.st_size, links - 1)
+        return 0
     log.info("model_files: deleted %s (%d bytes)", name, st.st_size)
     return int(st.st_size)

@@ -38,6 +38,7 @@ IN_USE_NOTE = "· in use by llama.cpp"
 QUESTION = "Delete {name} ({size}) for good? This cannot be undone."
 DELETING = "Deleting {name}…"
 DELETED = "Deleted {name} ({size})."
+DELETED_LINKED = "Deleted {name}; other hard links keep its data, so no space was freed."
 UNEXPECTED = "Deleting failed unexpectedly; see the log."
 READ_FAILED = "Reading the folder failed unexpectedly; see the log."
 HINT_EMPTY = "No .gguf files in this folder."
@@ -296,9 +297,11 @@ class FolderFlow:
         def work() -> None:
             err: ModelFileError | None = None
             unexpected = False
+            freed: int | None = None
             try:
                 serving = files.serving_paths()
-                files.delete(file, dest, serving)
+                got = files.delete(file, dest, serving)
+                freed = got if isinstance(got, int) and not isinstance(got, bool) else None
             except ModelFileError as e:
                 err = e
             except Exception:  # noqa: BLE001
@@ -310,7 +313,7 @@ class FolderFlow:
             except Exception:  # noqa: BLE001
                 log.exception("folder view: reading the models folder failed unexpectedly")
                 listed = None
-            self._post(self._delete_answer, seq, dest, file, err, unexpected, listed)
+            self._post(self._delete_answer, seq, dest, file, err, unexpected, listed, freed)
 
         if not self._spawn(work):
             self.phase = "idle"
@@ -321,7 +324,9 @@ class FolderFlow:
         return True
 
     def _delete_answer(self, seq: int, dest: str, file: ModelFile, err: ModelFileError | None, unexpected: bool,
-                       listed: tuple[tuple[ModelFile, ...], frozenset[str]] | None) -> None:
+                       listed: tuple[tuple[ModelFile, ...], frozenset[str]] | None,
+                       freed: int | None = None) -> None:
+        """freed: the bytes model_files.delete reported freeing (0: other hard links keep the data)."""
         if not self._current(seq):
             log.debug("folder view: late delete answer dropped")
             return
@@ -334,7 +339,9 @@ class FolderFlow:
         elif ok:
             self.rows = tuple(r for r in self.rows if r.file is not file)
             self.chosen = None
-        if ok:
+        if ok and freed == 0 and file.size > 0:
+            self._say(DELETED_LINKED.format(name=file.name), "info")
+        elif ok:
             self._say(DELETED.format(name=file.name, size=fmt_size(file.size)), "info")
         elif err is not None:
             self._say(err.message, _KIND_TONE.get(err.kind, "error"))

@@ -373,12 +373,32 @@ def test_hard_link() -> None:
     m = pick(M, "hard.gguf")
     before = {k: v for k, v in snapshot().items() if os.path.normcase(k) != os.path.normcase(str(h))}
     n = mf.delete(m, str(M), remove=os.remove)
-    check("deleting one name of a hard link returns its size", n == len(data), repr(n))
+    # changed on purpose: it used to return the size, but the other names keep the data, so nothing was freed
+    check("deleting one name of a hard link reports 0 bytes freed", n == 0, repr(n))
     check("that name is gone", not os.path.lexists(h))
     check("the other names keep the bytes", other.read_bytes() == data and twin.read_bytes() == data)
     after = snapshot()
     check("nothing else changed (names, kinds, bytes)", {k: v[:2] for k, v in after.items()}
           == {k: v[:2] for k, v in before.items()})
+    os.remove(other)
+    m2 = pick(M, "hard-twin.gguf")
+    check("the last name of the data frees its size", mf.delete(m2, str(M), remove=os.remove) == len(data))
+
+
+def test_read_only() -> None:
+    section("refusal: read_only")
+    p = write(M / "Frozen.gguf", b"F" * 55)
+    os.chmod(p, stat.S_IREAD)                         # sets FILE_ATTRIBUTE_READONLY on Windows
+    try:
+        check("(the file carries the read-only attribute)", bool(os.lstat(p).st_file_attributes & 0x1))
+        m = pick(M, "Frozen.gguf")
+        expect_refusal("a read-only file", "read_only", m, str(M))
+        expect_refusal("a read-only file, real os.remove: refused up front, not reported as in use", "read_only", m,
+                       str(M), remove=os.remove)
+        check("the read-only file survived with its bytes", p.read_bytes() == b"F" * 55)
+    finally:
+        os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
+    os.remove(p)
 
 
 def test_changed() -> None:
@@ -569,7 +589,7 @@ def main() -> int:
     try:
         setup_models()
         for fn in (test_list_folder, test_not_gguf, test_outside, test_missing, test_link, test_hard_link,
-                   test_changed, test_serving, test_in_use_and_failed, test_success, test_serving_paths,
+                   test_changed, test_read_only, test_serving, test_in_use_and_failed, test_success, test_serving_paths,
                    test_source):
             try:
                 fn()

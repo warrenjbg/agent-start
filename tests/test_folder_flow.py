@@ -348,6 +348,22 @@ def test_confirm_deletes_once() -> None:
     eq("on_deleted once, with the path", e.deleted, [b.path])
     check("nothing else was deleted", [d[0].name for d in e.files.deletes] == [B[0]])
     check("confirm afterwards does nothing", not f.confirm() and not e.runner.jobs)
+    # a file with other hard links: delete reports 0 bytes freed, and the message does not claim its size
+    e = Env()
+    f = e.flow
+    b = e.asked(B[0])
+    plain_delete = e.files.delete
+
+    def linked_delete(file, folder, serving=frozenset()):
+        plain_delete(file, folder, serving)
+        return 0
+    e.files.delete = linked_delete            # type: ignore[method-assign]
+    f.confirm()
+    e.answer()
+    eq("hard-linked file: deleted, and the message says no space was freed", (f.message, f.message_kind),
+       (ff.DELETED_LINKED.format(name=b.name), "info"))
+    check("...it names the file and no size", b.name in f.message and "GB" not in f.message, f.message)
+    eq("...on_deleted still fires once", e.deleted, [b.path])
     # another program puts a file of the same name there at once: it is listed, but it is not the confirmed one
     e = Env()
     f = e.flow
