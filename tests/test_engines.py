@@ -180,6 +180,28 @@ def t_strata_load_progress() -> None:
           f"llama.cpp's load_progress (base class, time-based) is unchanged ({lab} {frac} {det})")
 
 
+def t_strata_launchers_elsewhere() -> None:
+    """A launcher kept outside the Strata install (its server.py in another folder, so strata_dir is that folder):
+    its sibling run-*.bat files are still listed (the model switch and the 512K twin come from this list)."""
+    import tempfile
+    e = StrataEngine()
+    with tempfile.TemporaryDirectory() as tmp:
+        bats, inst = os.path.join(tmp, "bats"), os.path.join(tmp, "install")
+        os.makedirs(bats)
+        os.makedirs(os.path.join(inst, "serve"))
+        for n in ("run-a.bat", "run-a-512k.bat", "run-b.bat"):
+            with open(os.path.join(bats, n), "w") as f:
+                f.write("@echo off\n")
+        with open(os.path.join(inst, "run-c.bat"), "w") as f:
+            f.write("@echo off\n")
+        cfg = {"strata_dir": inst, "launcher_bat": os.path.join(bats, "run-a.bat")}
+        got = sorted(os.path.basename(p) for p in e.list_launchers(cfg))
+        check(got == ["run-a-512k.bat", "run-a.bat", "run-b.bat", "run-c.bat"],
+              f"launchers of the install AND of the launcher's own folder, once each ({got})")
+        got2 = sorted(os.path.basename(p) for p in e.list_launchers({"strata_dir": inst}))
+        check(got2 == ["run-c.bat"], f"no launcher in use: the install's own ({got2})")
+
+
 def t_strata_wide_dir() -> None:
     """A strata_dir at a drive root, the user profile or another folder that holds far more than Strata proves
     nothing: with C:\\ as strata_dir, "under strata_dir" would be every program on the drive."""
@@ -856,7 +878,7 @@ def t_base_defaults() -> None:
 
 
 def main() -> int:
-    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_auto_launch_vetted, t_strata_load_progress, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
+    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_auto_launch_vetted, t_strata_load_progress, t_strata_launchers_elsewhere, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
               t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_child_env, t_review_fixes, t_command_launch,
               t_base_defaults):
         try:

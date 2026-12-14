@@ -366,8 +366,25 @@ class StrataEngine(Engine):
 
     # launcher files: run-*.bat in the Strata folder (launcher_bat parses them; they are never executed)
     def list_launchers(self, cfg: Mapping[str, Any]) -> list[str]:
+        """The run-*.bat launchers of the Strata folder AND of the folder the launcher in use lives in: a launcher
+        kept outside the install (its server.py elsewhere, so strata_dir is that other folder) must not hide its
+        siblings - the model switch and the 512K twin come from this list. Listing only; nothing is run."""
         import launcher_bat
-        return launcher_bat.list_launchers(str(cfg.get("strata_dir") or ""))
+        folders = [str(cfg.get("strata_dir") or "")]
+        bat = str(cfg.get("launcher_bat") or "")
+        if bat and os.path.isabs(bat):
+            folders.append(os.path.dirname(bat))
+        out: list[str] = []
+        seen: set[str] = set()
+        for folder in folders:
+            if not folder:
+                continue
+            for p in launcher_bat.list_launchers(folder):
+                k = os.path.normcase(os.path.abspath(p))
+                if k not in seen:
+                    seen.add(k)
+                    out.append(p)
+        return out
 
     def current_launcher(self, cfg: Mapping[str, Any]) -> str | None:
         import launcher_bat
