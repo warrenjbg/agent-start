@@ -171,6 +171,14 @@ def _refresh_autostart_worker(exe: str) -> None:
         log.debug("autostart refresh failed", exc_info=True)
 
 
+def _logged(what: str, fn: Callable, *args) -> None:
+    """Worker: fn(*args); an exception is logged (a worker thread has nowhere else to report it)."""
+    try:
+        fn(*args)
+    except Exception:  # noqa: BLE001
+        log.exception("%s failed", what)
+
+
 def _find_install_worker(engine, post: Callable, done: Callable, stop_evt) -> None:
     """Worker: the engine's bounded, read-only search for an install on this PC."""
     found = []

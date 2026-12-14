@@ -527,6 +527,33 @@ def test_not_a_game_button() -> None:
         app.destroy()
 
 
+def test_hung_own_engine_offers_turn_off() -> None:
+    """Review finding (kill path): our own spawned engine alive but not answering made status() say idle, so the
+    window offered Turn on (which the supervisor refuses) instead of Turn off (which it accepts)."""
+    app, det, ep = U.new_app()
+    alive = [True]
+    ep.own_spawn_alive = lambda: alive[0]
+    try:
+        ep.status_value = dict(U.IDLE_STATUS)
+        check(U.pump_until(app, lambda: app.state_name == main.ACTIVE, 4.0),
+              f"our engine alive but silent: not shown as off ({app.state_name})")
+        check(app.loaded is False and app.toggle.cget("text") == "Turn off" and "not answering" in U.status(app),
+              f"shown as loading, the button offers Turn off, the line says why ({U.status(app)!r})")
+        n = len(ep.stop_calls)
+        app._toggle_at = 0.0
+        app.on_toggle()
+        check(U.pump_until(app, lambda: len(ep.stop_calls) > n, main.IDLE_GRACE_S + 3), "Turn off stops it")
+        alive[0] = False                                     # the stop ended it
+        U.fire(ep.stop_calls[-1][0], U.stop_result())
+        check(U.pump_until(app, lambda: app.state_name == main.IDLE, 4.0) and app.toggle.cget("text") == "Turn on",
+              f"gone: off again ({app.state_name})")
+        U.pump(app, 1.5)
+        check(app.state_name == main.IDLE, "a dead engine stays off")
+    finally:
+        del ep.own_spawn_alive
+        app.destroy()
+
+
 # ------------------------------------------------------------------------------------------------ sweep dialog
 def test_sweep_dialog_clicks() -> None:
     app, det, ep = U.new_app()
@@ -561,6 +588,7 @@ def run() -> int:
               test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen,
               test_system_reads_off_the_tk_thread, test_cancel_start_waits_for_the_arm,
               test_dialog_does_not_hide_a_dead_engine, test_launcher_save_is_one_locked_update, test_not_a_game_button,
+              test_hung_own_engine_offers_turn_off,
               test_sweep_dialog_clicks):
         print(f"-- {t.__name__}")
         try:

@@ -70,8 +70,9 @@ from main_view import (  # noqa: F401  (re-exported: the drawing code's constant
     SWITCH_GLYPH, TOGGLE_CANCEL, TOGGLE_OFF, TOGGLE_ON, TOGGLE_WAIT, AppView, _work_area)
 from main_tray import AppTray
 from app_workers import (  # noqa: F401  (re-exported: the worker functions, the small helpers, the pre-check wait)
-    FIT_PRECHECK_WAIT_S, _find_install_worker, _fit_check_worker, _fit_largest_worker, _park_foreign_config, _released,
-    _refresh_autostart_worker, _save_backend_worker, _save_reopen_records, _stop_info, fit_largest_text, format_preview)
+    FIT_PRECHECK_WAIT_S, _find_install_worker, _fit_check_worker, _fit_largest_worker, _logged, _park_foreign_config,
+    _released, _refresh_autostart_worker, _save_backend_worker, _save_reopen_records, _stop_info, fit_largest_text,
+    format_preview)
 from text_util import exposed_warning as _exposed_warning, gb as _gb, short as _short
 from version import __version__
 from vram_sampler import VramSampler
@@ -224,14 +225,6 @@ def _reopen_clicked(recs: list, post: Callable, done: Callable) -> None:
     except Exception:  # noqa: BLE001
         log.debug("clear_pending failed", exc_info=True)
     post(done, results, [])
-
-
-def _logged(what: str, fn: Callable, *args) -> None:
-    """Worker: fn(*args); an exception is logged (a worker thread has nowhere else to report it)."""
-    try:
-        fn(*args)
-    except Exception:  # noqa: BLE001
-        log.exception("%s failed", what)
 
 
 def _launcher_list(eng: Any, cfg: dict, found: Any) -> tuple[list[tuple[str, str]], dict]:
@@ -943,6 +936,9 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             try:
                 seq = self._state_seq
                 status = self.endpoint.status()         # can take seconds (identity probe)
+                own = getattr(self.endpoint, "own_spawn_alive", None)
+                if status.get("state") == "idle" and callable(own) and own():
+                    status = {**status, "state": "hung"}  # our own engine, alive but not answering: a stop ends it
                 self.post(self._on_monitor_status, seq, status)
             except Exception:
                 log.exception("endpoint.status() failed")
@@ -977,8 +973,8 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             self._idle_streak = 0
         if self._dialog_open() and not (self.state_name == ACTIVE and live == "idle"):
             return                              # under a dialog only an engine that went away is reconciled
-        if live == "active":
-            loaded = status.get("loaded")
+        if live in ("active", "hung"):          # hung: shown as loading, so the button offers Turn off
+            loaded = False if live == "hung" else status.get("loaded")
             if loaded is None and self.state_name == ACTIVE and self.loaded is not None:
                 # The health check did not answer this time (a server pushed out of RAM answers late): unknown
                 # is not a change. Treating it as one disarmed the memory watch, and the re-arm took a new
@@ -993,7 +989,10 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                 if self.state_name != ACTIVE:
                     self._metrics_fails = 0     # failed polls of the previous server say nothing about this one
                 self._set_state(ACTIVE)
-            self.alias.check()
+                if live == "hung":
+                    self._set_note(f"{self.engine.name} is running but not answering · Turn off ends it")
+            if live == "active":
+                self.alias.check()
         elif self.state_name == ACTIVE and live == "idle":
             self._idle_streak += 1
             if self._idle_streak < 2:           # one stray reading (probe race) must not flip the UI
