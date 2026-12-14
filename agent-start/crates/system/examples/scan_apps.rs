@@ -6,6 +6,8 @@
 use std::collections::HashSet;
 
 use agent_start_core::detector::{GraphContext, TREE_PROTECTED, build_apps, norm};
+use agent_start_core::engines::{get_engine, sweep_rule};
+use agent_start_system::WinHost;
 use agent_start_system::scan::{PdhGpu, collect_processes, enum_real_windows};
 use serde_json::{Value, json};
 
@@ -28,6 +30,9 @@ fn main() {
 
     let mut tree: HashSet<String> = TREE_PROTECTED.iter().map(|s| s.to_string()).collect();
     tree.extend(strs("user_whitelist").iter().map(|n| norm(n)));
+    // the configured engine's own sweep rule (ProcessDetector._engine_protects)
+    let engine = get_engine(&cfg);
+    let rule = sweep_rule(engine.as_ref(), &cfg, &WinHost);
     let ctx = GraphContext {
         self_pid: Some(me),
         tree_protected: tree,
@@ -42,6 +47,7 @@ fn main() {
         vram_mb: vram,
         vram_cap_mb: cap,
         session_ok: &session_ok,
+        engine_protects: Some(&rule),
         cwd: std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
         ..Default::default()
     };

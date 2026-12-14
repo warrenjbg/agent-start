@@ -4,6 +4,7 @@
 pub mod cmdline;
 pub mod config_store;
 pub mod detector;
+pub mod engines;
 #[cfg(test)]
 mod golden;
 pub mod engine_log;

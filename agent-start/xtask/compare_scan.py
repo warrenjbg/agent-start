@@ -49,7 +49,8 @@ def python_scan() -> list[dict]:
     import detector
 
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
-    det = detector.ProcessDetector(config=cfg)
+    from engines import get_engine
+    det = detector.ProcessDetector(config=cfg, engine=get_engine(cfg))   # the engine's own sweep rule, as the app
     try:
         apps, _procs = det._build(ignore_user_whitelist=False)
     finally:
