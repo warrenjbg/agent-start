@@ -199,6 +199,8 @@ export component AppWindow inherits Window {
     in property <string> vram-area;
     in property <[float]> decode;        // 0..1 per bar, newest last
     in property <string> decode-value;
+    // the update line: "Update available · v1.2.3" (empty: hidden)
+    in property <string> update-note;
 
     callback toggle-engine();
 
@@ -297,6 +299,27 @@ export component AppWindow inherits Window {
             touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.toggle-engine(); }
+            }
+        }
+
+        // a newer release: one quiet line under the button
+        if root.update-note != "": HorizontalLayout {
+            spacing: 8px;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.accent;
+                }
+            }
+            Text {
+                text: root.update-note;
+                color: Theme.text2;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
             }
         }
 
