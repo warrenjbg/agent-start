@@ -225,12 +225,9 @@ impl WinEngineSys {
 }
 
 impl EngineSys for WinEngineSys {
+    /// A connect, as Python does (a listening socket can be missing from the listener table); 0.2 s at most.
     fn port_open(&self, port: u16) -> bool {
-        // no listener in the table: closed, without the ~2 s Windows spends on a refused loopback SYN
-        if !listeners().is_some_and(|l| l.iter().any(|&(_, p)| p == port)) {
-            return false;
-        }
-        TcpStream::connect_timeout(&SocketAddr::from((LOOPBACK, port)), Duration::from_millis(200)).is_ok()
+        port != 0 && TcpStream::connect_timeout(&SocketAddr::from((LOOPBACK, port)), Duration::from_millis(200)).is_ok()
     }
 
     fn listener_pids(&self, port: u16) -> Option<Vec<u32>> {
@@ -344,11 +341,14 @@ impl EngineSys for WinEngineSys {
             .stdout(out)
             .stderr(err)
             .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-        let child = c.spawn().map_err(|e| e.to_string())?;
+        let mut child = c.spawn().map_err(|e| e.to_string())?;
         let h = Handle(HANDLE(child.as_raw_handle()));
         let ct = create_time(&h);
         std::mem::forget(h); // the handle belongs to `child`
-        let Some(ct) = ct else { return Err("the new process has no create time".into()) };
+        let Some(ct) = ct else {
+            let _ = child.kill(); // our own, just started, unidentifiable: never left running untracked
+            return Err("the new process has no create time".into());
+        };
         let id = ProcessIdentity { pid: child.id(), create_time: ct };
         self.children.lock().unwrap().insert(child.id(), (ct, child));
         Ok(id)

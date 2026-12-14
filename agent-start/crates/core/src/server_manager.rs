@@ -225,8 +225,18 @@ impl<'a> Snap<'a> {
             _ => None,
         }
     }
-    /// root and its descendants (children created after their parent only, like psutil).
+    /// root and its descendants (children created after their parent only, like psutil), each with its details;
+    /// one whose details cannot be read is left out with its subtree (for kill decisions).
     fn tree(&self, root: &ProcFacts) -> Vec<ProcFacts> {
+        self.walk(root, true)
+    }
+
+    /// The same tree from the table alone: for protection, where an unreadable member still counts.
+    fn tree_rows(&self, root: &ProcFacts) -> Vec<ProcFacts> {
+        self.walk(root, false)
+    }
+
+    fn walk(&self, root: &ProcFacts, details: bool) -> Vec<ProcFacts> {
         let mut kids: HashMap<u32, Vec<&ProcFacts>> = HashMap::new();
         for r in self.rows.values() {
             if let Some(pp) = r.ppid {
@@ -244,7 +254,8 @@ impl<'a> Snap<'a> {
             for c in ch {
                 let ok = matches!((ct, c.create_time), (Some(a), Some(b)) if a <= b);
                 if ok && seen.insert(c.pid) {
-                    if let Some(full) = self.get(c.pid) {
+                    let row = if details { self.get(c.pid) } else { Some((*c).clone()) };
+                    if let Some(full) = row {
                         stack.push((c.pid, c.create_time));
                         out.push(full);
                     }
@@ -320,16 +331,20 @@ impl EndpointManager {
         };
         match n {
             Some(n) if (1..=65535).contains(&n) => n as u16,
-            _ => i.engine.default_port(),
+            // a number out of range is no port at all (Python would look at it and find nothing): never a guess
+            Some(_) => 0,
+            None => i.engine.default_port(),
         }
     }
 
+    /// A timeout from the config, clamped to 0..1 day (an inf or a huge value must not overflow a deadline).
     fn timeout_cfg(&self, key: &str, dflt: f64) -> f64 {
-        match self.inner.cfg.get(key) {
+        let v = match self.inner.cfg.get(key) {
             Some(Value::Number(n)) => n.as_f64().unwrap_or(dflt),
             Some(Value::String(s)) => crate::pyutil::py_float(s).unwrap_or(dflt),
             _ => dflt,
-        }
+        };
+        if v.is_nan() { dflt } else { v.clamp(0.0, 86_400.0) }
     }
 
     /// One-shot wording for the next stop's toast: (title, message); "{freed}" and "{model}" are filled in.
@@ -442,13 +457,13 @@ impl EndpointManager {
         let Some(snap) = Snap::new(self.inner.sys.as_ref()) else { return HashSet::new() };
         let mut pids = HashSet::new();
         if let Some(root) = self.locate_root(&snap, false).0 {
-            pids.extend(snap.tree(&root).iter().map(|p| p.pid));
+            pids.extend(snap.tree_rows(&root).iter().map(|p| p.pid));
             if let Some(cmd) = self.launcher_cmd(&snap, &root) {
                 pids.insert(cmd.pid);
             }
         }
         if let Some(row) = self.own_spawn_row(&snap) {
-            pids.extend(snap.tree(&row).iter().map(|p| p.pid));
+            pids.extend(snap.tree_rows(&row).iter().map(|p| p.pid));
         }
         pids
     }
@@ -475,6 +490,15 @@ impl EndpointManager {
         let mut extra = self.inner.engine.request_headers(&self.inner.cfg);
         if !extra.is_empty() && !self.probe(PROBE_TIMEOUT_S).is_engine {
             extra.clear(); // verified from process facts while something else answers: the key stays home
+        }
+        if !extra.is_empty() && !self.inner.engine.probe_proves_identity() {
+            // "a llama-server answers" is not "the user's own": the key goes only to our spawn or a verified root
+            let ok = Snap::new(self.inner.sys.as_ref())
+                .and_then(|s| self.locate_root(&s, false).0)
+                .is_some_and(|r| self.verified_engine(&r, None, false));
+            if !ok {
+                extra.clear();
+            }
         }
         self.inner.sys.http(self.port(), method, path, timeout, &extra)
     }

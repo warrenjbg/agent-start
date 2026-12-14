@@ -580,8 +580,9 @@ fn loopback_port_and_key() {
     // the supervisor's requests go to the configured port of the loopback host only (EngineSys::http takes no
     // host); llama.cpp's key goes only to a port that identified itself, never with the probe
     let f = Arc::new(Fake::default());
-    let m = mgr_with(&f, json!({"endpoint_url": "http://example.com:8080/v1", "api_key": "s3cret",
-                                "launch_cmd": [r"C:\llama\llama-server.exe"]}), Box::new(LlamaCppEngine));
+    let cfg = json!({"endpoint_url": "http://example.com:8080/v1", "api_key": "s3cret",
+                     "launch_cmd": [r"C:\llama\llama-server.exe"]});
+    let m = mgr_with(&f, cfg, Box::new(LlamaCppEngine));
     let mut h = HashMap::new();
     h.insert("server".to_string(), "nginx".to_string());
     let ok = HttpReply { code: Some(200), json: json!({"status": "ok"}), headers: h };
@@ -592,6 +593,14 @@ fn loopback_port_and_key() {
     h.insert("server".to_string(), "llama.cpp".to_string());
     let ok = HttpReply { code: Some(200), json: json!({"status": "ok"}), headers: h };
     f.replies.lock().unwrap().insert("GET /health".into(), ok);
+    f.calls.lock().unwrap().clear();
+    let _ = m.engine_http("GET", "/slots", 1.0);
+    assert!(f.calls.lock().unwrap().iter().all(|(_, _, hd)| hd.is_empty()),
+            "a llama-server answers, but none verified holds the port: still no key");
+    let ls = r"C:\llama\llama-server.exe";
+    let port = PORT.to_string();
+    f.add(100, "llama-server.exe", &[ls, "-m", "a.gguf", "--port", &port], ls, None, None);
+    *f.listeners.lock().unwrap() = vec![100];
     f.calls.lock().unwrap().clear();
     let _ = m.engine_http("GET", "/slots", 1.0);
     let calls = f.calls.lock().unwrap().clone();
@@ -618,6 +627,17 @@ fn llama_probe_never_adopts_another_apps_server() {
     assert!(out.contains("not the configured llama-server"), "{out}");
     let res = run_stop(&m, true);
     assert!(!res.ok && f.kills().is_empty(), "and never stopped: {res:?}");
+}
+
+#[test]
+fn odd_config_values_never_panic_or_guess() {
+    let f = Arc::new(Fake::default());
+    let m = mgr(&f, json!({"stop_timeout_s": 1e300, "ready_timeout_s": "1e400", "port": 70000}));
+    assert_eq!(m.timeout_cfg("stop_timeout_s", 20.0), 86_400.0);
+    assert_eq!(m.timeout_cfg("ready_timeout_s", 180.0), 86_400.0);
+    assert_eq!(m.port(), 0, "an out-of-range port is no port, not the default");
+    assert_eq!(mgr(&f, json!({"port": "x"})).port(), 8080);
+    assert_eq!(mgr(&f, json!({"port": "9000"})).port(), 9000);
 }
 
 #[test]

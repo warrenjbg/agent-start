@@ -95,7 +95,8 @@ fn start_status_stop_a_fake_strata() {
     assert!(!m.is_running() && m.status().state == Phase::Idle);
     for pid in &killed {
         let rows = sys.table().unwrap();
-        let python_left = rows.iter().any(|r| r.pid == *pid && r.name.as_deref().is_some_and(|n| n.starts_with("python")));
+        let is_python = |n: &str| n.starts_with("python");
+        let python_left = rows.iter().any(|r| r.pid == *pid && r.name.as_deref().is_some_and(is_python));
         assert!(!python_left, "pid {pid} is gone");
     }
     assert!(toasts.lock().unwrap().iter().any(|t| t.contains("fake-e2e unloaded")), "{:?}", toasts.lock().unwrap());
