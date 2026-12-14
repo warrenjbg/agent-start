@@ -124,6 +124,42 @@ def t_strata_identity() -> None:
     check(not e.verified_by_process(inside, {}), "no strata_dir configured: process facts prove nothing")
 
 
+def t_strata_auto_launch_vetted() -> None:
+    """A FOUND Strata launcher is set up by itself only through strata_finder.vet_launcher (strict parse, files
+    present, ownership / permission / real-Python trust check) - never through the plain read_launcher a launcher
+    the user picked in Settings goes through."""
+    import ast
+
+    import launcher_bat
+    import strata_finder
+    e = StrataEngine()
+    found = type("Found", (), {"launchers": [S + r"\run-swift.bat"], "strata_dir": S})()
+    e.preferred_launcher = lambda f: S + r"\run-swift.bat"  # type: ignore[method-assign]
+
+    def no_plain_read(path):
+        raise AssertionError("auto_launch used read_launcher for a found install")
+    e.read_launcher = no_plain_read  # type: ignore[method-assign]
+    real_vet = strata_finder.vet_launcher
+    calls: list[str] = []
+    sentinel = object()
+    try:
+        strata_finder.vet_launcher = lambda p: (calls.append(p), sentinel)[1]  # type: ignore[assignment]
+        check(e.auto_launch([found], {}) is sentinel and calls == [S + r"\run-swift.bat"],
+              f"one found launcher: vetted by strata_finder.vet_launcher and used ({calls})")
+
+        def untrusted(p):
+            raise launcher_bat.LauncherError("run-swift.bat is not used automatically: another account can change it")
+        strata_finder.vet_launcher = untrusted  # type: ignore[assignment]
+        check(e.auto_launch([found], {}) is None, "a launcher that fails the trust check: no automatic set-up")
+    finally:
+        strata_finder.vet_launcher = real_vet  # type: ignore[assignment]
+    src = (Path(__file__).resolve().parents[1] / "engines" / "strata.py").read_text(encoding="utf-8")
+    top = [n for n in ast.parse(src).body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    names = {a.name for n in top for a in n.names} | {n.module or "" for n in top if isinstance(n, ast.ImportFrom)}
+    check("strata_finder" not in names and "launcher_bat" not in names,
+          "engines/strata.py imports strata_finder / launcher_bat lazily (no import cycle at load time)")
+
+
 def t_strata_wide_dir() -> None:
     """A strata_dir at a drive root, the user profile or another folder that holds far more than Strata proves
     nothing: with C:\\ as strata_dir, "under strata_dir" would be every program on the drive."""
@@ -794,7 +830,7 @@ def t_base_defaults() -> None:
 
 
 def main() -> int:
-    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
+    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_auto_launch_vetted, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
               t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_child_env, t_review_fixes, t_command_launch,
               t_base_defaults):
         try:

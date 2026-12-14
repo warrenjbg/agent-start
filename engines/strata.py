@@ -336,13 +336,18 @@ class StrataEngine(Engine):
 
     def auto_launch(self, found: list[Any], cfg: Mapping[str, Any]) -> Any:
         """One Strata install on this PC with exactly one launcher (one model) that can be read: use it. Several
-        launchers are several models: the user picks."""
+        launchers are several models: the user picks. The launcher was FOUND, not picked, so it must also pass
+        strata_finder.vet_launcher (the strict parse, its files exist, and the trust check: owned by this user /
+        Administrators / SYSTEM, nobody else can change it, a real Python); otherwise nothing is set up by itself."""
         try:
             if len(found) != 1 or len(list(getattr(found[0], "launchers", None) or [])) != 1:
                 return None
             path = self.preferred_launcher(found[0])
-            return self.read_launcher(path) if path else None
-        except Exception:  # noqa: BLE001 - LaunchError (a launcher that cannot be used) included: the user picks
+            if not path:
+                return None
+            import strata_finder                      # lazy: engines must not import app modules at load time
+            return strata_finder.vet_launcher(path)
+        except Exception:  # noqa: BLE001 - LauncherError (untrusted / unusable launcher) included: the user picks
             return None
 
     # launcher files: run-*.bat in the Strata folder (launcher_bat parses them; they are never executed)
