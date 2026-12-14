@@ -1,10 +1,15 @@
 """Stats graphs drawn on plain tk.Canvas (no matplotlib) in the theme's palette and fonts.
 
-`StatRow` = header (title · tag · current value) + one graph canvas. Two graph kinds:
-  LineGraph  rolling time series against a fixed maximum (VRAM used vs total, last 5 minutes)
-  BarGraph   one bar per finished request (last 30) plus an optional live bar in the accent colour; scaled to a
-             robust peak (`robust_peak`), so one spike cannot squash the other bars - an off-scale bar is drawn at
-             full height with a light cap
+`StatRow` = header (title · tag · current value) + one graph canvas. The drawings:
+  LineGraph     rolling time series against a fixed maximum (VRAM used vs total, last 5 minutes); the area under
+                the line is a tint that fades toward the baseline (three pre-blended bands, no stipple)
+  BarGraph      one bar per finished request (last 30) plus an optional live bar in the accent colour; scaled to a
+                robust peak (`robust_peak`), so one spike cannot squash the other bars - an off-scale bar is drawn
+                at full height with a light cap. Bar tops are rounded by masking their corners in the card colour
+  ContextGauge  the held context over the window, a zone-tinted pill track
+
+Light gridlines (a dashed line at the scale maximum, a dotted one half-way, a solid baseline) and one label: the
+scale maximum, in the left gutter, in the UI font (Segoe UI's digits are tabular).
 
 tk.Canvas is not scaled by CustomTkinter, so every pixel size and font here is multiplied by the widget scaling at
 draw time; the canvas fills a CTkFrame wrapper that CTk does scale, so 100 % and 150 % DPI lay out identically.
@@ -96,6 +101,24 @@ class _Graph(tk.Canvas):
     def _font(self, family: str, px: float, s: float) -> tuple:
         return (family, -max(8, round(px * s)))          # negative size = pixels, so it tracks the scaling
 
+    def _round_ends(self, x0: float, y0: float, x1: float, y1: float, r: float, bg: str = T.SURFACE,
+                    corners: str = "tl tr bl br") -> None:
+        """Round the named corners of the box drawn at (x0, y0)-(x1, y1): each corner outside a radius-r quarter
+        circle is painted over in `bg` (tk.Canvas has no clip paths; this keeps every bar one rectangle)."""
+        r = max(0.0, min(r, (x1 - x0) / 2.0, (y1 - y0) / 2.0))
+        if r < 1.0:
+            return
+        steps = 5
+        for name, cx, cy, sx, sy in (("tl", x0 + r, y0 + r, -1, -1), ("tr", x1 - r, y0 + r, 1, -1),
+                                     ("bl", x0 + r, y1 - r, -1, 1), ("br", x1 - r, y1 - r, 1, 1)):
+            if name not in corners:
+                continue
+            pts = [cx + sx * r, cy + sy * r]                     # the box corner itself
+            for i in range(steps + 1):
+                a = math.pi / 2 * i / steps
+                pts += [cx + sx * r * math.cos(a), cy + sy * r * math.sin(a)]
+            self.create_polygon(pts, fill=bg, outline=bg, width=1, tags=("corner",))
+
     def redraw(self) -> None:
         try:
             w, h = self.winfo_width(), self.winfo_height()
@@ -106,7 +129,7 @@ class _Graph(tk.Canvas):
         s = self.scale()
         self.delete("all")
         if self._empty:
-            self.create_text(w / 2, h / 2 - 1, text=self._empty, fill=T.TEXT_3,
+            self.create_text(w / 2, h / 2 - 1, text=self._empty, fill=T.TEXT_MUTED,
                              font=self._font(T.ui_family(), 11, s))
             return
         self._paint(w, h, s)
@@ -115,15 +138,17 @@ class _Graph(tk.Canvas):
         raise NotImplementedError
 
     def _frame(self, w: int, h: int, s: float) -> tuple[int, int, int]:
-        """Dashed line at the scale maximum, solid baseline, and the light max-scale label in the left gutter
-        (level with the dashed line it names). Returns (x_left, y_top, y_bottom) of the plot area."""
-        font = self._font(T.mono_family(), 9, s)
+        """Dashed line at the scale maximum, a dotted one half-way, solid baseline, and the max-scale label in the
+        left gutter (level with the dashed line it names). Returns (x_left, y_top, y_bottom) of the plot area."""
+        font = self._font(T.ui_family(), 10, s)
         x0 = round(GUTTER * s)
         y_top, y_bot = round(abs(font[1]) / 2) + 1, h - 1
         self.create_line(x0, y_top, w, y_top, fill=T.HAIRLINE, dash=(2, 3))
+        y_mid = round((y_top + y_bot) / 2)
+        self.create_line(x0, y_mid, w, y_mid, fill=T.mix(T.HAIRLINE, T.SURFACE, 0.6), dash=(1, 3))
         self.create_line(x0, y_bot, w, y_bot, fill=T.HAIRLINE)
         if self._max_label:
-            self.create_text(0, y_top, anchor="w", text=self._max_label, fill=T.TEXT_3, font=font)
+            self.create_text(0, y_top, anchor="w", text=self._max_label, fill=T.TEXT_MUTED, font=font)
         return x0, y_top, y_bot
 
 
@@ -169,31 +194,40 @@ class LineGraph(_Graph):
                 out.append((t1, v + (nv - v) * (t1 - t) / (nt - t)))
         return out
 
-    def _series(self, pts, x0, w, y_top, y_bot, line: str, fill: str, width: float) -> None:
+    FADE = (1.0, 0.6, 0.3)       # the area tint per band, top to bottom, as a share of the series' fill alpha
+
+    def _series(self, pts, x0, w, y_top, y_bot, line: str, alpha: float, width: float) -> None:
+        """The line over an area tint that fades toward the baseline: the area is drawn once per band, each
+        copy clipped (y clamped) to start lower and painted lighter, so three solid polygons make the gradient."""
         if len(pts) < 2:
             return
         xy = [self._xy(t, v, x0, w, y_top, y_bot) for t, v in pts]
-        poly = [c for p in xy for c in p] + [xy[-1][0], y_bot, xy[0][0], y_bot]
-        self.create_polygon(*poly, fill=fill, outline="")
-        self.create_line(*[c for p in xy for c in p], fill=line, width=width, joinstyle="round", capstyle="round")
+        bands = len(self.FADE)
+        for i, share in enumerate(self.FADE):
+            floor = y_top + (y_bot - y_top) * i / bands
+            poly = [c for x, y in xy for c in (x, max(y, floor))] + [xy[-1][0], y_bot, xy[0][0], y_bot]
+            self.create_polygon(*poly, fill=T.mix(line, T.SURFACE, alpha * share), outline="", tags=("area",))
+        self.create_line(*[c for p in xy for c in p], fill=line, width=width, joinstyle="round", capstyle="round",
+                         smooth=False)
 
     def _paint(self, w: int, h: int, s: float) -> None:
         x0, y_top, y_bot = self._frame(w, h, s)
         t_min = self._now - self.window_s
         samples = [p for p in self._samples if p[0] >= t_min]
         width = max(1.0, 1.5 * s)
-        self._series(samples, x0, w, y_top, y_bot, T.TEXT_3, T.mix(T.TEXT_3, T.SURFACE, 0.16), width)
+        self._series(samples, x0, w, y_top, y_bot, T.TEXT_3, 0.22, width)
         in_span = False
         for a, b in self._spans:
-            self._series(self._clip(samples, max(a, t_min), b), x0, w, y_top, y_bot, T.ACCENT,
-                         T.mix(T.ACCENT, T.SURFACE, 0.20), width)
+            self._series(self._clip(samples, max(a, t_min), b), x0, w, y_top, y_bot, T.ACCENT, 0.26, width)
             in_span = in_span or bool(samples and a <= samples[-1][0] <= b)
         self.create_line(x0, y_bot, w, y_bot, fill=T.HAIRLINE)
         if samples:
             x, y = self._xy(*samples[-1], x0, w, y_top, y_bot)
-            r = max(2.0, 2.5 * s)
-            x, y = min(x, w - r - 1), min(max(y, r), h - r - 1)
-            self.create_oval(x - r, y - r, x + r, y + r, fill=T.ACCENT if in_span else T.TEXT_2, outline=T.SURFACE)
+            r = max(2.0, 3.0 * s)
+            x, y = min(x, w - r - 2), min(max(y, r + 1), h - r - 2)
+            ring = max(1.0, round(1.5 * s))
+            self.create_oval(x - r - ring, y - r - ring, x + r + ring, y + r + ring, fill=T.SURFACE, outline="")
+            self.create_oval(x - r, y - r, x + r, y + r, fill=T.ACCENT if in_span else T.TEXT_2, outline="")
 
 
 class BarGraph(_Graph):
@@ -230,8 +264,9 @@ class BarGraph(_Graph):
         first = self.slots - len(bars)
         for i in range(first):                                # empty slots: quiet ticks, so the row reads as a scale
             x = x0 + i * slot + (slot - bar_w) / 2
-            self.create_line(x, y_bot - round(2 * s), x + bar_w, y_bot - round(2 * s), fill=T.HAIRLINE)
+            self.create_line(x, y_bot - round(2 * s), x + bar_w, y_bot - round(2 * s), fill=T.RAISED)
         cap = max(2.0, round(2 * s))
+        radius = min(bar_w / 2.0, max(1.5, 2.0 * s))
         for i, (v, color) in enumerate(bars):
             x = x0 + (first + i) * slot + (slot - bar_w) / 2
             top = y_bot - max(2.0, min(1.0, v / self.scale_max) * (y_bot - y_top))
@@ -239,6 +274,8 @@ class BarGraph(_Graph):
             if v > self.scale_max:                            # off-scale: a light cap says "taller than shown"
                 self.create_rectangle(x, top, x + bar_w, top + cap, fill=T.mix(T.TEXT, color, 0.6), outline="",
                                       tags=("cap",))
+            if y_bot - top >= 2 * radius + 1:                 # rounded top corners (short bars stay square)
+                self._round_ends(x, top, x + bar_w, y_bot, radius, corners="tl tr")
 
 
 class ContextGauge(_Graph):
@@ -287,7 +324,7 @@ class ContextGauge(_Graph):
 
 
 class StatRow(ctk.CTkFrame):
-    """Fixed-height row: `title` left, muted `tag` + mono value right, graph underneath.
+    """Fixed-height row: `title` left, muted `tag` + the current value (semibold) right, graph underneath.
 
     No horizontal padding of its own: the owner grids it with padx=12, which also keeps this (square) frame off
     the rounded corners of the card it sits in.
@@ -297,14 +334,14 @@ class StatRow(ctk.CTkFrame):
         super().__init__(master, fg_color=fg_color, height=ROW_H, corner_radius=0)
         self.grid_propagate(False)
         self.grid_columnconfigure(0, weight=1)
-        ui = ctk.CTkFont(family=T.ui_family(), size=12)
-        self.title = ctk.CTkLabel(self, text=title, font=ui, text_color=T.TEXT_2, anchor="w", height=16)
+        self.title = ctk.CTkLabel(self, text=title, font=T.font(T.FS_BODY), text_color=T.TEXT_2, anchor="w",
+                                  height=16)
         self.title.grid(row=0, column=0, sticky="w", pady=(10, 6))
-        self.tag = ctk.CTkLabel(self, text="", font=ctk.CTkFont(family=T.ui_family(), size=11),
-                                text_color=T.TEXT_3, anchor="e", height=16)
+        self.tag = ctk.CTkLabel(self, text="", font=T.font(T.FS_CAPTION), text_color=T.TEXT_MUTED, anchor="e",
+                                height=16)
         self.tag.grid(row=0, column=1, sticky="e", padx=(0, 6), pady=(10, 6))
-        self.value = ctk.CTkLabel(self, text="–", font=ctk.CTkFont(family=T.mono_family(), size=11),
-                                  text_color=T.TEXT_3, anchor="e", height=16)
+        self.value = ctk.CTkLabel(self, text="–", font=T.font(T.FS_BODY, "semibold"), text_color=T.TEXT_3,
+                                  anchor="e", height=16)
         self.value.grid(row=0, column=2, sticky="e", pady=(10, 6))
         self._wrap = ctk.CTkFrame(self, fg_color=T.SURFACE, height=CANVAS_H, corner_radius=0)
         self._wrap.grid(row=1, column=0, columnspan=4, sticky="ew")   # column 3: the owner's pin button
