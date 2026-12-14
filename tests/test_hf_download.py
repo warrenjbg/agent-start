@@ -911,6 +911,54 @@ def test_resume():
     check("cancel before/while re-hashing keeps part", ok and hf.pending_part(d, f, lst) == n, e)
 
 
+def test_sidecar_write():
+    section("download notes: written to a temp file, fsync'ed, then renamed (never half-written)")
+    d = newdir("note")
+    side = os.path.join(d, NAME + ".part.json")
+    synced: list[int] = []
+    real_fsync = os.fsync
+
+    def rec_fsync(fd):
+        synced.append(fd)
+        return real_fsync(fd)
+    os.fsync = rec_fsync
+    try:
+        ok, _ = no_raise(hf._write_sidecar, side, {"app": "agent-start", "x": 1}, exclusive=True)
+    finally:
+        os.fsync = real_fsync
+    check("exclusive write: the note is there with its content, fsync'ed, no temp file left",
+          ok and json.loads(Path(side).read_text(encoding="utf-8")) == {"app": "agent-start", "x": 1}
+          and bool(synced) and entries(d) == {NAME + ".part.json"}, repr(entries(d)))
+    try:
+        hf._write_sidecar(side, {"app": "agent-start", "x": 2}, exclusive=True)
+        raised = False
+    except FileExistsError:
+        raised = True
+    check("exclusive write over an existing note: FileExistsError, the note unchanged, no temp file left",
+          raised and json.loads(Path(side).read_text(encoding="utf-8"))["x"] == 1
+          and entries(d) == {NAME + ".part.json"}, repr(entries(d)))
+    ok, _ = no_raise(hf._write_sidecar, side, {"app": "agent-start", "x": 3}, exclusive=False)
+    check("replacing write: the note is replaced, no temp file left",
+          ok and json.loads(Path(side).read_text(encoding="utf-8"))["x"] == 3 and entries(d) == {NAME + ".part.json"})
+    real_replace = os.replace
+
+    def broken_replace(a, b):
+        raise PermissionError(13, "simulated")
+    os.replace = broken_replace
+    try:
+        try:
+            hf._write_sidecar(side, {"app": "agent-start", "x": 4}, exclusive=False)
+            raised = False
+        except PermissionError:
+            raised = True
+    finally:
+        os.replace = real_replace
+    check("a failing rename: the error is raised, the old note kept, the temp file removed",
+          raised and json.loads(Path(side).read_text(encoding="utf-8"))["x"] == 3
+          and entries(d) == {NAME + ".part.json"}, repr(entries(d)))
+    check("the temp name is clearly the app's (ends in .agentstart-tmp)", hf.SIDECAR_TMP_SUFFIX == ".agentstart-tmp")
+
+
 def test_busy():
     section("download: one at a time")
     f = make_file()
@@ -965,7 +1013,7 @@ def main() -> int:
         hf._RESOLVE_BASE = HUB_BASE
         hf._ALLOW_LOCAL_HTTP_FOR_TESTS = True
         for fn in (test_list_files, test_download_basic, test_download_policy, test_download_data, test_resume,
-                   test_busy):
+                   test_sidecar_write, test_busy):
             try:
                 hf._ALLOW_LOCAL_HTTP_FOR_TESTS = True
                 fn()

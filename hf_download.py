@@ -63,7 +63,7 @@ HASH_CHUNK = 1024 * 1024
 PROGRESS_INTERVAL_S = 0.1                 # progress callback at most ~10 times a second
 MAX_INPUT_CHARS = 2048                    # parse_repo input
 MAX_PATH_CHARS = 512                      # repo-relative file path
-MAX_NAME_CHARS = 200                      # one path segment (leaves room for '.part.json' under 255)
+MAX_NAME_CHARS = 200                      # one path segment (room for '.part.json' + the note's temp suffix)
 MAX_SIDECAR_BYTES = 4096
 MAX_SIBLINGS = 50000
 SIDECAR_APP = "agent-start"               # marks <name>.part.json (and so <name>.part) as made by this app
@@ -737,6 +737,39 @@ def _sidecar_expected(listing: RepoListing, file: HfFile) -> dict[str, object]:
             "size": file.size, "sha256": file.sha256}
 
 
+SIDECAR_TMP_SUFFIX = ".agentstart-tmp"
+
+
+def _write_sidecar(side: str, data: dict[str, object], *, exclusive: bool) -> None:
+    """Write <name>.part.json so that a crash never leaves a half-written note: the JSON goes to a temp file next to
+    it (<name>.part.json.<pid>-<random>.agentstart-tmp, created with O_EXCL: never anyone else's file), is
+    fsync'ed, then takes the note's name in one step. exclusive: the note must not exist yet (os.rename, which on
+    Windows never replaces a file: FileExistsError when it is there - the same lock O_EXCL gave); otherwise it is
+    replaced (os.replace). The temp file is removed when anything fails. Raises OSError."""
+    body = json.dumps(data).encode("utf-8")
+    tmp = f"{side}.{os.getpid()}-{os.urandom(4).hex()}{SIDECAR_TMP_SUFFIX}"
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0))
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        try:
+            mv = memoryview(body)
+            while mv:
+                mv = mv[os.write(fd, mv):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if exclusive:
+            os.rename(tmp, side)
+        else:
+            os.replace(tmp, side)
+    except BaseException:
+        try:
+            os.remove(tmp)                       # our own temp file, made by the O_EXCL open above
+        except OSError:
+            pass
+        raise
+
+
 def _ours(side: str) -> bool:
     """True when <name>.part.json is a note this app wrote. Only then may <name>.part be deleted or replaced:
     other programs (browsers) also name their unfinished downloads NAME.part."""
@@ -1076,8 +1109,7 @@ class _Job:
         flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
                  | getattr(os, "O_NOINHERIT", 0))
         try:                                     # the note first: a part never exists without it
-            with open(self.side, "x", encoding="utf-8") as fh:
-                json.dump(_sidecar_expected(self.listing, self.file), fh)
+            _write_sidecar(self.side, _sidecar_expected(self.listing, self.file), exclusive=True)
         except FileExistsError:
             raise HfError("disk", "The partial download file is in use.") from None
         except OSError as e:
