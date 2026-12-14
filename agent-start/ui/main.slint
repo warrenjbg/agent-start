@@ -176,6 +176,9 @@ export component AppWindow inherits Window {
     in property <string> state-title: "Idle";
     in property <color> state-color: Theme.muted;
     in property <string> summary;
+    // a message that must be read in full (an error, or a note): shown word-wrapped under the header, never cut
+    in property <string> message;
+    in property <bool> message-is-error;
     in property <bool> serving;
     in property <bool> busy;
     in property <string> mem-title;
@@ -239,6 +242,36 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
                 overflow: elide;
                 horizontal-stretch: 1;
+            }
+        }
+
+        // the full message: wraps to as many lines as it needs, the window grows to fit
+        if root.message != "": Rectangle {
+            border-radius: 10px;
+            background: root.message-is-error ? #e5534b.with-alpha(0.14) : Theme.card;
+            border-width: 1px;
+            border-color: root.message-is-error ? #e5534b.with-alpha(0.35) : Theme.hair;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 5px;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: root.message-is-error ? #e5534b : Theme.muted;
+                    }
+                }
+                Text {
+                    text: root.message;
+                    color: root.message-is-error ? #f2b8b5 : Theme.text2;
+                    font-size: Theme.fs-body;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
             }
         }
 

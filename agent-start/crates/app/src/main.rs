@@ -238,6 +238,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let flag = |f: &str| args.iter().any(|a| a == f);
     ui.set_expanded(flag("--expanded"));
     ui.set_ram_open(flag("--ram-open"));
+    // review only: show the message panel with a long error, to check it wraps (no engine is touched)
+    let demo_message = flag("--demo-message");
 
     // the per-app RAM list: a worker scans the process table every SCAN_S while the window is visible
     let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
@@ -333,11 +335,22 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 Ui::Stopping => ("Stopping", rgb(0xe0a63c), format!("Turning {name} off…")),
             };
-            if let Some(e) = &c.setup_error {
-                summary = short(e, 90);
+            // the header keeps a short summary; the full text goes to the wrapped message panel under it
+            let (message, is_error) = if let Some(e) = &c.setup_error {
+                summary = "Can't turn on · see below".to_string();
+                (e.clone(), true)
+            } else if demo_message {
+                summary = "Can't turn on · see below".to_string();
+                ("This build cannot apply the context / vision choice saved for this model yet · start it from the \
+                  Python app, or clear the choice in Settings".to_string(), true)
             } else if let Some(n) = &c.note {
-                summary = short(n, 90);
-            }
+                summary = short(n, 40);
+                (n.clone(), false)
+            } else {
+                (String::new(), false)
+            };
+            ui.set_message(message.into());
+            ui.set_message_is_error(is_error);
             ui.set_state_title(title.into());
             ui.set_state_color(color);
             ui.set_summary(summary.into());
