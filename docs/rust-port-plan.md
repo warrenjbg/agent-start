@@ -112,6 +112,12 @@ not size.
 
 Order: lowest blast radius first.
 
+Preconditions from the Phase 2 review (must be closed before ANY close/stop path lands):
+- port the engines' sweep protection (`Strata.protects_process` with its `wide_dir` / `identity_prefix` guard, and
+  `LlamaCpp.protects_process`) and wire it into the detector, plus the engine's provider pids (`extra_hard_pids`)
+  and the released set; today the Rust detector only knows the built-in Strata mark;
+- command lines are now split like `CommandLineToArgvW` (`core::cmdline`); keep every argv rule on that splitter.
+
 1. `toasts` (native WinRT), `autostart` (registry), `alias_controller` / `hermes_alias`
 2. `hf_download` + `model_files` + `folder_flow` (file ownership, resume, delete)
 3. `updater` + `update_sig` + `update_controller` (download, verify, launch the installer)

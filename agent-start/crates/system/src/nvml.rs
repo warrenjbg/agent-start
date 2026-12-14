@@ -82,9 +82,17 @@ mod win {
     use windows::core::{HSTRING, PCSTR};
 
     fn candidates() -> Vec<String> {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        // System32 from Windows itself (GetSystemDirectoryW), not from %WINDIR%, which any process can set
+        let mut buf = [0u16; 260];
+        // SAFETY: buf is a writable u16 buffer; the API writes at most its length.
+        let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buf)) } as usize;
+        let mut out = Vec::new();
+        if n > 0 && n < buf.len() {
+            out.push(format!("{}\\nvml.dll", String::from_utf16_lossy(&buf[..n])));
+        }
         let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
-        vec![format!("{windir}\\System32\\nvml.dll"), format!("{pf}\\NVIDIA Corporation\\NVSMI\\nvml.dll")]
+        out.push(format!("{pf}\\NVIDIA Corporation\\NVSMI\\nvml.dll"));
+        out
     }
 
     pub fn load() -> Option<Fns> {

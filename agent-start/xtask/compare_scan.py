@@ -29,9 +29,13 @@ sys.path.insert(0, str(ROOT))
 def engine_running() -> list[str]:
     found = []
     for image in ("strata.exe", "llama-server.exe"):
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH"], capture_output=True, text=True,
-                             check=False).stdout
-        if image.lower() in out.lower():
+        r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH"], capture_output=True, text=True,
+                           check=False)
+        out = r.stdout or ""
+        if r.returncode != 0 or not out.strip():
+            # fail closed: if the process list cannot be read, act as if the engine runs (the scan is refused)
+            found.append(f"{image} (process list unreadable)")
+        elif image.lower() in out.lower():
             found.append(image)
     return found
 

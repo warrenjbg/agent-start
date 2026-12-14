@@ -131,7 +131,7 @@ mod win {
         let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
             return (None, None);
         };
-        let mut buf = vec![0u16; 1024];
+        let mut buf = vec![0u16; 32768];                 // the longest Win32 path, like psutil
         let mut len = buf.len() as u32;
         // SAFETY: buf holds len u16s; len receives the written length.
         let exe = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
@@ -163,10 +163,11 @@ mod win {
                 let n = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
                 let ptr = u64::from_le_bytes(bytes[8..16].try_into().ok()?) as usize;
                 let start = ptr.checked_sub(buf.as_ptr() as usize)?;
-                let text = bytes.get(start..start + (n & !1))?;
+                let text = bytes.get(start..start.checked_add(n & !1)?)?;
                 let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 let s = String::from_utf16_lossy(&units);
-                return Some(s.split_whitespace().map(str::to_string).collect());
+                // split like CommandLineToArgvW / psutil, so rules reading single arguments see Python's argv
+                return Some(agent_start_core::cmdline::split_windows(&s));
             }
             if ret <= size {
                 return None;
