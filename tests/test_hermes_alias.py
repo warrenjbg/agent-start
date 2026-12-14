@@ -102,7 +102,13 @@ MODEL_LINES = {
     "0x1F": "model: '0x1F'",
     "12:30": "model: '12:30'",
 }
-HOSTILE = list(MODEL_LINES)
+HOSTILE = list(MODEL_LINES)                       # every name: Hermes' YAML read-back must parse them all
+CMD_META = '"&|%^<>!'
+# the names the app may write. One holding a character cmd.exe acts on is refused (hermes.exe may be a shim that hands
+# the command line to a .cmd); these were accepted before that rule, on purpose, and are now expected to be refused
+WRITABLE = [n for n in HOSTILE if not any(c in CMD_META for c in n)]
+CMD_NAMES = [n for n in HOSTILE if any(c in CMD_META for c in n)] + [
+    "a&calc", "x|whoami", "%PATH%", "m^", "a<b", "a>b", "!x!", 'q"', "Q4 & more", "model!(1)"]
 
 
 def get_text(model: str, url: str = URL, provider: str = "custom", eol: str = "\r\n") -> bytes:
@@ -210,8 +216,15 @@ def t_find_hermes() -> None:
 
 # ------------------------------------------------------------------------------------------------ validators
 def t_validators() -> None:
-    for name in HOSTILE + ["a", "x" * 200, "\U0001f600", "Q4_K_M (2)", "\u00ad", "model-\u200b-zw"]:
+    for name in WRITABLE + ["a", "x" * 200, "\U0001f600", "Q4_K_M (2)", "\u00ad", "model-\u200b-zw"]:
         check(ha.validate_model(name) is None, f"accepted model name {ascii(name)[:60]}")
+    check(len(CMD_NAMES) >= 18 and len(WRITABLE) >= 40, f"both name lists are populated ({len(CMD_NAMES)}, "
+          f"{len(WRITABLE)})")
+    for name in CMD_NAMES:
+        reason = ha.validate_model(name) or ""
+        check("command prompt" in reason and any(c in reason for c in CMD_META if c in name),
+              f"refused model name with a cmd.exe character {ascii(name)[:40]}: {reason}")
+    check(ha.CMD_META == frozenset(CMD_META), "the module refuses exactly \" & | % ^ < > !")
     refused = [
         (None, "None"), (123, "an int"), (b"bytes", "bytes"), (["x"], "a list"), ("", "empty"), ("   ", "spaces"),
         (" lead", "leading space"), ("trail ", "trailing space"), ("\u3000x", "leading ideographic space"),
@@ -242,7 +255,7 @@ def t_validators() -> None:
 
 
 def t_entry_json() -> None:
-    for name in HOSTILE:
+    for name in WRITABLE:
         text = ha.entry_json(name, URL)
         obj = json.loads(text)
         check(obj == {"model": name, "provider": "custom", "base_url": URL} and list(obj) == ["model", "provider",
@@ -311,10 +324,14 @@ def t_set_happy() -> None:
     finally:
         os.environ.clear()
         os.environ.update(saved)
-    for name in HOSTILE:
+    for name in WRITABLE:
         res, fake = go(name)
         ok = res.ok and res.changed and len(fake.calls) == 2 and fake.calls[0][0][5] == ha.entry_json(name, URL)
         check(ok, f"hostile name written and confirmed: {ascii(name)[:50]} ({res.note[:60]!r})")
+    for name in CMD_NAMES:
+        res, fake = go(name)
+        check(not res.ok and not res.changed and not fake.calls and "command prompt" in res.note,
+              f"a name with a cmd.exe character: nothing runs {ascii(name)[:40]} ({res.note[:70]!r})")
     res, fake = go("m", fake=FakeHermes(get_out=get_text("Qwen3.8-27B-UD-IQ4_XS")))
     check(not res.ok, "a read-back showing the old model is not taken as success")
     res, fake = go("Qwen3.8-27B-UD-IQ4_XS", fake=FakeHermes(get_out=REAL_GET))

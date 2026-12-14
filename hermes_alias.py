@@ -15,7 +15,9 @@ replaced, so any other key in it (an api_key added by hand) is dropped. An empty
 then silently resolve `/model llama` to its built-in Meta Llama alias.
 
 Rules, checked again here at run time whatever the caller passed:
-  * the model name and base_url pass validate_model / validate_base_url (otherwise nothing is run);
+  * the model name and base_url pass validate_model / validate_base_url (otherwise nothing is run); a model name
+    never holds a character cmd.exe gives a meaning to (" & | % ^ < > !), in case hermes.exe is a shim that hands
+    its command line to a .cmd / .bat (a scoop-style shim does), where cmd.exe would read the JSON argument again;
   * the program is an absolute path (with a drive or UNC share) to an existing file named exactly hermes.exe, case
     ignored - never hermes.cmd / .bat / .ps1, which CreateProcess would run through cmd.exe, re-parsing the arguments;
   * list argv, shell=False, stdin closed, stdout and stderr captured (<= 8 KB each, UTF-8 with replacement), no
@@ -58,6 +60,7 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _ENV_DROP_PREFIXES = ("LLAMA_", "AGENTSTART_")
 _BASE_URL_RE = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1")   # ASCII digits only, no leading zero
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+CMD_META = frozenset('"&|%^<>!')                  # never in a model name (validate_model says why)
 
 
 @dataclass(frozen=True)
@@ -73,9 +76,11 @@ def validate_model(model: Any) -> str | None:
 
     Refused: not text, empty or only whitespace, whitespace at either end, more than 200 characters, NUL, any control
     character (C0, DEL and C1), the YAML line breaks U+2028 / U+2029 (Hermes' YAML reader would fold them into a
-    space), unpaired surrogates (not encodable as UTF-8) and U+FEFF / U+FFFE / U+FFFF. Dashes, brackets, braces,
-    quotes, backslashes, `true`, `123`, inner spaces, other unicode and emoji are fine: the JSON entry keeps them as
-    text.
+    space), unpaired surrogates (not encodable as UTF-8), U+FEFF / U+FFFE / U+FFFF, and the characters cmd.exe acts
+    on (CMD_META: " & | % ^ < > !): hermes.exe may be a shim that passes its command line on to a .cmd, and there
+    the model name sits OUTSIDE cmd's quotes (the JSON's own \" toggle them), so `&calc` would run a program.
+    Dashes, brackets, braces, single quotes, backslashes, `true`, `123`, inner spaces, other unicode and emoji are
+    fine: the JSON entry keeps them as text.
     """
     if not isinstance(model, str):
         return "the model name is not text"
@@ -97,6 +102,9 @@ def validate_model(model: Any) -> str | None:
             return "the model name contains a character Hermes cannot store"
     if not model.strip():
         return "the model name is empty"
+    bad = sorted({ch for ch in model if ch in CMD_META})
+    if bad:
+        return "the model name contains " + " ".join(bad) + ", which Windows' command prompt would act on"
     if model != model.strip():
         return "the model name starts or ends with a space"
     return None
