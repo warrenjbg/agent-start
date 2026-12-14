@@ -25,6 +25,7 @@ import config_store
 import engines
 import theme as T
 from engines.base import CAP_LAUNCHER_FILES, CommandLaunch, LaunchError, join_args, split_args
+from metrics_worker import loopback_root
 from sweep_dialog import apply_modal, center_over, later, release_modal, style_dialog
 from version import __version__
 from whitelist_modal import WhitelistModal
@@ -786,7 +787,9 @@ class SettingsDialog(ctk.CTkToplevel):
 
         # Endpoint: the running server's own web app (chat, Monitor, its settings) + the API address
         cfg, name = self._cfg, self._engine.name
-        root = config_store.server_root(str(cfg.get("endpoint_url") or ""))
+        # the dashboard is the engine this app runs: always 127.0.0.1 on the configured port, never endpoint_url
+        # (what clients are told; a remote one would open another server). The API line shows endpoint_url as is.
+        root = loopback_root(cfg, self._engine)
         self._dashboard_url = root + "/" if root else ""
         self._api_url = str(cfg.get("endpoint_url") or "")
         self._heading(tab, "Endpoint", r)
