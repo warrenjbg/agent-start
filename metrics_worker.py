@@ -26,7 +26,6 @@ from typing import Any, Callable
 
 import psutil
 
-import config_store
 from engines.base import CAP_LIVE_ACTIVITY, CAP_REQUEST_END, CAP_REQUEST_HISTORY, MetricsSample
 
 log = logging.getLogger("agent_start")
@@ -134,6 +133,17 @@ class _FitProbe:
         return None
 
 
+def loopback_root(cfg: Any, engine: Any) -> str | None:
+    """Where the metrics poll goes: ALWAYS 127.0.0.1 on the configured port (else the engine's default), like the
+    supervisor's own requests (server_manager._root_url). Never endpoint_url (what clients are told): a remote or
+    mismatched one would poll another server and carry the API key off this PC. None for an unusable port."""
+    try:
+        port = int(cfg.get("port", getattr(engine, "default_port", 0)))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return f"http://127.0.0.1:{port}" if 0 < port < 65536 else None
+
+
 @dataclass
 class MetricsHost:
     """What the worker reads from the app. Every callable is called on the worker thread (flush_served's model_id
@@ -141,7 +151,7 @@ class MetricsHost:
     stop_evt: Callable[[], Any]                  # the app's stop event (threading.Event): set when the app closes
     state: Callable[[], str]                     # "IDLE" | "STARTING" | "ACTIVE" | "STOPPING" | "ERROR"
     metrics_epoch: Callable[[], int]             # bumped per start: a late poll of the old server is dropped
-    cfg: Callable[[], Any]                       # the live config (endpoint_url, the GPU-fit settings)
+    cfg: Callable[[], Any]                       # the live config (port, the GPU-fit settings)
     engine: Callable[[], Any]                    # the current engine object (capabilities, its metrics poller)
     endpoint: Callable[[], Any]                  # the server supervisor (status / log path, engine pids, engine_http)
     vram: Callable[[], Any]                      # the VRAM sampler (snapshot, energy_j when it meters energy)
@@ -219,7 +229,7 @@ class MetricsWorker:
                     now = time.monotonic()
                     sample: MetricsSample | None = None
                     try:
-                        root = config_store.server_root(str(self.host.cfg().get("endpoint_url") or ""))
+                        root = loopback_root(self.host.cfg(), self.host.engine())
                         reports = any(self.host.engine().can(c) for c in (CAP_LIVE_ACTIVITY, CAP_REQUEST_HISTORY,
                                                                           CAP_REQUEST_END))
                         if poller is None:

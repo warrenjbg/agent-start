@@ -213,7 +213,8 @@ def _app(**over):
     """A stand-in for the app with only what the worker reads, wired to a real MetricsWorker the way main.py wires
     it: every host callable looks the attribute up when it is called. Serving a loaded model by default."""
     a = types.SimpleNamespace(
-        state_name=MW.ACTIVE, _metrics_epoch=1, cfg={"endpoint_url": URL}, engine=Engine(), endpoint=Endpoint(),
+        state_name=MW.ACTIVE, _metrics_epoch=1, cfg={"endpoint_url": URL, "port": 50999}, engine=Engine(),
+        endpoint=Endpoint(),
         vram=types.SimpleNamespace(), usage=Usage(), _energy=None, loaded=True, model_id="Qwen-App",
         _fetch_metrics=None, _fetch_status=None, _stop_evt=StopEvt(), posted=[])
     for k, v in over.items():
@@ -375,12 +376,31 @@ def t_no_reports() -> None:
 
 
 def t_no_root() -> None:
-    a = _app(cfg={"endpoint_url": ""}, engine=Engine(watch_gpu_fit=True))
-    Probe.seen = []
+    # changed on purpose (kill-path review): the root is 127.0.0.1:<port>, never endpoint_url - an empty
+    # endpoint_url no longer means "no address"; an unusable port does
+    for port in ("bogus", 0, 70000):
+        a = _app(cfg={"endpoint_url": URL, "port": port}, engine=Engine(watch_gpu_fit=True))
+        Probe.seen = []
+        _run(a)
+        check(not a.engine.poller.polls and _applied(a) == [(1, None)],
+              f"no usable port ({port!r}): not polled, a failed poll (None) is handed on")
+        check(not a.usage.records and not Probe.seen, "...and nothing is recorded or checked for GPU fit")
+
+
+def t_loopback_root() -> None:
+    """Review finding (kill path): the poll went to endpoint_url's root - a remote or mismatched endpoint_url would
+    be polled instead of the local engine. It now always goes to 127.0.0.1 on the configured port."""
+    for url in ("http://10.0.0.5:50999/v1", "http://127.0.0.1:8080/v1", ""):
+        a = _app(cfg={"endpoint_url": url, "port": 50999})
+        _run(a)
+        check(a.engine.poller.polls == [(ROOT_URL, True)], f"endpoint_url {url!r}: polled at 127.0.0.1:50999 "
+              f"({a.engine.poller.polls})")
+    a = _app(cfg={"endpoint_url": URL}, engine=Engine())
+    a.engine.default_port = 50999
     _run(a)
-    check(not a.engine.poller.polls and _applied(a) == [(1, None)],
-          "no server address: not polled, a failed poll (None) is handed on")
-    check(not a.usage.records and not Probe.seen, "...and nothing is recorded or checked for GPU fit")
+    check(a.engine.poller.polls == [(ROOT_URL, True)], "no port in the config: the engine's default port")
+    check(MW.loopback_root({"port": "9931"}, None) == "http://127.0.0.1:9931" and MW.loopback_root({}, None) is None,
+          "loopback_root: a port given as text; no port at all -> None")
 
 
 def t_gpu_fit() -> None:
@@ -691,7 +711,7 @@ def t_main_names() -> None:
 
 def main() -> int:
     for t in (t_stop_event, t_idle_does_nothing, t_idle_retry, t_one_poll, t_turns_and_epochs, t_values_read_per_turn,
-              t_no_reports, t_no_root, t_gpu_fit, t_usage_none, t_served_time, t_minute_flush, t_energy,
+              t_no_reports, t_no_root, t_loopback_root, t_gpu_fit, t_usage_none, t_served_time, t_minute_flush, t_energy,
               t_raising_line, t_optional_steps, t_final_flush, t_cpu_primed_per_phase, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
         try:
             t()
