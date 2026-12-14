@@ -69,7 +69,8 @@ impl Host for WinHost {
         let (d, t) = (Path::new(dir), Path::new(target));
         let name = t.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         let ours = name.ends_with(agent_start_core::strata_tuning::COPY_SUFFIX);
-        if t.parent() != Some(d) || !ours || !d.starts_with(&data) {
+        let dotdot = |p: &Path| p.components().any(|c| matches!(c, std::path::Component::ParentDir));
+        if t.parent() != Some(d) || !ours || !d.starts_with(&data) || dotdot(d) || dotdot(t) {
             return Err(format!("refused to write {target}: not the app's own copy in its data folder"));
         }
         std::fs::create_dir_all(d).map_err(|e| format!("{dir}: {e}"))?;
@@ -120,6 +121,9 @@ mod tests {
         let other = std::env::temp_dir().join("x.agentstart.json").to_string_lossy().into_owned();
         let tmpdir = std::env::temp_dir().to_string_lossy().into_owned();
         assert!(h.write_replace(&tmpdir, &other, "x").is_err(), "outside the data folder: refused");
+        let up = home.join("strata").join("..").join("..").join("evil");
+        let up_t = up.join("x.agentstart.json").to_string_lossy().into_owned();
+        assert!(h.write_replace(&up.to_string_lossy(), &up_t, "x").is_err(), "no way out through ..");
         let user = dir.join("strata-a.json").to_string_lossy().into_owned();
         assert!(h.write_replace(&d, &user, "x").is_err() && !std::path::Path::new(&user).exists(), "not our name");
         let _ = std::fs::remove_dir_all(&home);
