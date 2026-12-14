@@ -99,6 +99,8 @@ pub struct EngineCtl {
     t0: Instant,
     /// the next stop does not reopen (an idle auto-off: nobody is at the PC); the records are kept
     skip_reopen_once: bool,
+    /// the supervisor's "a model is loaded" (None = unknown)
+    loaded: Option<bool>,
 }
 
 impl EngineCtl {
@@ -149,6 +151,7 @@ impl EngineCtl {
             idle: IdleWatch::new(),
             t0: Instant::now(),
             skip_reopen_once: false,
+            loaded: None,
         }
     }
 
@@ -496,6 +499,7 @@ impl EngineCtl {
                             }
                             self.ui = Ui::Serving;
                             self.model = status.model_id;
+                            self.loaded = status.loaded;
                             self.engine_mb = engine_mb.unwrap_or(0.0);
                         }
                         Phase::Idle => {
@@ -521,7 +525,8 @@ impl EngineCtl {
     /// unknown (no answer, no live state) counts as activity.
     fn idle_check(&mut self, sample: Option<&MetricsSample>) {
         let live = sample.and_then(|s| s.live.as_ref());
-        let known = live.is_some_and(|l| l.state.is_some()) && self.metrics_fails == 0;
+        // a model that is not loaded (adopted mid-load, unloaded) is not "idle": unknown
+        let known = live.is_some_and(|l| l.state.is_some()) && self.metrics_fails == 0 && self.loaded != Some(false);
         let busy = known
             && (live.is_some_and(|l| l.state.as_deref() != Some("idle") || l.queued != 0)
                 || self.metrics.activity().is_some());
@@ -545,13 +550,20 @@ impl EngineCtl {
         let closed = !self.records.is_empty();
         let tail = if closed { format!(" The apps closed for {name} were not reopened.") } else { String::new() };
         m.set_next_toast(&format!("{name} turned off"), &format!("No requests for {span} · freed {{freed}}.{tail}"));
-        self.skip_reopen_once = true;
         self.idle.reset();
         let tx = self.tx.clone();
-        if m.stop_endpoint(Box::new(move |r| {
-            let _ = tx.send(Ev::Stopped(r));
-        }), false)
+        let started = m.stop_endpoint(
+            Box::new(move |r| {
+                let _ = tx.send(Ev::Stopped(r));
+            }),
+            false,
+        );
+        if !started {
+            m.clear_next_toast(); // the user's own next Turn off keeps its own wording and reopens as usual
+            return;
+        }
         {
+            self.skip_reopen_once = true;
             self.ui = Ui::Stopping;
             self.note = Some(format!("No requests for {span}: turning {name} off"));
         }

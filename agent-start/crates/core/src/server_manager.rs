@@ -352,6 +352,11 @@ impl EndpointManager {
         *self.inner.next_toast.lock().unwrap() = Some((title.into(), msg.into()));
     }
 
+    /// Drop the one-shot wording again (the stop it was meant for did not start).
+    pub fn clear_next_toast(&self) {
+        *self.inner.next_toast.lock().unwrap() = None;
+    }
+
     pub fn last_toast(&self) -> Option<String> {
         self.inner.last_toast.lock().unwrap().clone()
     }

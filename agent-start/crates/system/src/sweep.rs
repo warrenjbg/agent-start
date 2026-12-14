@@ -213,7 +213,12 @@ pub fn launch(plan: &LaunchPlan) -> Result<ProcessIdentity, String> {
     // a job that forbids breaking away refuses the flag: start inside it then
     let child = run(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| run(base)).map_err(|e| e.to_string())?;
     let pid = child.id();
-    let ct = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok().and_then(|h| create_time(&h));
+    // the create time from the child's own handle (no pid lookup); unreadable = 0.0, which matches nothing, so the
+    // app stays protected as this app's child (the safe side)
+    use std::os::windows::io::AsRawHandle;
+    let h = Handle(HANDLE(child.as_raw_handle()));
+    let ct = create_time(&h);
+    std::mem::forget(h); // the handle belongs to `child`
     drop(child); // detached: not waited for, not ended by us
     Ok(ProcessIdentity { pid, create_time: ct.unwrap_or(0.0) })
 }
