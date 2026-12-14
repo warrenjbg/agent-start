@@ -513,7 +513,7 @@ def t_own_spawn_silent() -> None:
     m2 = mgr()
     m2._spawn_proc = sp
     spy2 = Spy(m2, root=other, unload="unavailable", listening=True)
-    res2 = run_stop(m2)
+    run_stop(m2)
     check(spy2.killed == [["python.exe:100"]],
           f"hung own spawn + another program on the port: ours is ended, the other is not ({spy2.killed})")
 

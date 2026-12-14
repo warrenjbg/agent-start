@@ -953,13 +953,13 @@ class EndpointManager:
             # pid + create time of our own Popen) and leave the other listener alone
             sp = self._spawn_proc
             assert sp is not None
-            killed, errors = self._kill(self._kill_targets(sp))
-            result["killed_pids"] = killed
+            own_killed, own_errors = self._kill(self._kill_targets(sp))
+            result["killed_pids"] = own_killed
             result["unload"] = "unavailable"
             result["port_released"] = not self.is_running()
-            result["ok"] = not errors
-            if errors:
-                result["error"] = "; ".join(errors)
+            result["ok"] = not own_errors
+            if own_errors:
+                result["error"] = "; ".join(own_errors)
             log.warning("stopped this app's own hung %s; port %s is held by another program (%s)",
                         self._engine.name, self._port, foreign or self._unverified_msg(self._port, root))
             return
