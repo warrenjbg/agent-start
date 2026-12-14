@@ -650,6 +650,23 @@ def test_unsigned() -> None:
     check("a signed release after it: offered again, the refused one forgotten",
           c.offer_version() == "9.9.3" and c.unsigned is None)
 
+    # updater.check reports a signature it could not fetch (timeout, reset, 5xx) as 'error': the daily check backs
+    # off one hour, says nothing, and what was known (the refused release) stays as it was
+    fh, st, c = make(checked_at=None)
+    st.result = ("unsigned", unsigned())
+    c.check_now(None)
+    settle(fh, c)
+    toasts, known = len(fh.toasts), c.unsigned
+    c.checked_at, c.next_at = None, 0.0
+    fh.state_later.clear()
+    st.result = ("error", None)
+    c.maybe_check()
+    settle(fh, c)
+    check("signature not fetched ('error') on the daily check: 1 h back-off, not 24 h",
+          abs(c.next_at - time.monotonic() - updater.RETRY_AFTER_ERROR_S) < 5, f"{c.next_at - time.monotonic():.0f}")
+    check("...no warning toast, not recorded as checked, the refused release kept",
+          len(fh.toasts) == toasts and "update_checked_at" not in fh.state_later and c.unsigned is known)
+
     # the release loses its valid signature between the offer and the click: the install-time re-check refuses
     fh, st, c = make()
     c.offer = info("9.9.1")

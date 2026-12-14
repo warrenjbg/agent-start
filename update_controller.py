@@ -48,7 +48,9 @@ def _short(name: str, limit: int = 22) -> str:
 
 # ------------------------------------------------------------------------------------------------ workers (values only)
 def _check_update_worker(upd: Any, current: str, post: Callable, done: Callable) -> None:
-    """Worker: one GitHub check. Posts (status, UpdateInfo as dict or None); status 'newer' | 'current' | 'error'."""
+    """Worker: one GitHub check. Posts (status, UpdateInfo as dict or None); status 'newer' | 'current' | 'unsigned' |
+    'error'. A signature that could not be fetched (timeout, reset, 5xx) is 'error' (updater.check decides): the
+    one-hour back-off and no warning, never the 24 h 'unsigned' path."""
     status, info = "error", None
     try:
         status, info = upd.check(current)

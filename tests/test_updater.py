@@ -853,6 +853,49 @@ def test_signature(base: str):
         check("check_latest() offers nothing for an unsigned release",
               updater.check_latest("1.6.0", api_url=f"{base}/signed") is None)
 
+        # ---- a signature fetch that did not finish says nothing about the release: 'error' (the daily check
+        # tries again in an hour, no warning), never 'unsigned'
+        saved_sig_dl, saved_check_dl = updater.SIG_DEADLINE_S, updater.CHECK_DEADLINE_S
+        try:
+            for code in (500, 503, 429, 408):
+                serve(good)
+                ROUTES[sig_route] = {"status": code, "body": b""}
+                check(f".sig answers {code}: 'error' (try again later), not 'unsigned'", run() == ("error", None))
+            serve(good)
+            ROUTES[sig_route] = {"body": good.encode()[:100], "clen": len(good)}
+            check(".sig connection ends before its Content-Length: 'error'", run() == ("error", None))
+            serve(good)
+            ROUTES[sig_route] = {"raw": b"this is not HTTP\r\n\r\n"}
+            check(".sig answer is not HTTP (reset / broken proxy): 'error'", run() == ("error", None))
+            serve(good)
+            ROUTES[sig_route] = {"body": good.encode(), "delay": 2.0}
+            t0 = time.monotonic()
+            ok, r = no_raise(updater.check, "1.6.0", timeout=0.5, api_url=f"{base}/signed")
+            check(".sig server silent past the per-request timeout: 'error'", ok and r == ("error", None), repr(r))
+            check("...and it ended near that timeout (< 1.8 s)", time.monotonic() - t0 < 1.8,
+                  f"{time.monotonic() - t0:.2f}s")
+            updater.SIG_DEADLINE_S = 0.5
+            serve(good)
+            ROUTES[sig_route] = {"body": good.encode(), "chunk": 20, "chunk_sleep": 0.2}
+            t0 = time.monotonic()
+            check(".sig trickling past its own deadline: 'error'", run() == ("error", None))
+            check("...and it ended near that deadline (< 2 s for 0.5 s)", time.monotonic() - t0 < 2.0,
+                  f"{time.monotonic() - t0:.2f}s")
+            # the signature's deadline is its own, not what the API answer left over
+            updater.SIG_DEADLINE_S, updater.CHECK_DEADLINE_S = saved_sig_dl, 0.3
+            serve(good)
+            ROUTES[sig_route] = {"body": good.encode(), "delay": 0.6}
+            st, info = run()
+            check(".sig arriving after the API check's deadline has passed: still verified ('newer')",
+                  st == "newer" and isinstance(info, UpdateInfo) and info.signature == good, repr(st))
+        finally:
+            updater.SIG_DEADLINE_S, updater.CHECK_DEADLINE_S = saved_sig_dl, saved_check_dl
+        serve(good)
+        ROUTES[sig_route] = {"status": 403, "body": b""}
+        check(".sig answers 403: 'unsigned' (an answer, not a hiccup)", run()[0] == "unsigned")
+        serve(good)
+        check("(the .sig served normally again: 'newer')", run()[0] == "newer")
+
         # ---- the info is checked again at download time, on the values the download will use
         serve(good)
         st, info = run()

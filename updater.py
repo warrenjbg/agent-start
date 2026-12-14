@@ -52,6 +52,9 @@ CHECK_DEADLINE_S = 60.0          # overall cap for one API check (connect + body
 # the download's deadline is the nearer limit the socket waits this much past it, so that the deadline check, not
 # the socket, ends the download and the message is 'timed out'.
 DEADLINE_SLACK_S = 0.05
+SIG_DEADLINE_S = 30.0            # overall cap for fetching the release's .sig, counted from its own request
+# _fetch_signature() outcomes
+SIG_OK, SIG_NONE, SIG_FAILED = "ok", "none", "failed"
 
 # Test hooks only. Never changed by the app.
 _ALLOW_LOCAL_HTTP_FOR_TESTS = False
@@ -199,10 +202,12 @@ def check(current: str, timeout: float = 8.0, api_url: str | None = None) -> tup
       ('newer', UpdateInfo)  a newer release with a valid, digest-carrying installer asset exists - and, when
                              this build carries release keys (update_sig.PUBLIC_KEYS), a valid signature of one
                              of them over (repo, version, installer name, size, sha256);
-      ('unsigned', UpdateInfo)  such a release exists but its signature is missing or does not verify: it must
-                             not be installed from here (download() refuses it); the info names the release page;
+      ('unsigned', UpdateInfo)  such a release exists but lists no usable signature, or its signature arrived
+                             whole and does not verify: it must not be installed from here (download() refuses
+                             it); the info names the release page;
       ('current', None)      the latest release is not newer than `current`;
-      ('error', None)        anything else (network/HTTP/JSON trouble, odd release or asset, no digest...).
+      ('error', None)        anything else (network/HTTP/JSON trouble, odd release or asset, no digest, a signature
+                             whose fetch did not finish...).
     Never raises."""
     try:
         return _check(current, timeout, api_url)
@@ -302,7 +307,13 @@ def _check(current: str, timeout: float, api_url: str | None) -> tuple[str, Upda
     # The digest above comes from the same GitHub answer as the download: it proves the file arrived whole, not
     # who published it. The signature is made with a key that never touches GitHub and binds exactly this
     # release (repo, version, file name, size, sha256), so an old or foreign signature cannot be reused.
-    sig = _fetch_signature(assets, expected, want, current, timeout, deadline)
+    # The signature has its own deadline: a slow API answer must not leave it too little time and turn a slow
+    # network into "unsigned". A fetch that fails on the way (timeout, reset, 5xx, connection ended early) is
+    # 'error' - retried in an hour, no alarm. Only a release that lists no signature, or whose signature arrived
+    # whole and does not verify, is 'unsigned'.
+    kind, sig = _fetch_signature(assets, expected, want, current, timeout)
+    if kind == SIG_FAILED:
+        return _err("the signature of %s could not be fetched; trying again later", version)
     if sig is None or not update_sig.verify_release(sig, repo=REPO, version=version, asset_name=want, size=size,
                                                     sha256=sha):
         log.warning("update %s refused: no valid signature of a trusted release key", version)
@@ -311,50 +322,80 @@ def _check(current: str, timeout: float, api_url: str | None) -> tuple[str, Upda
     return "newer", info
 
 
-def _fetch_signature(assets, expected: str, want: str, current: str, timeout: float, deadline: float) -> str | None:
-    """The text of the release's signature asset (<installer>.sig), or None with the reason logged. The asset
-    must be listed in the release with exactly the expected URL, state 'uploaded' and a plausible size; the body
-    must have exactly that size. Never raises."""
+def _fetch_signature(assets, expected: str, want: str, current: str, timeout: float) -> tuple[str, str | None]:
+    """The release's signature asset (<installer>.sig). Returns (kind, text), the reason logged:
+      (SIG_OK, text)        the body arrived whole, exactly the listed size, ASCII (whether it verifies is checked
+                            by the caller);
+      (SIG_NONE, None)      the release lists no such asset, lists it wrongly (URL, size, state), the server refused
+                            it (4xx, a redirect off the allowed hosts), or the body is not what was listed: no
+                            usable signature exists -> the caller says 'unsigned';
+      (SIG_FAILED, None)    the fetch did not finish (timeout, reset, a 5xx/408/429 answer, the connection ended
+                            before the promised length, SIG_DEADLINE_S used up): nothing is known yet -> 'error'.
+    The fetch has its own deadline (SIG_DEADLINE_S from now). Never raises."""
     try:
         name = want + update_sig.SIG_SUFFIX
         asset = next((a for a in assets if isinstance(a, dict) and a.get("name") == name), None) \
             if isinstance(assets, list) else None
         if asset is None:
             log.info("update signature: the release has no %s", name)
-            return None
+            return SIG_NONE, None
         url = asset.get("browser_download_url")
         hosts = DEFAULT_ALLOWED_HOSTS | ({"127.0.0.1"} if _ALLOW_LOCAL_HTTP_FOR_TESTS else set())
         if not isinstance(url, str) or url != expected + update_sig.SIG_SUFFIX or not _url_ok(url, hosts):
             log.info("update signature: unexpected URL")
-            return None
+            return SIG_NONE, None
         size = asset.get("size")
         if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= update_sig.MAX_SIG_BYTES \
                 or asset.get("state", "uploaded") != "uploaded":
             log.info("update signature: bad size or state")
-            return None
+            return SIG_NONE, None
+    except Exception as e:  # noqa: BLE001  an odd listing
+        log.info("update signature: unusable listing (%s)", type(e).__name__)
+        return SIG_NONE, None
+    deadline = time.monotonic() + SIG_DEADLINE_S
+    try:
         req = urllib.request.Request(url, headers=_headers(current, "application/octet-stream"))
         buf = bytearray()
-        with _opener(hosts).open(req, timeout=timeout) as resp:
+        with _opener(hosts).open(req, timeout=min(timeout, SIG_DEADLINE_S)) as resp:
             if resp.status != 200:
                 log.info("update signature: HTTP %s", resp.status)
-                return None
+                return (SIG_FAILED if _transient_http(resp.status) else SIG_NONE), None
             while len(buf) <= size:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     log.info("update signature: timed out")
-                    return None
+                    return SIG_FAILED, None
                 _set_sock_timeout(resp, min(timeout, left))
                 chunk = _read_some(resp, size + 1 - len(buf))
                 if not chunk:
                     break
                 buf += chunk
-        if len(buf) != size:
-            log.info("update signature: the file is not the listed size")
-            return None
-        return bytes(buf).decode("ascii")
-    except Exception as e:  # noqa: BLE001  network trouble, a refused redirect, non-ASCII bytes ...
+            short = len(buf) < size and (getattr(resp, "length", None) or 0) > 0   # ended before its Content-Length
+        if short:
+            log.info("update signature: the connection ended early")
+            return SIG_FAILED, None
+    except _RedirectRefused:
+        log.info("update signature: redirect to a host that is not allowed")
+        return SIG_NONE, None
+    except urllib.error.HTTPError as e:
+        log.info("update signature: HTTP %s", e.code)
+        return (SIG_FAILED if _transient_http(e.code) else SIG_NONE), None
+    except Exception as e:  # noqa: BLE001  timeout, reset, DNS, TLS, IncompleteRead ...
         log.info("update signature: could not be fetched (%s)", type(e).__name__)
-        return None
+        return SIG_FAILED, None
+    if len(buf) != size:
+        log.info("update signature: the file is not the listed size")
+        return SIG_NONE, None
+    try:
+        return SIG_OK, bytes(buf).decode("ascii")
+    except UnicodeDecodeError:
+        log.info("update signature: not ASCII text")
+        return SIG_NONE, None
+
+
+def _transient_http(code) -> bool:
+    """An HTTP answer that says 'try again later' rather than 'there is nothing here'."""
+    return isinstance(code, int) and (code >= 500 or code in (408, 425, 429))
 
 
 # ------------------------------------------------------------------------------------------- download
