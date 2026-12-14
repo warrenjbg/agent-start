@@ -91,7 +91,6 @@ IDLE_GRACE_S = 6.0                       # "when it's done": stop after the mode
                                          # usually sends its next request within a few seconds of a tool call)
 GAME_STOP_METRICS_FAILS = 5              # a game stop runs anyway after this many failed /metrics polls
 METRICS_JOIN_S = 2.0                     # exit: wait this long for the metrics worker's final usage save
-GAME_ACTION_LABELS = {"off": "Turn Strata off", "ask": "Ask me", "none": "Do nothing"}   # the Strata wording
 TOOL_WAIT_S = 600.0                      # after a request that ended in a tool call the agent comes back with the tool's
                                          # result; "when it's done" waits up to this long for that next request
 
@@ -522,7 +521,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._metrics_thread.start()
         self.vram.start()
 
-    # ================================================================== layout
+    # ================================================================== GPU fit (the live check's verdict)
     def _set_gpu_fit_live(self, epoch: int, slow: Any, pre_cleared: bool = False) -> None:
         """The live check's verdict changed, or it saw enough clean generating to overrule the pre-check."""
         if epoch != self._metrics_epoch:
@@ -534,7 +533,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         if self.state_name == ACTIVE:
             self._apply_state()
 
-    # ------------------------------------------------------------------ reopen swept apps
+    # ================================================================== reopen swept apps, detail line, state
     def _reopen_worker(self, auto_reopen: bool = True) -> None:
         """Worker, after Turn off: relaunch the auto apps one by one; games stay pending as a one-click offer.
         auto_reopen False (Settings switch off): nothing starts by itself; every app is offered as one click.
@@ -770,7 +769,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             return
         self._update_telemetry()
 
-    # ================================================================== stats section
+    # ================================================================== saved window state (state.json)
     def _save_state_later(self, key: str, value) -> None:
         """Debounced on the Tk thread, then saved off it with VALUES only. Never hand a worker a closure over
         self: if that thread drops the last reference to a destroyed app, tkinter Font.__del__ runs there, and a
@@ -786,7 +785,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         if pending:
             self._run_worker("hc-state", config_store.save_state, pending)
 
-    # ------------------------------------------------------------------ pins
+    # ================================================================== metrics (the worker's polls)
     def _apply_metrics(self, epoch: int, sample: MetricsSample | None) -> None:
         if epoch != self._metrics_epoch or self.state_name not in (ACTIVE, STOPPING):
             return                                        # answer of a previous server / arrived after the stop

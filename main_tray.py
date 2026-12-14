@@ -1,8 +1,9 @@
-"""The app's side of the tray icon, moved verbatim out of main.AgentStartApp (class AppTray, a mixin).
+"""The app's side of the tray icon (class AppTray, a mixin of main.AgentStartApp).
 
-AppTray starts the icon, reacts to it (open, turn on/off, switch model, icon lost) and keeps its tooltip, button and
-model list in step with the window. Its methods are the old AgentStartApp methods, character for character;
-main.AgentStartApp inherits them (class AgentStartApp(AppView, AppTray, ctk.CTk)), so `self` is always the app.
+AppTray starts the icon, reacts to it (open, turn on/off, switch model, icon lost, logoff / shutdown) and keeps its
+tooltip, button and model list in step with the window. Its methods came out of AgentStartApp in the split and have
+changed since (the context figure in the tooltip, the session-end save); main.AgentStartApp inherits them
+(class AgentStartApp(AppView, AppTray, ctk.CTk)), so `self` is always the app.
 tray.py stays the icon itself; `import tray as tray_mod` stays inside _start_tray (the tests put a stand-in in place
 before the app starts the tray).
 """
@@ -22,7 +23,7 @@ END_SESSION_WAIT_S = 3.0                 # logoff / shutdown: the tray thread wa
 
 
 class AppTray:
-    """The app's side of the tray icon, moved verbatim out of main.AgentStartApp.
+    """The app's side of the tray icon (see the module docstring).
 
     A mixin: it only works as a base of AgentStartApp (class AgentStartApp(AppView, AppTray, ctk.CTk)). It has no
     state and no __init__ of its own; every attribute it uses is created in AgentStartApp.__init__ or in _build_ui.
