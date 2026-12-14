@@ -9,6 +9,11 @@ license.workspace = true
 agent-start-core = { path = "../core" }
 # the engine's JSON answers (already in the workspace through core)
 serde_json = "1"
+# the updater's HTTPS (blocking, no async runtime); redirects are followed by hand
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# ring as the TLS crypto (smaller than the default aws-lc), handed to ureq explicitly
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+sha2 = "0.10"
 windows = { version = "0.101.0", features = [
     "Data_Xml_Dom",
     "UI_Notifications",
@@ -31,6 +36,9 @@ windows = { version = "0.101.0", features = [
 ] }
 
 [dev-dependencies]
+# the updater tests sign with throwaway keys generated in the test, and armor them
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+base64 = "0.22"
 # examples/scan_apps.rs prints the scan as JSON for xtask/compare_scan.py
 serde_json = "1"
 # the process-table test checks its rows against independent Windows sources (Toolhelp, EnumProcesses, ...)

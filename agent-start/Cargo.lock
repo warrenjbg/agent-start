@@ -51,6 +51,8 @@ name = "agent-start-system"
 version = "0.1.0"
 dependencies = [
  "agent-start-core",
+ "base64 0.22.1",
+ "ed25519-dalek",
  "rustls",
  "serde_json",
  "sha2",
