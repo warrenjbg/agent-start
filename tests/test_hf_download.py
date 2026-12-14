@@ -999,6 +999,50 @@ def test_resume():
     check("cancel before/while re-hashing keeps part", ok and hf.pending_part(d, f, lst) == n, e)
 
 
+def test_same_local_name():
+    section("same local name from different repo folders (Q4/model.gguf, Q8/model.gguf)")
+    q4, q8 = make_file("Q4/model.gguf"), make_file("Q8/model.gguf")
+    other = make_file("Q8/Other.gguf")
+    ok, e = expect_err("refused", hf.check_batch, [q4, other, q8])
+    check("check_batch refuses two files saved under one name, naming both", ok and "Q4/model.gguf" in e
+          and "Q8/model.gguf" in e, e)
+    ok, e = expect_err("refused", hf.check_batch, [q4, make_file("Q8/MODEL.gguf")])
+    check("...letter case does not make two names (one file on Windows)", ok, e)
+    check("check_batch passes distinct names (and an empty batch)", no_raise(hf.check_batch, [q4, other])[0]
+          and no_raise(hf.check_batch, [])[0])
+    check("check_batch refuses a non-file", expect_err("refused", hf.check_batch, [q4, "x.gguf"])[0])
+    lst = RepoListing(REPO, COMMIT, (q4, q8, other))
+    # a kept part of Q4/model.gguf, made the real way (slow download, cancelled)
+    serve_file(q4, chunk=8192, chunk_sleep=0.01)
+    d = newdir("samename")
+    stop = threading.Event()
+    try:
+        hf.download(lst, q4, d, progress=lambda a, b: stop.set() if a >= 60_000 else None, stop_evt=stop)
+    except HfError:
+        pass
+    n = hf.pending_part(d, q4, lst)
+    check("(Q4's part is kept)", n > 0, str(n))
+    before = {x: Path(d, x).read_bytes() for x in entries(d)}
+    cp = serve_file(q8)
+    ok, e = expect_err("exists", hf.download, lst, q8, d)
+    check("downloading Q8/model.gguf next to Q4's kept part: refused, names the other file, nothing requested",
+          ok and "Q4/model.gguf" in e and not cdn_requests(cp), e)
+    check("Q8 has no pending part of its own", hf.pending_part(d, q8, lst) == 0)
+    ok, e = expect_err("exists", hf.discard_part, d, q8)
+    check("discard_part for Q8 does not delete Q4's progress", ok, e)
+    other_repo = RepoListing("other/Repo", COMMIT, (q4,))
+    ok, e = expect_err("exists", hf.discard_part, d, q4, other_repo)
+    check("discard_part with another repo's listing does not delete it either", ok, e)
+    ok, e = expect_err("exists", hf.download, other_repo, q4, d)
+    check("downloading the same path from another repo: refused too", ok, e)
+    check("every file byte for byte as it was", {x: Path(d, x).read_bytes() for x in entries(d)} == before)
+    serve_file(q4)
+    ok, r = no_raise(hf.download, lst, q4, d)
+    check("Q4 itself resumes and finishes", ok and sha_of(r) == SHA, repr(r))
+    ok, _ = no_raise(hf.discard_part, d, q4, lst)
+    check("discard_part with its own listing and nothing kept: nothing happens", ok)
+
+
 def test_sidecar_write():
     section("download notes: written to a temp file, fsync'ed, then renamed (never half-written)")
     d = newdir("note")
@@ -1101,7 +1145,7 @@ def main() -> int:
         hf._RESOLVE_BASE = HUB_BASE
         hf._ALLOW_LOCAL_HTTP_FOR_TESTS = True
         for fn in (test_list_files, test_download_basic, test_download_policy, test_download_data, test_resume,
-                   test_sidecar_write, test_busy):
+                   test_same_local_name, test_sidecar_write, test_busy):
             try:
                 hf._ALLOW_LOCAL_HTTP_FOR_TESTS = True
                 fn()

@@ -25,6 +25,10 @@ the disk); parse_repo(), url_allowed(), pending_part(), free_space() and space_o
     was recorded right after the app created it, and the file there now has that identity. Only such a part is
     resumed, emptied or deleted; anything else by that name (a sidecar without the identity included) is left
     alone and the download refused ('exists').
+  * Local names: a file is saved under its basename, so Q4/model.gguf and Q8/model.gguf collide. check_batch()
+    refuses a batch with two such files; a kept part of this app's that belongs to ANOTHER file of the same name
+    (another folder or repo) is that download's progress: neither resumed into nor deleted for this one
+    ('exists'). A kept part of the same file at another commit is stale and replaced as before.
   * Resume: a kept .part whose sidecar matches (repo, commit, path, size, sha256) is re-hashed, then the rest is
     requested with Range after a fresh resolve; only a 206 whose Content-Range starts exactly at the offset and
     names the full size is accepted. The whole file is hashed before it is accepted.
@@ -49,7 +53,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -877,6 +881,44 @@ def _resumable(part: str, side: str, listing: RepoListing, file: HfFile) -> int:
     return n
 
 
+def _local_key(name: str) -> str:
+    """Two names that are one file in a Windows folder (letter case does not count)."""
+    return os.path.normcase(unicodedata.normalize("NFC", name)).casefold()
+
+
+def check_batch(files: Iterable[HfFile]) -> None:
+    """Refuse a batch in which two files would be saved under the same local name (Q4/model.gguf and
+    Q8/model.gguf both become model.gguf): HfError('refused') naming both. Call before the first download of a
+    batch; cheap, no disk or network."""
+    seen: dict[str, HfFile] = {}
+    for f in files:
+        f = _check_file(f)
+        k = _local_key(f.name)
+        if k in seen and seen[k].path != f.path:
+            raise HfError("refused", f"Two of the chosen files would both be saved as {f.name} ({seen[k].path} and "
+                                     f"{f.path}), and a models folder holds only one file by that name. Choose one "
+                                     "of them.")
+        seen.setdefault(k, f)
+
+
+def _other_job(note: dict[str, Any] | None, file: HfFile, listing: RepoListing | None) -> HfError | None:
+    """HfError('exists') when this app's kept <name>.part belongs to a DIFFERENT file (another repo folder or
+    another repo with the same file name): it is that download's progress, not stale, so it is neither resumed
+    into nor deleted for this one. None when the note is about this file (any commit) or there is none."""
+    if note is None:
+        return None
+    repo, path = note.get("repo"), note.get("path")
+    same_path = isinstance(path, str) and path == file.path
+    same_repo = listing is None or (isinstance(repo, str) and repo.casefold() == listing.repo_id.casefold())
+    if same_path and same_repo:
+        return None
+    what = (f"{path} from {repo}" if isinstance(repo, str) and _valid_repo_id(repo) and _valid_gguf_path(path)
+            else "another file")
+    return HfError("exists", f"{file.name}.part in the models folder is the kept partial download of {what}, not "
+                             f"of {file.path}. Finish or discard that download first; Agent Start never mixes two "
+                             "files.")
+
+
 def pending_part(dest_dir: str, file: HfFile, listing: RepoListing) -> int:
     """Bytes of a kept, resumable <name>.part for this exact file and commit (0 when none). Never raises."""
     try:
@@ -887,15 +929,21 @@ def pending_part(dest_dir: str, file: HfFile, listing: RepoListing) -> int:
         return 0
 
 
-def discard_part(dest_dir: str, file: HfFile) -> None:
+def discard_part(dest_dir: str, file: HfFile, listing: RepoListing | None = None) -> None:
     """Remove this app's <name>.part and <name>.part.json from dest_dir (regular files only; nothing when there
     is none). Raises HfError('busy') while a download runs, HfError('exists') for a NAME.part this app did not
-    make (left alone), HfError('refused'/'disk') for an unusable folder."""
+    make (left alone) or one that is the kept download of another file (another repo folder; with listing, also
+    another repo), HfError('refused'/'disk') for an unusable folder."""
     f = _check_file(file)
+    if listing is not None and not isinstance(listing, RepoListing):
+        raise HfError("refused", "Invalid file selection. Refresh the list and try again.")
     if not _download_lock.acquire(blocking=False):
         raise HfError("busy")
     try:
         _, _, part, side = _targets(dest_dir, f)
+        other = _other_job(_read_sidecar(side), f, listing)
+        if other is not None:
+            raise other
         _clear_stale(part, side)
     finally:
         _download_lock.release()
@@ -962,6 +1010,9 @@ def _download(listing: RepoListing, file: HfFile, dest_dir: str, progress: Calla
         raise HfError("exists", f"{file.name} already exists in the models folder. Agent Start never overwrites "
                                 "a file; delete or rename it first.")
     _stop_check(stop_evt)
+    other = _other_job(_read_sidecar(side), file, listing)    # same local name, another file's kept progress
+    if other is not None:
+        raise other
     offset = _resumable(part, side, listing, file)
     if offset == 0:
         _clear_stale(part, side)
