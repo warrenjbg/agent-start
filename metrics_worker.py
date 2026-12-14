@@ -82,6 +82,19 @@ class _FitProbe:
             return None
         return total / max(1, psutil.cpu_count() or 1)
 
+    def _prime_cpu(self) -> bool:
+        """A generating phase begins: restart the known processes' CPU counters here, so the next reading covers
+        only the busy period - not the idle time since the last reading, which made short bursts read as quiet.
+        True when a counter was restarted (then this poll has no reading)."""
+        primed = False
+        for p in self.procs:
+            try:
+                p.cpu_percent(None)
+                primed = True
+            except psutil.Error:
+                continue
+        return primed
+
     def observe(self, epoch: int, now: float, sample: Any, vram: Any, endpoint: Any, cfg: Any):
         """-> None (nothing to tell) or (slow | None, pre_cleared) for the Tk thread."""
         import fit_watch
@@ -99,7 +112,10 @@ class _FitProbe:
                 used, total = snap.samples[-1][1], snap.total_mb
         except Exception:  # noqa: BLE001
             used = total = None
-        cpu = self._cpu_pct(now, endpoint) if generating else None
+        starting = generating and self.last is None          # the previous poll was not generating
+        cpu = None
+        if generating and not (starting and self._prime_cpu()):
+            cpu = self._cpu_pct(now, endpoint)
         fcfg = fit_watch.FitConfig.from_config(cfg)
         changed, self.state = fit_watch.decide(self.state, now, generating=generating, vram_used_mb=used,
                                                vram_total_mb=total, cpu_share_pct=cpu, cfg=fcfg)

@@ -597,6 +597,41 @@ def t_final_flush() -> None:
     check(done == [1], "...and goes on once it is released")
 
 
+def t_cpu_primed_per_phase() -> None:
+    """Review finding: the GPU-fit check's CPU share was measured since the previous reading, idle time included,
+    so a short busy burst never read as busy. Each generating phase now restarts the counters first."""
+    import types as _t
+
+    class Proc:
+        def __init__(self, pid: int) -> None:
+            self.pid, self.calls = pid, 0
+
+        def cpu_percent(self, interval=None) -> float:
+            self.calls += 1
+            return 80.0
+    procs = [Proc(1), Proc(2)]
+    probe = REAL_PROBE()
+    vram = _t.SimpleNamespace(snapshot=lambda: _t.SimpleNamespace(samples=((0.0, 15800.0),), total_mb=16300.0,
+                                                                  available=True, now=1.0))
+    gen = MetricsSample(live=LiveSample(state="generating"))
+    idle = MetricsSample(live=LiveSample(state="idle"))
+    seen: list = []
+    real_read = probe._cpu_pct
+    probe._cpu_pct = lambda now, ep: (seen.append(now), real_read(now, ep))[1]   # type: ignore[method-assign]
+    probe.observe(1, 1.0, idle, vram, None, {})                 # (the first poll of a run resets the probe)
+    probe.procs, probe.procs_at = list(procs), 1e9            # known processes: no re-scan (nothing real is read)
+    probe.observe(1, 1.5, idle, vram, None, {})
+    check(procs[0].calls == 0 and not seen, "idle: the CPU is not read")
+    probe.observe(1, 2.0, gen, vram, None, {})
+    check(procs[0].calls == 1 and procs[1].calls == 1 and not seen,
+          "a generating phase begins: the counters restart there, no reading on that poll")
+    probe.observe(1, 3.0, gen, vram, None, {})
+    check(seen == [3.0] and procs[0].calls == 2, "the next poll reads the busy second only")
+    probe.observe(1, 4.0, idle, vram, None, {})
+    probe.observe(1, 60.0, gen, vram, None, {})
+    check(seen == [3.0] and procs[0].calls == 3, "after an idle gap: restarted again instead of read")
+
+
 def t_flush_served() -> None:
     a = _app()
     u = Usage()
@@ -657,7 +692,7 @@ def t_main_names() -> None:
 def main() -> int:
     for t in (t_stop_event, t_idle_does_nothing, t_idle_retry, t_one_poll, t_turns_and_epochs, t_values_read_per_turn,
               t_no_reports, t_no_root, t_gpu_fit, t_usage_none, t_served_time, t_minute_flush, t_energy,
-              t_raising_line, t_optional_steps, t_final_flush, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
+              t_raising_line, t_optional_steps, t_final_flush, t_cpu_primed_per_phase, t_flush_served, t_poller_seams, t_run_log_path, t_main_names):
         try:
             t()
         except Exception as exc:  # noqa: BLE001
