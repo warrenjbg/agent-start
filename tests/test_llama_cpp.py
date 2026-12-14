@@ -829,13 +829,25 @@ def t_supervisor_hidden_pid_and_adopt() -> None:
     check(not spy.killed and m._locate_root() == (None, None),
           "llama-servers on other ports / without --port are never touched")
 
-    # adoption of a server started by hand: identified by its answer, model from /v1/models
+    # adoption of the configured llama-server started by hand: proven by its process, model from /v1/models
     reset()
-    srv(100, None, exe=OTHER)
+    srv(100, None)
     net = Net({"/health": READY, "/v1/models": LLAMA(200, {"data": [{"id": "qwen-adopted"}]})})
     m, _spy = manager([100], net)
     out = m._adopt(threading.Event())
     check(out == ("ready", "") and m._adopted and m._model_id == "qwen-adopted", f"adopted ({out}, {m._model_id})")
+    # another app's llama-server answering exactly like llama.cpp is NOT adopted (changed on purpose: the answer
+    # alone never proves it is the configured server), and its port is not sent the API key
+    reset()
+    srv(100, None, exe=OTHER)
+    net = Net({"/health": READY, "/v1/models": LLAMA(200, {"data": [{"id": "theirs"}]})})
+    m, _spy = manager([100], net, api_key="sek-ret")
+    out = m._adopt(threading.Event())
+    check(out is not None and out[0] == "error" and "not the configured llama-server" in out[1]
+          and not m._adopted and m._model_id != "theirs", f"another app's llama-server is not adopted ({out})")
+    check(not any("Authorization" in h for _m, _p, h in net.calls), "...and it is not sent the API key")
+    reset()
+    srv(100, None)
     net = Net({"/health": LOADING})
     m, _spy = manager([100], net, ready_timeout_s=0)
     out = m._adopt(threading.Event())

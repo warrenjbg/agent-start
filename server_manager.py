@@ -855,6 +855,13 @@ class EndpointManager:
             h = self._probe()
             health_strata = h.is_engine
             root, foreign = self._locate_root(fallback=False)
+            if health_strata and not self._probe_proves_identity():
+                # llama.cpp: the answer says "a llama-server", not "the configured one" - another app's bundled
+                # server must not be adopted (nor sent the API key by the model fetch below)
+                if root is not None and not self._verified_engine(root, h, probe=False):
+                    return "error", self._unverified_msg(port, root)
+                if root is None:
+                    health_strata = False                  # unproven: wait for the listener to be found
             if foreign and not health_strata:
                 return "error", foreign
             if root is not None and h.answered and not health_strata \
