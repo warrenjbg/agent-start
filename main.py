@@ -1229,7 +1229,8 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         ref["dlg"] = self.dialog
 
     def _on_sweep_decision(self, token: int, decision: str, targets: list[tuple[int, float]], dlg=None) -> None:
-        self.dialog = None
+        if dlg is None or self.dialog is dlg:    # a late answer of an earlier start's dialog leaves a newer one alone
+            self.dialog = None
         if dlg is not None and decision != "cancel":
             choice = bool(getattr(dlg, "reopen_choice", self._reopen_pref))
             self._reopen_this = choice and decision == "close_and_start" and bool(targets)
@@ -1402,7 +1403,14 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             self._start_token += 1
             self._start_phase = None
             if self._dialog_open() and isinstance(self.dialog, SweepDialog):
-                self.dialog._decide("cancel")
+                # never closed in its first 0.4 s (closing a CTkToplevel still being set up can crash Tk): then
+                # it closes once armed; its late answer finds the bumped token and does nothing
+                dlg = self.dialog
+                wait = float(getattr(dlg, "_armed_at", 0.0)) - time.monotonic()
+                if wait > 0:
+                    self.after(int(wait * 1000) + 20, lambda: dlg._decide("cancel"))
+                else:
+                    dlg._decide("cancel")
             self._set_state(IDLE)
             self._set_note("Start cancelled")
             return

@@ -9,6 +9,8 @@ import gc
 import os
 import sys
 import threading
+import time
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -311,7 +313,6 @@ def test_turn_on_stops_reopen() -> None:
 def test_system_reads_off_the_tk_thread() -> None:
     """Review finding: the port probe + process scan behind a pending launcher, the launcher-file parsing of the
     automatic model-menu refresh and the pending-reopen file read no longer run on the Tk thread."""
-    from types import SimpleNamespace
     app, det, ep = U.new_app()
     tk_thread = threading.current_thread()
     asked: list[str] = []
@@ -396,6 +397,31 @@ def test_system_reads_off_the_tk_thread() -> None:
         app.destroy()
 
 
+def test_cancel_start_waits_for_the_arm() -> None:
+    """Review finding: cancelling a start (a game started) while the start dialog has only just opened must not
+    close it in its first 0.4 s; it closes once armed, and its late answer does not touch a newer dialog."""
+    app, det, ep = U.new_app()
+    real_arm = sweep_dialog.ARM_S
+    try:
+        sweep_dialog.ARM_S = 0.4
+        app.turn_on()
+        check(U.pump_until(app, lambda: isinstance(app.dialog, sweep_dialog.SweepDialog), 3.0), "the start dialog")
+        dlg = app.dialog
+        dlg._armed_at = time.monotonic() + 0.4                  # as if it had just opened
+        app.cancel_start()
+        check(app.state_name == main.IDLE and not dlg._decided and dlg.winfo_exists(),
+              "cancelled at once, but the fresh dialog is not closed inside its first 0.4 s")
+        newer = SimpleNamespace(winfo_exists=lambda: True, lift=lambda: None, focus_force=lambda: None)
+        app.dialog = newer                                       # e.g. a dialog opened meanwhile
+        check(U.pump_until(app, lambda: dlg._decided, 2.0), "it closes once armed")
+        U.pump(app, 0.2)
+        check(app.dialog is newer, "its late answer leaves the newer dialog alone")
+        app.dialog = None
+    finally:
+        sweep_dialog.ARM_S = real_arm
+        app.destroy()
+
+
 # ------------------------------------------------------------------------------------------------ sweep dialog
 def test_sweep_dialog_clicks() -> None:
     app, det, ep = U.new_app()
@@ -428,7 +454,7 @@ def run() -> int:
     for t in (test_memory_watch_arming, test_tick_collects_after_an_error, test_ready_status_off_the_tk_thread,
               test_switch_waits_for_pending_stop, test_switch_restarts_after_reopen,
               test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen,
-              test_system_reads_off_the_tk_thread, test_sweep_dialog_clicks):
+              test_system_reads_off_the_tk_thread, test_cancel_start_waits_for_the_arm, test_sweep_dialog_clicks):
         print(f"-- {t.__name__}")
         try:
             t()
