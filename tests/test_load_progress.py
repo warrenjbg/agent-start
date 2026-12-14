@@ -38,12 +38,17 @@ print(f"[{'PASS' if ok else 'FAIL'}] long phase capped at next floor ({frac})")
 ok = lp.fmt_elapsed(63) == "1:03" and lp.read_tail(None) == "" and lp.read_tail("C:/nope/x.log") == ""
 fails += not ok
 print(f"[{'PASS' if ok else 'FAIL'}] fmt_elapsed / read_tail edge cases")
-real = sorted(REAL.glob("strata-*.log"))
+# the newest real log whose load FINISHED (a line starting 'ready:'): a load that was stopped or is still running
+# says nothing about the parser, so it is skipped instead of failing the suite
+real = [p for p in sorted(REAL.glob("strata-*.log"), reverse=True)
+        if any(ln.lstrip().lower().startswith("ready:") for ln in lp.read_tail(str(p)).splitlines())]
 if real:
-    label, frac, _ = lp.parse(lp.read_tail(str(real[-1])), 61, 60)
+    label, frac, _ = lp.parse(lp.read_tail(str(real[0])), 61, 60)
     ok = label == "Ready" and frac == 1.0
     fails += not ok
-    print(f"[{'PASS' if ok else 'FAIL'}] real log {real[-1].name}: {label} {frac}")
+    print(f"[{'PASS' if ok else 'FAIL'}] real log {real[0].name}: {label} {frac}")
+else:
+    print("[SKIP] no real Strata log of a finished load in logs/")
 # PhaseTracker: a phase line that scrolled out of the 64 KB tail never sends the bar back
 tr = lp.PhaseTracker()
 full = "\n".join(LINES[:4])
