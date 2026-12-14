@@ -51,6 +51,7 @@ from typing import Any, Callable, Iterable, Mapping
 import psutil
 
 import config_store
+from detector import CREATE_TIME_TOLERANCE          # one rule for "the same process" (detector imports reopen lazily)
 
 log = logging.getLogger("agent_start")
 
@@ -186,8 +187,8 @@ def skip_reason(rec: LaunchRecord) -> str | None:
         return SKIP_SYSTEM
     if rec.exe and not os.path.isfile(rec.exe):
         return SKIP_MISSING
-    if rec.aumid and not _AUMID_RE.match(rec.aumid) and not rec.exe:
-        return SKIP_NOTHING
+    if rec.aumid and not _AUMID_RE.match(rec.aumid):
+        return SKIP_NOTHING                  # launch() would refuse it ("invalid app id"), exe or not
     return None
 
 
@@ -364,7 +365,7 @@ def relaunched() -> set[tuple[int, float]]:
     alive = set()
     for pid, ct in idents:
         try:
-            if abs(psutil.Process(pid).create_time() - ct) <= 0.01:
+            if abs(psutil.Process(pid).create_time() - ct) <= CREATE_TIME_TOLERANCE:
                 alive.add((pid, ct))
         except (psutil.Error, OSError):
             continue

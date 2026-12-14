@@ -921,7 +921,9 @@ class EndpointManager:
             result["killed_pids"] = killed
             result["port_released"] = self._wait_port_released(self._timeout_cfg("stop_timeout_s", 20))
         else:
-            # nothing spawned (still validating, or adopting an external server we never kill)
+            # nothing of ours alive: the start was still validating, or it was adopting a server that already ran
+            # before it (not ours: a cancelled start leaves that one as it was; Turn off can still stop it once
+            # verified). Our own spawn, even one an adopt kept, was handled above.
             result["port_released"] = not self.is_running()
         with self._lock:
             self._spawn_proc = None

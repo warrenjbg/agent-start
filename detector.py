@@ -408,7 +408,8 @@ def _released_pids(procs: dict[int, ProcInfo], graph: ProcGraph, ctx: GraphConte
         ct = procs[pid].create_time
         if ct is None:
             continue
-        if any(rp == pid and abs(float(rct) - float(ct)) <= 0.01 for rp, rct in ctx.released):
+        if any(rp == pid and abs(float(rct) - float(ct)) <= CREATE_TIME_TOLERANCE
+               for rp, rct in ctx.released):
             out.add(pid)
             out |= graph.descendants(pid)
     return out

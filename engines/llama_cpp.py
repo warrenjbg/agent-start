@@ -72,7 +72,10 @@ _HELPER_EXES = frozenset({"llama-connect.exe"})
 # common/arg.cpp: the options that name the model. Without one of them (and without LLAMA_ARG_MODEL & co. in the
 # environment) tools/server/server.cpp server_role_detect() starts a ROUTER.
 _MODEL_FLAGS = frozenset({"-m", "--model", "-hf", "-hfr", "--hf-repo", "-dr", "--docker-repo"})
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "0.0.0.0"})
+# --host values under which the server ANSWERS on 127.0.0.1 (where this app talks to it). Not "local only":
+# 0.0.0.0 binds every interface, loopback included, and also makes the server reachable from the network - the
+# user chose that in their command; it is kept working, it is simply not called loopback.
+_REACHES_LOOPBACK = frozenset({"127.0.0.1", "localhost", "0.0.0.0"})
 _PORT_RE = re.compile(r"\d{1,5}")
 
 # Cleaning rules for the speed graphs: the same values as metrics_store (MIN_DECODE_TOKENS, MIN_PROMPT_TOKENS,
@@ -1133,7 +1136,7 @@ class LlamaCppEngine(Engine):
 
         for v in _values(args, {"--host"}):
             hosts = [h.strip().casefold() for h in (v or "").split(",") if h.strip()]
-            if not any(h in _LOOPBACK_HOSTS for h in hosts):
+            if not any(h in _REACHES_LOOPBACK for h in hosts):
                 raise LaunchError("Agent Start reaches the server on 127.0.0.1 · use --host 127.0.0.1 or leave "
                                   "--host out")
         if _values(args, {"--api-prefix"}):

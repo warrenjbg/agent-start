@@ -223,6 +223,25 @@ def test_launch_refusals() -> None:
     check("missing exe refused", not ok and why == "program not found", why)
     ok, why = reopen.launch(rec(exe="", aumid="x & calc.exe", category="window"))
     check("malformed AUMID refused", not ok, why)
+    bad_pkg = rec(aumid="x & calc.exe", category="window")              # a real, existing exe AND a bad AUMID
+    check("malformed AUMID with an exe: skipped up front, not offered and then failing",
+          reopen.skip_reason(bad_pkg) == reopen.SKIP_NOTHING and reopen.classify([bad_pkg])[2] == [bad_pkg]
+          and reopen.launch(bad_pkg)[0] is False)
+    import detector
+    me = psutil.Process(os.getpid()).create_time()
+    tol = detector.CREATE_TIME_TOLERANCE
+    with reopen._RELAUNCHED_LOCK:
+        saved = set(reopen._RELAUNCHED)
+        reopen._RELAUNCHED.clear()
+        reopen._RELAUNCHED.update({(os.getpid(), me + tol / 2), (os.getpid(), me + tol * 50)})
+    try:
+        got = reopen.relaunched()
+    finally:
+        with reopen._RELAUNCHED_LOCK:
+            reopen._RELAUNCHED.clear()
+            reopen._RELAUNCHED.update(saved)
+    check("relaunched(): the detector's CREATE_TIME_TOLERANCE decides 'the same process'",
+          reopen.CREATE_TIME_TOLERANCE is tol and got == {(os.getpid(), me + tol / 2)}, str(got))
     ok, why = reopen.launch(rec(exe="", aumid="Good.App_8wekyb3d8bbwe!App", category="background"))
     check("packaged background refused", not ok and why == "Windows restarts it itself", why)
     check("resolver: same file via exe dir", reopen._resolves_to_exe("app.exe", rec()))
