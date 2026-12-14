@@ -789,7 +789,7 @@ impl EndpointManager {
             Err(LaunchError(e)) => return Some(Err(e)),
         };
         let program = plan.cmd.first().cloned().unwrap_or_default();
-        let plan = match self.inner.engine.before_launch(&self.inner.cfg, plan) {
+        let plan = match self.inner.engine.before_launch(&self.inner.cfg, plan, self.inner.host.as_ref()) {
             Ok(p) => p,
             Err(LaunchError(e)) => return Some(Err(e)),
         };

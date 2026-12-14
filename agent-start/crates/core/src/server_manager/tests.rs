@@ -569,8 +569,11 @@ fn child_env_and_launch() {
     assert!(env.contains(&("KEEP_ME".into(), "yes".into())), "the rest stays");
     assert!(env.contains(&("PYTHONUTF8".into(), "1".into())) && keys.iter().filter(|k| *k == "PYTHONUTF8").count() == 1,
             "the engine's own variables win");
-    // a config with a tuned-context choice is refused, not silently started without it
-    let m = mgr(&f, json!({"launch_cmd": [py(), serve()], "strata_tuning": {"x": {"context": 8192}}}));
+    // a tuned-context choice that cannot be applied (here: no data folder for the copy) refuses the start, it is
+    // never silently started without it
+    let run = r"C:\AI\Strata\strata-a.json";
+    let tuning = json!({crate::strata_tuning::key(run): {"context": 8192}});
+    let m = mgr(&f, json!({"launch_cmd": [py(), serve(), "--config", run], "strata_tuning": tuning}));
     assert!(m.do_start(&Abort::default()).unwrap().unwrap_err().contains("context / vision"));
     assert_eq!(f.spawned.lock().unwrap().len(), 1);
 }

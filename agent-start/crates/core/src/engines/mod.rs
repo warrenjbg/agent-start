@@ -63,6 +63,19 @@ pub trait Host: Send + Sync {
     }
     fn is_file(&self, path: &str) -> bool;
     fn is_dir(&self, path: &str) -> bool;
+    /// Agent Start's own data folder (where the app keeps files it made), if known.
+    fn data_dir(&self) -> Option<String> {
+        None
+    }
+    /// A file's bytes (only ever a file the user's settings name, read, never changed).
+    fn read_file(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// Write `text` to `target` inside `dir` (created if needed) through a temp file in the same folder, replacing
+    /// an older copy. Only for files the app makes itself in its data folder.
+    fn write_replace(&self, _dir: &str, _target: &str, _text: &str) -> Result<(), String> {
+        Err("no file system".into())
+    }
 }
 
 /// os.path.abspath: normpath(join(cwd, p)) for a relative path. Empty stays empty only for the callers that check
@@ -312,7 +325,7 @@ pub trait Engine: Send + Sync {
     /// Validate the user's settings and return the command to run.
     fn plan_launch(&self, cfg: &Value, h: &dyn Host) -> Result<LaunchPlan, LaunchError>;
     /// Right before a REAL start: may adjust the plan (cmd[0] must stay the same) or refuse.
-    fn before_launch(&self, _cfg: &Value, plan: LaunchPlan) -> Result<LaunchPlan, LaunchError> {
+    fn before_launch(&self, _cfg: &Value, plan: LaunchPlan, _h: &dyn Host) -> Result<LaunchPlan, LaunchError> {
         Ok(plan)
     }
     /// LOOSE: should the sweep leave this process (and its tree) alone because it belongs to the engine?
@@ -397,6 +410,9 @@ pub(crate) mod testhost {
         pub files: HashSet<String>,
         pub dirs: HashSet<String>,
         pub links: Vec<(String, String)>,
+        pub data: Option<String>,
+        pub contents: HashMap<String, Vec<u8>>,
+        pub written: std::sync::Mutex<Vec<(String, String, String)>>,
     }
 
     impl Host for FakeHost {
@@ -424,6 +440,16 @@ pub(crate) mod testhost {
         }
         fn is_dir(&self, path: &str) -> bool {
             self.dirs.contains(path)
+        }
+        fn data_dir(&self) -> Option<String> {
+            self.data.clone()
+        }
+        fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+            self.contents.get(path).cloned()
+        }
+        fn write_replace(&self, dir: &str, target: &str, text: &str) -> Result<(), String> {
+            self.written.lock().unwrap().push((dir.into(), target.into(), text.into()));
+            Ok(())
         }
     }
 }

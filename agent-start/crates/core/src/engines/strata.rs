@@ -318,17 +318,32 @@ impl Engine for StrataEngine {
         })
     }
 
-    /// Python writes a tuned copy of the run config for a context / vision choice (strata_tuning); that is not
-    /// ported yet, so a start with such a choice is refused instead of silently ignoring it.
-    fn before_launch(&self, cfg: &Value, plan: LaunchPlan) -> Result<LaunchPlan, LaunchError> {
-        if cfg.get("strata_tuning").and_then(Value::as_object).is_some_and(|t| !t.is_empty()) {
-            return Err(LaunchError(
-                "This build cannot apply the context / vision choice saved for this model yet · start it from the \
-                 Python app, or clear the choice in Settings"
-                    .into(),
-            ));
+    /// A context / vision choice for this run config: write the tuned copy into Agent Start's data folder
+    /// (<data>\\strata\\<stem>.agentstart.json) and start Strata with it. No choice: Strata's own file, as always.
+    /// Strata's own file is only read.
+    fn before_launch(&self, cfg: &Value, plan: LaunchPlan, h: &dyn Host) -> Result<LaunchPlan, LaunchError> {
+        let Some(path) = config_path(cfg).filter(|p| !p.is_empty()) else { return Ok(plan) };
+        let choice = crate::strata_tuning::stored(cfg, Some(&path));
+        if choice.is_empty() {
+            return Ok(plan);
         }
-        Ok(plan)
+        let fail = |e: String| {
+            LaunchError(format!("Could not prepare Strata's config with your context / vision choice: {e}"))
+        };
+        let dir = h.data_dir().filter(|d| !d.is_empty()).ok_or_else(|| fail("no data folder".into()))?;
+        let out_dir = ntpath::join(&dir, "strata");
+        let text = crate::strata_tuning::copy_text(&path, h.read_file(&path).as_deref(), &choice).map_err(fail)?;
+        let copy_file = crate::strata_tuning::copy_path(&path, &out_dir);
+        h.write_replace(&out_dir, &copy_file, &text).map_err(fail)?;
+        let mut cmd = plan.cmd;
+        for i in 0..cmd.len() {
+            if cmd[i] == "--config" && i + 1 < cmd.len() {
+                cmd[i + 1] = copy_file.clone();
+            } else if cmd[i].starts_with("--config=") {
+                cmd[i] = format!("--config={copy_file}"); // the form launcher_bat keeps when the .bat used it
+            }
+        }
+        Ok(LaunchPlan { cmd, cwd: plan.cwd, env: plan.env })
     }
 
     fn protects_process(&self, cmdline: Option<&[String]>, exe: Option<&str>, cfg: &Value, h: &dyn Host) -> bool {
@@ -421,6 +436,20 @@ impl Engine for StrataEngine {
     }
 }
 
+/// The Strata run config from launch_cmd's --config (its "log" field names the engine log).
+pub fn config_path(cfg: &Value) -> Option<String> {
+    let cmd = cfg_list(cfg, "launch_cmd");
+    for (i, a) in cmd.iter().enumerate() {
+        if a == "--config" && i + 1 < cmd.len() {
+            return Some(cmd[i + 1].clone());
+        }
+        if let Some(v) = a.strip_prefix("--config=").filter(|v| !v.is_empty()) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -445,6 +474,54 @@ mod tests {
         assert_eq!(run_bat_rel("cmd.exe /c run-swift.bat"), vec!["run-swift.bat"]);
         assert_eq!(run_bat_rel(r#"run-a.bat "run-b.bat""#), vec!["run-a.bat", "run-b.bat"]);
         assert!(has_slash_c("cmd /C x") && has_slash_c("cmd /c") && !has_slash_c("cmd /k x") && !has_slash_c("a/c"));
+    }
+
+    #[test]
+    fn before_launch_writes_the_tuned_copy() {
+        // tests/test_strata_tuning.py t_engine / t_write_copy: the copy goes to <data>\strata, only --config changes,
+        // Strata's own file is only read
+        use super::super::testhost::FakeHost;
+        use serde_json::json;
+        let cfgp = r"C:\S\strata-a.json";
+        let mut h = FakeHost { data: Some(r"C:\Data".into()), ..Default::default() };
+        let run = r#"{"args": ["--pack", "p", "--max-context", "262144", "--vision"], "vision": {"a": 1}, "log": "l"}"#;
+        h.contents.insert(cfgp.into(), run.as_bytes().to_vec());
+        let key = crate::strata_tuning::key(cfgp);
+        let cmd: Vec<String> =
+            ["py.exe", "s.py", "--config", cfgp, "--port", "8080"].iter().map(|s| s.to_string()).collect();
+        let cfg = json!({"launch_cmd": cmd, "strata_tuning": {key.clone(): {"context": 131072, "vision": false}}});
+        let plan = LaunchPlan { cmd: cmd.clone(), cwd: "C:\\S".into(), env: vec![("A".into(), "1".into())] };
+        let new = StrataEngine.before_launch(&cfg, plan.clone(), &h).unwrap();
+        let copy = r"C:\Data\strata\strata-a.agentstart.json";
+        assert_eq!(new.cmd[3], copy);
+        assert!(new.cmd[..3] == cmd[..3] && new.cmd[4..] == cmd[4..] && new.cwd == plan.cwd && new.env == plan.env);
+        let w = h.written.lock().unwrap().clone();
+        assert_eq!((w[0].0.as_str(), w[0].1.as_str()), (r"C:\Data\strata", copy));
+        assert!(w[0].2.contains("\"131072\"") && !w[0].2.contains("--vision") && !w[0].2.contains("\"vision\""));
+        assert_eq!(config_path(&cfg).as_deref(), Some(cfgp), "the engine log is still found through Strata's file");
+
+        // --config=<path>: the same swap
+        let eq: Vec<String> = vec!["py.exe".into(), "s.py".into(), format!("--config={cfgp}")];
+        let cfg_eq = json!({"launch_cmd": eq, "strata_tuning": {key.clone(): {"context": 65536}}});
+        let p_eq = LaunchPlan { cmd: eq.clone(), cwd: String::new(), env: vec![] };
+        let n = StrataEngine.before_launch(&cfg_eq, p_eq, &h);
+        assert_eq!(n.unwrap().cmd[2], format!("--config={copy}"));
+        assert!(config_path(&json!({"launch_cmd": ["p", "s", "--config"]})).is_none()
+            && config_path(&json!({"launch_cmd": ["p", "s", "--config="]})).is_none());
+
+        // no choice: the plan as it is, nothing written
+        let before = h.written.lock().unwrap().len();
+        let plain = json!({"launch_cmd": cmd});
+        assert_eq!(StrataEngine.before_launch(&plain, plan.clone(), &h).unwrap(), plan);
+        assert_eq!(h.written.lock().unwrap().len(), before);
+
+        // an unreadable run config refuses the start with a reason
+        h.contents.insert(cfgp.into(), b"not json".to_vec());
+        let e = StrataEngine.before_launch(&cfg, plan.clone(), &h).unwrap_err();
+        assert!(e.0.contains("context / vision") && e.0.contains("strata-a.json"), "{e:?}");
+        // no data folder: refused, never written somewhere else
+        h.data = None;
+        assert!(StrataEngine.before_launch(&cfg, plan, &h).is_err());
     }
 
     #[test]

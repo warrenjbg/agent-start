@@ -21,6 +21,7 @@ fn host(g: &Value) -> FakeHost {
         files: strs(&g["files"]).unwrap().into_iter().collect(),
         dirs: strs(&g["dirs"]).unwrap().into_iter().collect(),
         links: Vec::new(),
+        ..Default::default()
     }
 }
 

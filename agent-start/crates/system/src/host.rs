@@ -52,6 +52,43 @@ impl Host for WinHost {
         }
     }
 
+    fn data_dir(&self) -> Option<String> {
+        Some(crate::engine_sys::data_dir().to_string_lossy().into_owned())
+    }
+
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+
+    /// Only a `*.agentstart.json` directly inside `dir`, and `dir` only inside the data folder: the one kind of file
+    /// this is for (the tuned Strata config). Written to a temp file first, then renamed over the old copy.
+    fn write_replace(&self, dir: &str, target: &str, text: &str) -> Result<(), String> {
+        use std::io::Write;
+        use std::path::Path;
+        let data = self.data_dir().ok_or("no data folder")?;
+        let (d, t) = (Path::new(dir), Path::new(target));
+        let name = t.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let ours = name.ends_with(agent_start_core::strata_tuning::COPY_SUFFIX);
+        if t.parent() != Some(d) || !ours || !d.starts_with(&data) {
+            return Err(format!("refused to write {target}: not the app's own copy in its data folder"));
+        }
+        std::fs::create_dir_all(d).map_err(|e| format!("{dir}: {e}"))?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |x| x.as_nanos());
+        let tmp = d.join(format!(".tuning-{}-{stamp}.tmp", std::process::id()));
+        let res = (|| {
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, t)
+        })();
+        if let Err(e) = res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("{target}: {e}"));
+        }
+        Ok(())
+    }
+
     fn is_file(&self, path: &str) -> bool {
         std::path::Path::new(path).is_file()
     }
@@ -64,6 +101,29 @@ impl Host for WinHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tuned_copy_only_in_the_data_folder() {
+        // AGENTS.md rule 3: a temporary data folder, never the real one
+        let home = std::env::temp_dir().join(format!("agentstart-host-{}", std::process::id()));
+        // SAFETY: set before any other use of the variable in this test binary's tests that read it
+        unsafe { std::env::set_var("AGENT_START_HOME", &home) };
+        let h = WinHost;
+        let dir = home.join("strata");
+        let (d, t) = (dir.to_string_lossy().into_owned(), dir.join("strata-a.agentstart.json"));
+        let t = t.to_string_lossy().into_owned();
+        h.write_replace(&d, &t, "one").unwrap();
+        h.write_replace(&d, &t, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&t).unwrap(), "two", "a later start replaces the copy");
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 1, "no temp file left behind: {names:?}");
+        let other = std::env::temp_dir().join("x.agentstart.json").to_string_lossy().into_owned();
+        let tmpdir = std::env::temp_dir().to_string_lossy().into_owned();
+        assert!(h.write_replace(&tmpdir, &other, "x").is_err(), "outside the data folder: refused");
+        let user = dir.join("strata-a.json").to_string_lossy().into_owned();
+        assert!(h.write_replace(&d, &user, "x").is_err() && !std::path::Path::new(&user).exists(), "not our name");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn real_host_reads_this_pc() {
