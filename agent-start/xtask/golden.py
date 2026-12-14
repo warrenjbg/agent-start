@@ -344,6 +344,252 @@ def fit_check():
     return data
 
 
+# --- watchers: the pure decide() halves ---------------------------------------------------------------------------
+
+CFG_VALUES = [None, True, False, "9", 0, -1, 1, 2.5, 7, 15, 1e9, 10**30, [], {}]
+
+
+def _cfg_cases(keys: list[str], from_config, fields):
+    import random
+
+    rnd = random.Random(7)
+    cases = [None, [], {}, {"x": 1}]
+    for k in keys:
+        for v in CFG_VALUES:
+            cases.append({k: v})
+    for _ in range(40):
+        cases.append({k: rnd.choice(CFG_VALUES) for k in keys if rnd.random() < 0.7})
+    out = []
+    for c in cases:
+        cfg = from_config(c)
+        out.append([c, [float(getattr(cfg, f)) for f in fields]])
+    return out
+
+
+@generator
+def idle_watch():
+    import random
+
+    import idle_watch as I
+
+    vals = [0, 15, 30, 60, 120, 7, -15, True, False, None, 15.0, "15", "Keep running", "Off after 15 min",
+            "Off after 1 hour", "Off after 2 hours", "off after 1 hour", [15]]
+    data = {"parse": [[v, I.parse(v)] for v in vals], "runs": []}
+    rnd = random.Random(3)
+    for run in range(20):
+        w = I.IdleWatch()
+        t = rnd.uniform(0, 1e6)
+        steps = []
+        minutes = rnd.choice([15, 30, "Off after 15 min", 0, 7, None])
+        pool = [f"r{i}" for i in range(6)]
+        for _ in range(rnd.choice([50, 200, 600])):
+            r = rnd.random()
+            if r < 0.01:
+                w.reset()
+                steps.append({"reset": True})
+                continue
+            t += (rnd.choice([0.5, 1.0, 2.0, 2.0, 3.25, 4.9, 5.0, 5.01, 30.0, -1.0, 0.0]) if run % 2
+                  else rnd.choice([2.0, 3.3, 4.9, 5.0, 1.7, 0.1]))
+            now = t if rnd.random() > 0.03 else rnd.choice([None, "x", True])
+            quiet = run % 2 == 0
+            known = rnd.random() > (0.0005 if quiet else 0.05)
+            busy = rnd.random() < (0.0005 if quiet else 0.05)
+            ids = rnd.sample(pool, rnd.randint(0, 2)) if rnd.random() < (0.002 if quiet else 0.1) else []
+            if rnd.random() < (0.0005 if quiet else 0.02):
+                pool.append(f"r{len(pool)}")
+            out = w.observe(now, minutes=minutes, known=known, busy=busy, request_ids=ids)
+            steps.append({"now": now if not isinstance(now, bool) else None, "minutes": minutes, "known": known,
+                          "busy": busy, "ids": ids, "out": out, "idle": w.idle_s})
+        data["runs"].append(steps)
+    for minutes, dt, t0 in ((15, 2.5, 0.1), ("Off after 15 min", 4.9, 1e6 + 0.37), (30, 1.7, 12.3)):
+        w = I.IdleWatch()
+        steps = []
+        t = t0
+        for k in range(1400):
+            t += dt
+            ids = ["late"] if k == 700 else []
+            out = w.observe(t, minutes=minutes, known=True, busy=False, request_ids=ids)
+            steps.append({"now": t, "minutes": minutes, "known": True, "busy": False, "ids": ids, "out": out,
+                          "idle": w.idle_s})
+        data["runs"].append(steps)
+    return data
+
+
+@generator
+def fit_watch():
+    import random
+
+    import fit_watch as W
+
+    keys = list(W.CONFIG_DEFAULTS)
+    data = {"config": _cfg_cases(keys, W.FitConfig.from_config, ["vram_pct", "cpu_pct", "sustain_s", "clear_s"]),
+            "runs": []}
+    rnd = random.Random(5)
+    for run in range(20):
+        cfg = rnd.choice([None, {"fit_watch_sustain_s": 3, "fit_watch_clear_s": 4}, {"fit_watch_vram_pct": 95}])
+        gap = rnd.choice([5.0, 2.0])
+        c = W.FitConfig.from_config(cfg)
+        s = W.FitState()
+        t = rnd.uniform(0, 1e5)
+        steps = []
+        mode = rnd.random()
+        for _ in range(300):
+            t += rnd.choice([1.0, 1.0, 1.0, 0.7, 1.3, 2.0, 6.0, -0.5])
+            now = t if rnd.random() > 0.02 else rnd.choice([None, float("nan")])
+            gen = rnd.random() < (0.97 if mode < 0.5 else 0.5)
+            hot = rnd.random() < ((0.97 if mode < 0.5 else 0.7) if (int(t) // 40) % 2 == 0 else 0.03)
+            used = rnd.choice([15800.0, 16100.0, 14000.0]) if hot else rnd.choice([12000.0, 15000.0])
+            cpu = rnd.choice([30.0, 45.0, 25.0]) if hot else rnd.choice([6.0, 24.9])
+            total = 16303.0
+            if rnd.random() < 0.03:
+                used, total, cpu = rnd.choice([(None, total, cpu), (used, 0.0, cpu), (used, total, -1.0)])
+            ch, s = W.decide(s, now, generating=gen, vram_used_mb=used, vram_total_mb=total, cpu_share_pct=cpu,
+                             cfg=c, max_gap_s=gap)
+            steps.append({"now": now if now == now else None, "gen": gen, "used": used, "total": total, "cpu": cpu,
+                          "out": [ch, [s.slow, s.slow_s, s.clear_s, s.last_t, s.last_kind]]})
+        data["runs"].append({"cfg": cfg, "gap": gap, "steps": steps})
+    for t0 in (0.0, 1e5 + 0.123, 777.77, 3.3e7 + 0.01, 12.345):
+        for dts in ((0.7, 1.3), (0.9, 1.1), (0.3, 0.6, 1.1)):
+            c = W.FitConfig()
+            s = W.FitState()
+            t, steps = t0, []
+            for k in range(120):
+                t += dts[k % len(dts)]
+                hot = (k // 30) % 2 == 0
+                ch, s = W.decide(s, t, generating=True, vram_used_mb=16000.0 if hot else 9000.0,
+                                 vram_total_mb=16303.0, cpu_share_pct=40.0 if hot else 5.0, cfg=c)
+                steps.append({"now": t, "gen": True, "used": 16000.0 if hot else 9000.0, "total": 16303.0,
+                              "cpu": 40.0 if hot else 5.0,
+                              "out": [ch, [s.slow, s.slow_s, s.clear_s, s.last_t, s.last_kind]]})
+            data["runs"].append({"cfg": None, "gap": 5.0, "steps": steps})
+    return data
+
+
+@generator
+def resume_watch():
+    import random
+
+    import resume_watch as R
+
+    data = {"config": _cfg_cases(list(R.CONFIG_DEFAULTS), R.ResumeConfig.from_config, ["confirm_s", "expire_s"]),
+            "runs": []}
+    rnd = random.Random(9)
+    for run in range(60):
+        confirm, gap, expire = rnd.choice([(10.0, 15.0, 6 * 3600.0), (3.0, 4.0, 60.0), (30.0, 15.0, 600.0)])
+        start = rnd.uniform(0, 1e5)
+        s = R.ResumeState(start=start)
+        t = start + rnd.choice([0.0, 0.5, 2.0])
+        steps = []
+        for _ in range(rnd.choice([20, 80, 200])):
+            t += rnd.choice([5.0, 5.0, 4.9, 2.5, 16.0, -3.0, 0.0, 400.0 if rnd.random() < 0.05 else 5.0])
+            running = rnd.random() < 0.3
+            closed, s = R.decide(s, running, t, confirm_s=confirm, max_gap_s=gap, expire_s=expire)
+            steps.append({"running": running, "now": t,
+                          "out": [closed, s.seen_running, s.missing_since, s.last_obs, s.closed_for, s.done]})
+        data["runs"].append({"confirm": confirm, "gap": gap, "expire": expire, "start": start, "steps": steps})
+    return data
+
+
+def _mem_step(t, a_now, total, cur, private, live_idx, apps, reps, st):
+    def keys(it):
+        return sorted([list(k) for k in it])
+
+    out_reps = [[r.name, r.title, r.pid, r.create_time, r.exe, float(r.ram_mb), r.member_count,
+                 float(r.avail_mb), float(r.avail_eff_mb), float(r.floor_mb), float(r.baseline_avail_mb),
+                 float(r.app_threshold_mb), float(r.sustained_s), r.reason, keys(r.members),
+                 r.strata_mb, r.strata_peak_mb, r.why()] for r in reps]
+    state = [st.baseline_avail_mb, st.baseline_strata_mb, st.peak_strata_mb, st.evict_since, st.evict_last,
+             st.evict_reported, sorted([[k[0], k[1], v] for k, v in st.since.items()]),
+             sorted([[k[0], k[1], v] for k, v in st.last_seen.items()]), keys(st.reported),
+             keys(st.reported_members)]
+    return {"now": t, "avail": a_now, "total": total, "strata": cur, "private": private,
+            "apps": [[idx, a.ram_mb] for idx, a in zip(live_idx, apps)], "out": [out_reps, state]}
+
+
+@generator
+def mem_watch():
+    import random
+
+    import mem_watch as M
+
+    fields = ["app_mb", "sustain_s", "floor_baseline_pct", "floor_total_pct", "evict_pct", "evict_sustain_s",
+              "evict_app_mb"]
+    data = {"config": _cfg_cases(list(M.CONFIG_DEFAULTS), M.MemConfig.from_config, fields), "runs": []}
+    rnd = random.Random(11)
+    GB = 1024.0
+    for run in range(24):
+        arm = 1_700_000_000.0 + rnd.uniform(0, 1000)
+        cfg = rnd.choice([None, {"mem_watch_sustain_s": 3, "mem_watch_evict_sustain_s": 3},
+                          {"mem_watch_app_mb": 1024, "mem_watch_evict_app_mb": 64}])
+        c = M.MemConfig.from_config(cfg)
+        gap = rnd.choice([10.0, 4.0])
+        claimed = rnd.choice([[], ["c:\\games\\elden"]])
+        st = M.MemState(arm_time=arm)
+        pool = []
+        for i in range(8):
+            pid = 100 + i
+            ct = arm + rnd.choice([-500.0, 0.0, 10.5, 60.25, 120.0, 300.0])
+            pool.append({"pid": pid, "ct": ct, "ram": rnd.choice([300.0, 700.0, 2048.5, 4096.0, 6000.25, 12000.0]),
+                         "games": rnd.choice([[], [], ["c:\\games\\elden"], ["c:\\games\\other"]]),
+                         "members": [[pid, ct]] + [[1000 + pid * 10 + k, ct + k] for k in range(rnd.randint(0, 2))]})
+        if rnd.random() < 0.3:                          # an app that shares a process with another (regrouped)
+            pool.append(dict(pool[0], pid=999, ct=pool[0]["ct"] + 5.0,
+                             members=[[999, pool[0]["ct"] + 5.0]] + pool[0]["members"][1:]))
+        t = rnd.uniform(0, 1e4)
+        total = rnd.choice([65536.0, 0.0, 32768.0])
+        strata = rnd.choice([None, 46000.0, 30000.0])
+        unload = rnd.random() < 0.4
+        avail = rnd.uniform(3, 20) * GB
+        steps = []
+        for k in range(120):
+            t += rnd.choice([3.0, 3.0, 3.0, 2.5, 11.0, -1.0])
+            phase = (k // 30) % 4
+            if strata is not None and phase == 2 and unload:
+                cur = strata * 0.1
+            elif strata is not None and phase == 2 and rnd.random() < 0.5:
+                cur = strata * rnd.choice([0.2, 0.45, 0.9])
+            else:
+                cur = strata if strata is None else strata + rnd.choice([0.0, 500.0, -300.0])
+            private = None if cur is None or rnd.random() < 0.5 else cur * 0.98
+            a_now = max(100.0, avail * rnd.choice([0.1, 0.15, 0.5, 1.0, 1.2]) if phase in (1, 2) else avail)
+            if phase == 2 and (unload or rnd.random() < 0.2):
+                a_now = avail + 40000.0                  # an unload gives the memory back
+            live_idx = [i for i in range(len(pool)) if rnd.random() < 0.85]
+            live = [pool[i] for i in live_idx]
+            apps = []
+            for p in live:
+                ram = p["ram"] * rnd.choice([1.0, 1.0, 0.5, 1.5])
+                apps.append(M.AppView(key=(p["pid"], p["ct"]), pid=p["pid"], create_time=p["ct"],
+                                      name=f"app{p['pid']}.exe", title=f"App {p['pid']}",
+                                      exe=f"c:\\apps\\app{p['pid']}.exe", ram_mb=ram,
+                                      members=frozenset(tuple(m) for m in p["members"]),
+                                      game_keys=frozenset(p["games"])))
+            reps, st = M.decide(st, apps, t, a_now, total, c, strata_mb=cur, engine_private_mb=private,
+                                game_claimed=claimed, max_gap_s=gap)
+
+            steps.append(_mem_step(t, a_now, total, cur, private, live_idx, apps, reps, st))
+        data["runs"].append({"arm": arm, "cfg": cfg, "gap": gap, "claimed": claimed, "pool": pool, "steps": steps})
+    for unload in (True, False):                     # scripted: Strata loses its RAM, given back (unload) or not
+        arm = 1_700_000_000.0
+        pool = [{"pid": 7, "ct": arm + 30.5, "ram": 2048.0, "games": [], "members": [[7, arm + 30.5]]},
+                {"pid": 8, "ct": arm + 31.5, "ram": 900.0, "games": [], "members": [[8, arm + 31.5], [80, arm + 32.0]]}]
+        st = M.MemState(arm_time=arm)
+        c = M.MemConfig()
+        t, steps = 50.0, []
+        for k in range(20):
+            t += 3.0
+            cur = 46000.0 if k < 4 else 4600.0
+            a_now = 10000.0 if (k < 4 or not unload) else 50000.0
+            apps = [M.AppView(key=(p["pid"], p["ct"]), pid=p["pid"], create_time=p["ct"], name=f"app{p['pid']}.exe",
+                              title=f"App {p['pid']}", exe=f"c:\\apps\\app{p['pid']}.exe", ram_mb=p["ram"],
+                              members=frozenset(tuple(m) for m in p["members"]), game_keys=frozenset())
+                    for p in pool]
+            reps, st = M.decide(st, apps, t, a_now, 65536.0, c, strata_mb=cur, engine_private_mb=None)
+            steps.append(_mem_step(t, a_now, 65536.0, cur, None, list(range(len(pool))), apps, reps, st))
+        data["runs"].append({"arm": arm, "cfg": None, "gap": 10.0, "claimed": [], "pool": pool, "steps": steps})
+    return data
+
+
 def main(argv: list[str]) -> int:
     names = argv or list(GENERATORS)
     for n in names:

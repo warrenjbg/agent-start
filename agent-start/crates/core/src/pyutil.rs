@@ -62,6 +62,15 @@ pub fn py_repr(x: f64) -> String {
     if s.contains('.') { s } else { s + ".0" }
 }
 
+/// A watcher's `_num(cfg, key)`: cfg[key] as a finite float clamped to [lo, hi]; `dflt` for a missing key, a cfg
+/// that is not an object, or a value that is not a number (bool, text, null ...).
+pub fn cfg_num(cfg: &serde_json::Value, key: &str, dflt: f64, lo: f64, hi: f64) -> f64 {
+    match cfg.get(key).and_then(serde_json::Value::as_f64) {
+        Some(v) if v.is_finite() => hi.min(lo.max(v)),
+        _ => dflt,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

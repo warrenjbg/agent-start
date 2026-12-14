@@ -5,8 +5,12 @@
 mod golden;
 pub mod engine_log;
 pub mod fit_check;
+pub mod fit_watch;
+pub mod idle_watch;
 pub mod load_progress;
+pub mod mem_watch;
 pub mod ntpath;
 pub mod pyutil;
 pub mod ram_plan;
+pub mod resume_watch;
 pub mod text_util;
