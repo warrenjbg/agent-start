@@ -257,7 +257,7 @@ def test_tray() -> None:
         # the context readout rides in the tooltip only while serving and answering (review finding: it went stale)
         app.metrics.context_tokens, app.metrics.context_window = 196608, 1048576
         app._sync_tray()
-        check("Context: 197K" in t.status[-1][1] or "Context: 192K" in t.status[-1][1],
+        check("Context: 192K / 1M" in t.status[-1][1],
               f"serving, polls answering: the tooltip carries the context ({t.status[-1][1]!r})")
         app._metrics_fails = 1
         app._sync_tray()

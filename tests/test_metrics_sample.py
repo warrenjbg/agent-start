@@ -138,13 +138,32 @@ def test_context_indicator() -> None:
     s = strata_sample(doc([req(1, prompt_tokens=30366, prompt_total=30366),
                            req(2, prompt_tokens=512166, prompt_total=512166)],
                           live={"state": "idle"}, engine={"model": "m", "max_context": 1048576}))
-    check(s.context_tokens == 512166, f"idle -> the newest finished request's prompt size ({s.context_tokens})")
+    # changed on purpose (review finding): prompt + output of the largest recent request, not the newest prompt alone
+    check(s.context_tokens == 512366, f"idle -> the largest recent request's prompt + output ({s.context_tokens})")
+    s = strata_sample(doc([req(1, prompt_tokens=490000, prompt_total=490000, output_tokens=900),
+                           req(2, prompt_tokens=2000, prompt_total=2000, output_tokens=12)],
+                          live={"state": "idle"}, engine={"model": "m", "max_context": 1048576}))
+    check(s.context_tokens == 490900, f"a small side request after the big one: the figure stays ({s.context_tokens})")
+    s = strata_sample(doc([req(1, prompt_tokens=490000, prompt_total=490000, time=800.0),
+                           req(2, prompt_tokens=2000, prompt_total=2000, output_tokens=12, time=1000.0)],
+                          live={"state": "idle"}, engine={"model": "m", "max_context": 1048576}))
+    check(s.context_tokens == 2012, f"a big request more than 2 minutes before the newest: not counted ({s.context_tokens})")
+    s = strata_sample(doc([req(1, prompt_tokens=490000, prompt_total=490000, output_tokens=900)],
+                          live={"state": "generating", "prompt_tokens": 3000, "generated": 50},
+                          engine={"model": "m", "max_context": 1048576}))
+    check(s.context_tokens == 490900, f"a small live request next to a big recent one: the big one ({s.context_tokens})")
+    s = strata_sample(doc([], live={"state": "generating", "prompt_tokens": 3000, "generated": 50},
+                          engine={"model": "m", "max_context": 1048576}))
+    check(s.context_tokens == 3050, f"the live request: prompt + generated so far ({s.context_tokens})")
+    s = strata_sample(doc([{"id": "a", "prompt_tokens": 100, "output_tokens": 1}, {"id": "b", "prompt_tokens": 9000}],
+                          live={"state": "idle"}, engine={"model": "m", "max_context": 1048576}))
+    check(s.context_tokens == 9000, f"no request times: the newest (first listed) only ({s.context_tokens})")
     s = strata_sample(doc([], live={"state": "idle"}, engine={"model": "m", "max_context": 1048576}))
     check(s.context_tokens is None and s.context_window == 1048576,
           "idle with no history -> tokens None, window still known")
     s = strata_sample(doc([req(1, prompt_tokens=1500)], live={"state": "generating", "phase": "thinking"},
                           engine={"model": "m"}))
-    check(s.context_tokens == 1500 and s.context_window is None,
+    check(s.context_tokens == 1700 and s.context_window is None,
           "busy live without prompt fields -> newest request; missing max_context -> window None")
     s = strata_sample({"engine": "x", "live": 5, "requests": "x"})
     check(s.context_tokens is None and s.context_window is None, "junk everywhere -> no context figures, no raise")
@@ -158,7 +177,7 @@ def test_context_indicator() -> None:
     check(st.context_readout() is None, "window known but nothing has run: readout stays None")
     st.ingest(doc([req(1, prompt_tokens=300000)], live={"state": "idle"},
                   engine={"model": "other", "max_context": 524288}))
-    check(st.context_readout() == (300000, 524288), "the next poll fills it: 300K of the 512K twin")
+    check(st.context_readout() == (300200, 524288), "the next poll fills it: 300K of the 512K twin")
     st.reset()
     check(st.context_readout() is None, "reset clears both figures")
     st.ingest(doc([req(1)], live={"state": "reading", "prompt_tokens": 196608},
@@ -170,13 +189,15 @@ def test_context_indicator() -> None:
     check(ms.context_visible("ACTIVE", 0) and not ms.context_visible("ACTIVE", 1)
           and not any(ms.context_visible(s, 0) for s in ("IDLE", "STARTING", "STOPPING", "ERROR", None)),
           "context_visible: only while serving and the latest poll answered")
-    check(tu.fmt_tokens(512920) == "513K" and tu.fmt_tokens(524288) == "524K" and tu.fmt_tokens(1048576) == "1M"
-          and tu.fmt_tokens(1500000) == "1.5M" and tu.fmt_tokens(999) == "999" and tu.fmt_tokens(None) == "?",
-          "fmt_tokens: K/M rounding")
+    # changed on purpose (review finding): base 1024, so the 512K twin reads '512K' as the 1M one reads '1M'
+    check(tu.fmt_tokens(512920) == "501K" and tu.fmt_tokens(524288) == "512K" and tu.fmt_tokens(1048576) == "1M"
+          and tu.fmt_tokens(196608) == "192K" and tu.fmt_tokens(1500000) == "1.4M" and tu.fmt_tokens(2097152) == "2M"
+          and tu.fmt_tokens(999) == "999" and tu.fmt_tokens(1023) == "1023" and tu.fmt_tokens(None) == "?",
+          f"fmt_tokens: K/M of 1024 ({tu.fmt_tokens(524288)}, {tu.fmt_tokens(512920)})")
     check(tu.context_level(0.5) == "normal" and tu.context_level(0.6) == "amber"
           and tu.context_level(0.8) == "amber" and tu.context_level(0.81) == "red" and tu.context_level(None) == "normal",
           "context_level: amber from 60%, red above 80%")
-    check(tu.context_readout(512920, 1048576) == "Context: 513K / 1M (49%)",
+    check(tu.context_readout(512920, 1048576) == "Context: 501K / 1M (49%)",
           f"the readout string ({tu.context_readout(512920, 1048576)})")
     check(tu.context_readout(None, 1048576) is None and tu.context_readout(512920, None) is None
           and tu.context_readout(512920, 0) is None, "missing or zero window -> no readout")
