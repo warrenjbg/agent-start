@@ -459,6 +459,45 @@ def t_api_key_headers() -> None:
           "pollers take the config and each run's log path")
 
 
+def t_loopback_only() -> None:
+    """The supervisor's own requests (identity probe, unload, busy check, the API key) go to 127.0.0.1:<port>
+    whatever endpoint_url says - the port is_running() and the process search look at. No socket is opened here:
+    the opener only records the request."""
+    import urllib.error
+
+    class Rec:
+        def __init__(self) -> None:
+            self.reqs: list = []
+
+        def open(self, req, timeout=None):
+            self.reqs.append(req)
+            raise urllib.error.URLError("recorded only")
+
+    for url in ("http://example.com:8080/v1", f"http://192.168.1.5:{PORT}/v1", "http://127.0.0.1:1234/v1",
+                "http://localhost:1/v1", ""):
+        m = EndpointManager({"port": PORT, "endpoint_url": url}, notify=False, engine=FakeLlama())
+        check(m._root_url == f"http://127.0.0.1:{PORT}", f"endpoint_url {url!r}: requests still go to loopback:{PORT}")
+        rec = Rec()
+        m._opener = rec  # type: ignore[assignment]
+        r = m._http("GET", "/health", 1.0, {"Authorization": "Bearer s3cret"})
+        req = rec.reqs[0] if rec.reqs else None
+        check(r.code is None and req is not None and req.full_url == f"http://127.0.0.1:{PORT}/health"
+              and req.get_header("Authorization") == "Bearer s3cret",
+              f"...the request itself (and its key) goes to 127.0.0.1:{PORT} ({req.full_url if req else None})")
+
+    class Remote(EndpointManager):                 # a root that is not loopback (only possible by overriding)
+        @property
+        def _root_url(self) -> str:
+            return "http://evil.example:80"
+
+    m = Remote({"port": PORT}, notify=False, engine=FakeLlama())
+    rec = Rec()
+    m._opener = rec  # type: ignore[assignment]
+    m._http("GET", "/slots", 1.0, {"Authorization": "Bearer s3cret"})
+    check(bool(rec.reqs) and rec.reqs[0].get_header("Authorization") is None,
+          "_http never attaches the engine's headers for a host that is not 127.0.0.1")
+
+
 def t_review_fixes() -> None:
     """Independent review: the key never goes to a port that did not identify itself; engines without unload can
     still say "busy"; the registry finds engine modules by itself."""
@@ -636,7 +675,8 @@ def t_base_defaults() -> None:
 
 def main() -> int:
     for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_launch, t_sweep_protection, t_other_engine_stop,
-              t_engine_cannot_widen, t_api_key_headers, t_review_fixes, t_command_launch, t_base_defaults):
+              t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_review_fixes, t_command_launch,
+              t_base_defaults):
         try:
             t()
         except Exception as exc:  # noqa: BLE001

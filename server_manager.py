@@ -20,6 +20,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from ctypes import wintypes
 from pathlib import Path
@@ -28,7 +29,7 @@ from typing import Callable
 import psutil
 
 import config_store
-from config_store import LOG_DIR, load_config, server_root
+from config_store import LOG_DIR, load_config
 from engines import get_engine
 from engines.base import (
     CAP_LAUNCHER_FILES,
@@ -56,6 +57,7 @@ _HEALTH_TIMEOUT_S = 2.0
 _PROBE_TIMEOUT_S = 1.0
 _PROBE_MIN_INTERVAL_S = 5.0
 _PROBE_VALID_S = 10.0
+_LOOPBACK = "127.0.0.1"                 # the only host the supervisor itself ever talks to
 _SIO_TCP_INITIAL_RTO = 0x98000011
 _RTO_PARAMS = struct.pack("<HBx", 0xFFFF, 0xFE)   # TCP_INITIAL_RTO_UNSPECIFIED_RTT, ..._NO_SYN_RETRANSMISSIONS
 
@@ -159,7 +161,11 @@ class EndpointManager:
 
     @property
     def _root_url(self) -> str:
-        return server_root(str(self._cfg.get("endpoint_url") or f"http://127.0.0.1:{self._port}/v1"))
+        """Where the supervisor's own requests go: ALWAYS 127.0.0.1 on the configured port, the port is_running()
+        and the process search look at. Never endpoint_url (what clients such as Hermes are told): a mismatched or
+        remote endpoint_url would let another server's answer 'prove' the local process, and would carry the API
+        key off this PC."""
+        return f"http://{_LOOPBACK}:{self._port}"
 
     def _timeout_cfg(self, key: str, default: float) -> float:
         try:
@@ -178,7 +184,7 @@ class EndpointManager:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 _no_syn_retries(s)
                 s.settimeout(0.2)
-                return s.connect_ex(("127.0.0.1", self._port)) == 0
+                return s.connect_ex((_LOOPBACK, self._port)) == 0
         except OSError:
             return False
 
@@ -310,6 +316,10 @@ class EndpointManager:
         if method == "POST":
             data = b"{}"
             headers = {"Content-Type": "application/json", "Content-Length": str(len(data))}
+        if extra_headers and urllib.parse.urlsplit(url).hostname != _LOOPBACK:
+            # belt and braces (_root_url is loopback): the engine's headers (an API key) never leave this PC
+            log.warning("not sending the %s request headers to a host that is not %s", self._engine.name, _LOOPBACK)
+            extra_headers = None
         headers.update(extra_headers or {})
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
