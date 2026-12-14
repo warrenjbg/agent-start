@@ -1,16 +1,18 @@
-//! Agent Start (Rust): the real window and tray, fed by real RAM figures, the real per-app RAM breakdown (read from
-//! the kernel's process table), the real VRAM (NVML) and a FAKE engine.
-//!
-//! Nothing here starts, stops or contacts a model server, or touches a file: the engine below is a simulation so
-//! the window can be judged (feel, size, RAM, no VRAM) before the engine logic is ported. Reading the process table
-//! is read-only (no process is opened).
+//! Agent Start (Rust): the window and tray, fed by real RAM figures, the real per-app RAM breakdown (read from the
+//! kernel's process table), the real VRAM (NVML) and the real engine: Turn on / Turn off drive the ported supervisor
+//! (engine_ctl -> core::server_manager -> system::engine_sys) with the settings in the data folder's config.json.
+//! The engine's speed graph is not ported yet and stays empty.
 #![windows_subsystem = "windows"]
+
+mod engine_ctl;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use engine_ctl::{EngineCtl, Ui};
 
 use agent_start_core::ram_breakdown::{self, Kind, RamScan};
 use agent_start_core::text_util::{gb, short};
@@ -23,33 +25,6 @@ use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 slint::include_modules!();
 
 const BARS: usize = 30;
-const FAKE_ENGINE_MB: f64 = 20.0 * 1024.0; // the simulated model's RAM while serving
-
-#[derive(Clone, Copy, PartialEq)]
-enum Phase {
-    Idle,
-    Loading(Instant),
-    Serving,
-}
-
-/// The simulated engine and its history (replaced by the real ports later).
-struct Sim {
-    phase: Phase,
-    rng: u64,
-    decode: Vec<f32>, // 0..1 of 120 tok/s
-    last_rate: f32,
-}
-
-impl Sim {
-    fn rand(&mut self) -> f32 {
-        // xorshift: no extra crate for a demo's jitter
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        (self.rng % 10_000) as f32 / 10_000.0
-    }
-}
-
 fn rgb(hex: u32) -> Color {
     Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
@@ -139,14 +114,14 @@ const OTHER_COLOR: u32 = 0x4b4d55;
 const SYSTEM_COLOR: u32 = 0x36373d; // theme.mix(APPS_SEG, SURFACE, 0.55)
 
 /// The list's lines for one scan and the RAM in use now (ram_breakdown.breakdown + main_view._fill_ram_rows).
-/// The engine is simulated, so nothing of the real RAM is booked to it. None = no scan yet.
-fn ram_rows(scan: Option<&RamScan>, used_mb: Option<f64>) -> (Vec<RamRow>, String) {
+/// The engine's own RAM is booked to it (engine_mb). None = no scan yet.
+fn ram_rows(scan: Option<&RamScan>, used_mb: Option<f64>, engine_mb: f64) -> (Vec<RamRow>, String) {
     let Some(scan) = scan else {
         let row = RamRow { name: "Collecting…".into(), count: "".into(), value: "".into(), frac: 0.0,
                            tint: rgb(0x26282d) };
         return (vec![row], String::new());
     };
-    let rows = ram_breakdown::breakdown(Some(scan), used_mb, Some(0.0), ram_breakdown::TOP_N);
+    let rows = ram_breakdown::breakdown(Some(scan), used_mb, Some(engine_mb), ram_breakdown::TOP_N);
     let peak = rows.iter().map(|r| r.mb).fold(0.0, f64::max);
     let peak = if peak > 0.0 { peak } else { 1.0 };
     let total: f64 = rows.iter().map(|r| r.mb).sum();
@@ -173,16 +148,21 @@ fn ram_rows(scan: Option<&RamScan>, used_mb: Option<f64>) -> (Vec<RamRow>, Strin
 }
 
 /// Fill the RAM list from the last scan (UI thread).
-fn show_ram_rows(ui: &AppWindow, scan: Option<&RamScan>, mem: &WinMemory) {
+fn show_ram_rows(ui: &AppWindow, scan: Option<&RamScan>, mem: &WinMemory, engine_mb: f64) {
     let used = mem.status().map(|m| (m.total_mb - m.avail_mb).max(0.0));
-    let (rows, total) = ram_rows(scan, used);
+    let (rows, total) = ram_rows(scan, used, engine_mb);
     ui.set_ram_rows(ModelRc::new(VecModel::from(rows)));
     ui.set_ram_total(total.into());
 }
 
 /// The breakdown worker: waits for a request (the window asks only while it is visible), reads the process table
 /// once, groups it and hands the result to the window through the event loop. Idle (blocked) otherwise.
-fn start_ram_worker(ui: slint::Weak<AppWindow>, last: Arc<Mutex<Option<RamScan>>>) -> mpsc::Sender<()> {
+fn start_ram_worker(
+    ui: slint::Weak<AppWindow>,
+    last: Arc<Mutex<Option<RamScan>>>,
+    engine_pids: Arc<Mutex<Vec<u32>>>,
+    engine_mb: Arc<Mutex<f64>>,
+) -> mpsc::Sender<()> {
     let (tx, rx) = mpsc::channel::<()>();
     std::thread::Builder::new()
         .name("ram-scan".into())
@@ -190,16 +170,18 @@ fn start_ram_worker(ui: slint::Weak<AppWindow>, last: Arc<Mutex<Option<RamScan>>
             while rx.recv().is_ok() {
                 while rx.try_recv().is_ok() {} // several requests queued: one scan answers them all
                 let Some(table) = WinProcessTable.snapshot() else { continue };
-                // pid 0 (System Idle Process) has no memory of its own; the engine is simulated: no engine pids
+                // pid 0 (System Idle Process) has no memory of its own; the engine's processes are booked to it
+                let pids = engine_pids.lock().unwrap().clone();
                 let scan = ram_breakdown::scan(
-                    &[],
+                    &pids,
                     table.iter().filter(|p| p.pid != 0).map(|p| (p.pid, p.name.as_str(), p.wset as f64)),
                 );
                 drop(table);
                 *last.lock().unwrap() = Some(scan);
                 let last = last.clone();
+                let mb = *engine_mb.lock().unwrap();
                 let _ = ui.upgrade_in_event_loop(move |ui| {
-                    show_ram_rows(&ui, last.lock().unwrap().as_ref(), &WinMemory);
+                    show_ram_rows(&ui, last.lock().unwrap().as_ref(), &WinMemory, mb);
                 });
             }
         })
@@ -210,31 +192,22 @@ fn start_ram_worker(ui: slint::Weak<AppWindow>, last: Arc<Mutex<Option<RamScan>>
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let mem = WinMemory;
-    let sim = Rc::new(RefCell::new(Sim {
-        phase: Phase::Idle,
-        rng: 0x9e37_79b9_7f4a_7c15,
-        decode: vec![0.0; BARS],
-        last_rate: 0.0,
-    }));
+    let ctl = Rc::new(RefCell::new(EngineCtl::new()));
+    ctl.borrow().start_status_worker();
+    let engine_mb_shared = Arc::new(Mutex::new(0.0f64));
 
     // screenshot / review flags: open the app in a given look without clicking
     let args: Vec<String> = std::env::args().collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
     ui.set_expanded(flag("--expanded"));
     ui.set_ram_open(flag("--ram-open"));
-    if flag("--demo-serving") {
-        let mut s = sim.borrow_mut();
-        s.phase = Phase::Serving;
-        s.decode = (0..BARS).map(|i| 0.76 + 0.1 * ((i * 7 % 5) as f32 / 5.0)).collect();
-        s.last_rate = 101.3;
-    }
 
     // the per-app RAM list: a worker scans the process table every SCAN_S while the window is visible
     let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
-    let ram_tx = start_ram_worker(ui.as_weak(), ram_scan.clone());
+    let ram_tx = start_ram_worker(ui.as_weak(), ram_scan.clone(), ctl.borrow().pids.clone(), engine_mb_shared.clone());
     ui.set_ram_caption("BY APP".into());
     start_vram_worker(ui.as_weak());
-    show_ram_rows(&ui, None, &mem);
+    show_ram_rows(&ui, None, &mem, 0.0);
 
     // tray icon + menu
     let menu = Menu::new();
@@ -254,14 +227,8 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
 
     let toggle = {
-        let sim = sim.clone();
-        move || {
-            let mut s = sim.borrow_mut();
-            s.phase = match s.phase {
-                Phase::Idle => Phase::Loading(Instant::now()),
-                Phase::Loading(_) | Phase::Serving => Phase::Idle,
-            };
-        }
+        let ctl = ctl.clone();
+        move || ctl.borrow_mut().toggle()
     };
     ui.on_toggle_engine({
         let toggle = toggle.clone();
@@ -296,10 +263,11 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // the once-a-second refresh: real RAM, the simulated engine and its graphs
+    // the once-a-second refresh: real RAM and the engine's state
     let mut tick = {
         let weak = ui.as_weak();
-        let sim = sim.clone();
+        let ctl = ctl.clone();
+        let engine_mb_shared = engine_mb_shared.clone();
         let mut last_scan_ask: Option<Instant> = None;
         move || {
             let Some(ui) = weak.upgrade() else { return };
@@ -312,51 +280,50 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             if ui.get_ram_open() {
                 // "System / kernel" follows the RAM in use between two scans
-                show_ram_rows(&ui, ram_scan.lock().unwrap().as_ref(), &mem);
+                show_ram_rows(&ui, ram_scan.lock().unwrap().as_ref(), &mem, *engine_mb_shared.lock().unwrap());
             }
-            let mut s = sim.borrow_mut();
-            if let Phase::Loading(t0) = s.phase
-                && t0.elapsed() >= Duration::from_secs(3)
-            {
-                s.phase = Phase::Serving;
-            }
-            let phase = s.phase;
-            if phase == Phase::Serving {
-                let rate = 92.0 + 18.0 * s.rand();
-                s.last_rate = rate;
-                s.decode.remove(0);
-                s.decode.push(rate / 120.0);
-            }
-
-            let (title, color, summary) = match phase {
-                Phase::Idle => ("Idle", rgb(0x8b8f99), "Ready to turn on".to_string()),
-                Phase::Loading(t0) => ("Loading", rgb(0xe0a63c),
-                                       format!("Loading the model · {}s", t0.elapsed().as_secs())),
-                Phase::Serving => ("Generating", rgb(0x3ecf8e), format!("{:.1} tok/s (simulated)", s.last_rate)),
+            let mut c = ctl.borrow_mut();
+            c.drain();
+            *engine_mb_shared.lock().unwrap() = c.engine_mb;
+            let name = c.name.clone();
+            let (title, color, mut summary) = match c.ui {
+                Ui::Idle => ("Idle", rgb(0x8b8f99), "Ready to turn on".to_string()),
+                Ui::Starting(t0) => {
+                    ("Loading", rgb(0xe0a63c), format!("Starting {name} · {}s", t0.elapsed().as_secs()))
+                }
+                Ui::Serving => {
+                    ("Ready", rgb(0x3ecf8e), c.model.clone().map_or_else(|| format!("{name} is on"), |m| short(&m, 40)))
+                }
+                Ui::Stopping => ("Stopping", rgb(0xe0a63c), format!("Turning {name} off…")),
             };
+            if let Some(e) = &c.setup_error {
+                summary = short(e, 90);
+            } else if let Some(n) = &c.note {
+                summary = short(n, 90);
+            }
             ui.set_state_title(title.into());
             ui.set_state_color(color);
             ui.set_summary(summary.into());
-            ui.set_serving(phase == Phase::Serving);
-            ui.set_busy(matches!(phase, Phase::Loading(_)));
+            ui.set_serving(c.ui == Ui::Serving);
+            ui.set_busy(matches!(c.ui, Ui::Starting(_) | Ui::Stopping));
 
             if let Some(m) = mem.status() {
-                // real usage is "apps"; the simulated engine sits on top of it (taken from free memory)
-                let apps = (m.total_mb - m.avail_mb).max(0.0);
-                let engine = if phase == Phase::Serving { FAKE_ENGINE_MB.min(m.avail_mb) } else { 0.0 };
-                let free = (m.avail_mb - engine).max(0.0);
+                // in use = engine + apps; the engine's share is its processes' working sets
+                let used = (m.total_mb - m.avail_mb).max(0.0);
+                let engine = c.engine_mb.min(used);
+                let apps = (used - engine).max(0.0);
                 ui.set_mem_title(format!("Memory · {}", gb(Some(m.total_mb), 0)).into());
                 ui.set_mem_engine((engine / m.total_mb) as f32);
                 ui.set_mem_apps((apps / m.total_mb) as f32);
-                ui.set_legend_engine(if engine > 0.0 { format!("Strata ~{}", gb(Some(engine), 1)) }
-                                     else { "Strata off".into() }.into());
+                ui.set_legend_engine(if engine > 0.0 { format!("{name} ~{}", gb(Some(engine), 1)) }
+                                     else { format!("{name} off") }.into());
                 ui.set_legend_apps(format!("Apps {}", gb(Some(apps), 1)).into());
-                ui.set_legend_free(format!("Free {}", gb(Some(free), 1)).into());
+                ui.set_legend_free(format!("Free {}", gb(Some(m.avail_mb), 1)).into());
             }
 
-            ui.set_decode(ModelRc::new(VecModel::from(s.decode.clone())));
-            ui.set_decode_value(if s.last_rate > 0.0 { format!("{:.1} tok/s", s.last_rate) }
-                                else { "–".into() }.into());
+            // the speed graph needs the metrics poller, not ported yet
+            ui.set_decode(ModelRc::new(VecModel::from(vec![0.0f32; BARS])));
+            ui.set_decode_value("–".into());
         }
     };
     tick();
@@ -366,10 +333,10 @@ fn main() -> Result<(), slint::PlatformError> {
     // keep the tray's icon and menu text in step with the state
     let tray_sync = Timer::default();
     {
-        let sim = sim.clone();
+        let ctl = ctl.clone();
         let mut last: Option<bool> = None;
         tray_sync.start(TimerMode::Repeated, Duration::from_millis(250), move || {
-            let on = sim.borrow().phase != Phase::Idle;
+            let on = ctl.borrow().ui != Ui::Idle;
             if last != Some(on) {
                 last = Some(on);
                 let _ = tray.set_icon(Some(tray_icon_image(on)));

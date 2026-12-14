@@ -30,6 +30,7 @@ version = "0.1.0"
 dependencies = [
  "agent-start-core",
  "agent-start-system",
+ "serde_json",
  "slint",
  "slint-build",
  "tray-icon",
