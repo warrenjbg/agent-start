@@ -160,6 +160,26 @@ def t_strata_auto_launch_vetted() -> None:
           "engines/strata.py imports strata_finder / launcher_bat lazily (no import cycle at load time)")
 
 
+def t_strata_load_progress() -> None:
+    """Strata's progress bar keeps the furthest load phase reached (load_progress.PhaseTracker): a phase line that
+    scrolled out of the log tail does not send it back; a new start (elapsed back near 0) begins again."""
+    e = StrataEngine()
+    lines = "\n".join(["[strata] loading the model ...", "[strata] reading the model's weights ...",
+                       "[strata] loading the experts into RAM (about 45 GB) ..."])
+    l1, f1, d1 = e.load_progress(lines, 20, 60)
+    scrolled = "\n".join(["[strata] still starting (40 s) - please wait ..."] * 50)
+    l2, f2, d2 = e.load_progress(scrolled, 24, 60)
+    check(l1 == l2 == "Loading experts into RAM" and f2 >= f1 >= 0.25 and d2 == d1 == "about 45 GB",
+          f"phase kept when its line scrolls out of the tail ({l1} {f1:.2f} -> {l2} {f2:.2f} {d2})")
+    l3, f3, _ = e.load_progress(scrolled, 1, 60)
+    check(l3 == "Launching" and f3 < 0.25, f"a new start (elapsed back to 1 s) starts the bar over ({l3} {f3:.2f})")
+    check(StrataEngine()._progress is not e._progress, "each engine object has its own tracker")
+    from engines.llama_cpp import LlamaCppEngine
+    lab, frac, det = LlamaCppEngine().load_progress("", 30, 60)
+    check(lab == "Starting llama-server" and abs(frac - 0.5) < 1e-9 and det is None,
+          f"llama.cpp's load_progress (base class, time-based) is unchanged ({lab} {frac} {det})")
+
+
 def t_strata_wide_dir() -> None:
     """A strata_dir at a drive root, the user profile or another folder that holds far more than Strata proves
     nothing: with C:\\ as strata_dir, "under strata_dir" would be every program on the drive."""
@@ -830,7 +850,7 @@ def t_base_defaults() -> None:
 
 
 def main() -> int:
-    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_auto_launch_vetted, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
+    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_auto_launch_vetted, t_strata_load_progress, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
               t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_child_env, t_review_fixes, t_command_launch,
               t_base_defaults):
         try:

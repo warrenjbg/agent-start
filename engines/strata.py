@@ -161,6 +161,12 @@ class StrataEngine(Engine):
         CAP_REQUEST_HISTORY, CAP_REQUEST_END, CAP_RAM_MODES,
     })
 
+    def __init__(self) -> None:
+        import load_progress                      # lazy: an engine module imports only engines.base at load time
+        # the furthest load phase reached so far: the bar never goes back when a phase line scrolls out of the
+        # 64 KB log tail; a new start (elapsed_s going back to 0) begins again by itself
+        self._progress = load_progress.PhaseTracker()
+
     # ------------------------------------------------------------------ identity (stop path)
     def is_server_process(self, name: str | None, cmdline: list[str] | None) -> bool:
         return is_strata_cmd(name, cmdline)
@@ -440,8 +446,7 @@ class StrataEngine(Engine):
         return LaunchPlan(cmd=cmd, cwd=plan.cwd, env=dict(plan.env))
 
     def load_progress(self, log_text: str, elapsed_s: float, expected_s: float | None) -> tuple[str, float, str | None]:
-        import load_progress
-        return load_progress.parse(log_text, elapsed_s, expected_s)
+        return self._progress.parse(log_text, elapsed_s, expected_s)
 
     @staticmethod
     def config_path(cfg: Mapping[str, Any]) -> str | None:
