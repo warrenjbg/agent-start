@@ -28,6 +28,8 @@ RESUME_ACTIONS = ("ask", "on", "none")   # "When that app closes": ask / turn th
 RESUME_ALERT_VALID_S = 1800.0            # the "Turn on" button of the "closed" toast works this long
 RESUME_TARGETS_MAX = 8                   # remembered causes (game / app) of this session's alerts
 RESUME_AUTO_GAP_S = 1800.0               # one automatic turn-on per app in this time; a repeat asks instead
+QUEUED_MAX_AGE_S = 60.0                  # a held-back game / memory alert whose cause cannot be re-checked is
+                                         # dropped after this long (a memory alert always: low memory is a moment)
 PROTOCOL = "agentstart"                  # agentstart://game-off, ://resume-on (toast buttons)
 
 
@@ -48,6 +50,30 @@ def _short(name: str, limit: int = 22) -> str:
     return name if len(name) <= limit else name[: limit - 1] + "…"
 
 
+class Queued(tuple):
+    """A game / memory alert held back until it can be acted on (the engine was still loading, or a dialog / box /
+    update was open). Compares equal to its (title, ram_mb) pair. Also carries when it was queued (monotonic), the
+    start it belongs to (host.start_token()), what reported it (a game_watch.GameStart / mem_watch.MemReport, or
+    None) and the memory check's reason, so it can be checked again before it is delivered."""
+    at: float
+    token: Any
+    src: Any
+    why: str
+
+    def __new__(cls, title: str, ram_mb: float, at: float, token: Any, src: Any = None, why: str = "") -> Queued:
+        self = super().__new__(cls, (str(title), float(ram_mb or 0.0)))
+        self.at, self.token, self.src, self.why = float(at), token, src, str(why or "")
+        return self
+
+    @property
+    def title(self) -> str:
+        return str(self[0])
+
+    @property
+    def ram_mb(self) -> float:
+        return float(self[1])
+
+
 @dataclass
 class WatchHost:
     """How the controller reaches the app. Everything is called on the Tk thread unless noted."""
@@ -55,7 +81,7 @@ class WatchHost:
     toast: Callable[[str, str, list], Any]        # toast(title, message, buttons)
     toast_buttons: Callable[[], bool]             # toast buttons work (installed app + protocol registered)
     save_state: Callable[[str, Any], Any]         # save_state(key, value) -> state.json, debounced
-    cfg: Callable[[], dict]                       # the live config dict
+    cfg: Callable[[], dict]                       # the live config dict (also read on the watcher threads)
     state: Callable[[], str]                      # "IDLE" | "STARTING" | "ACTIVE" | ...
     loaded: Callable[[], Any]                     # True / False / None: the model is loaded
     start_phase: Callable[[], Any]                # "server" while the engine process is loading
@@ -99,6 +125,7 @@ class WatchController:
         self.mem_armed = False
         self.game_queued: tuple[str, float] | None = None   # a game started while the engine was still loading
         self.mem_queued: tuple[str, float] | None = None    # reported while a dialog / box was open
+        self._requeue_at: float | None = None    # deliver_queued: a re-queued alert keeps its first queue time
         self.game_alert: tuple | None = None     # (monotonic, start token, title[, "memory"]): last "Ask me"
         self.resume_targets: dict[str, Any] = {}             # alert title -> ResumeTarget (what to watch for)
         self.resume_alert: tuple[float, str] | None = None   # (monotonic, title) of the last "closed" toast
@@ -114,29 +141,36 @@ class WatchController:
         try:
             import game_watch
             post = h.post
-            cfg = h.cfg()
+
+            # The live config, read on the watcher threads on every pass (a plain dict read): Settings edits of the
+            # game folders, the "not a game" list and the protected list apply from the next pass.
+            def game_dirs() -> list:
+                return list(h.cfg().get("game_dirs") or [])
+
+            def game_exclude() -> list:
+                return list(h.cfg().get("game_exclude") or [])
+
             try:
                 # the memory check rides on the game watcher's thread and its one process snapshot per pass
                 import mem_watch
                 self.memwatch = mem_watch.MemWatcher(
-                    cfg,                               # the dict the detector reads: protected-list edits apply live
+                    h.cfg,                             # the dict the detector reads: protected-list edits apply live
                     on_app=lambda r: post(self.on_memory_app, r.title, r.ram_mb, r.why(), r),
                     protected_pids=h.protected_pids,
                     engine_protects=h.engine_protects)
             except Exception:  # noqa: BLE001
                 self.memwatch = None
                 log.exception("memory watcher unavailable")
-            self.games = game_watch.GameWatcher(list(cfg.get("game_dirs") or []),
-                                                list(cfg.get("game_exclude") or []),
+            self.games = game_watch.GameWatcher(game_dirs, game_exclude,
                                                 on_game=lambda g: post(self.on_game_started, g.title, g.ram_mb, g),
                                                 co_scan=self.memwatch)
             self.games.start()
             try:
                 import resume_watch
                 self.resume = resume_watch.ResumeWatcher(
-                    lambda: list(cfg.get("game_dirs") or []),
+                    game_dirs,
                     on_closed=lambda t, s: post(self.on_resume_closed, t, s),   # watcher thread: only post
-                    game_exclude=lambda: list(cfg.get("game_exclude") or []), cfg=cfg)
+                    game_exclude=game_exclude, cfg=h.cfg)
                 self.resume.start()
             except Exception:  # noqa: BLE001
                 self.resume = None
@@ -219,32 +253,85 @@ class WatchController:
         return [(label, f"{PROTOCOL}://{verb}")] if self.host.toast_buttons() else []
 
     # ------------------------------------------------------------------ a game started / memory runs low
-    def stop_for(self, title: str, reason: str = "game") -> None:
+    def stop_for(self, title: str, reason: str = "game", ram_mb: float = 0.0, src: Any = None) -> None:
         """Safe Turn off because a game started (reason "game") or an app took the memory the engine needs
-        (reason "memory"). Waits here while a dialog / box / update is in the way; the host does the rest."""
+        (reason "memory"). Waits here while a dialog / box / update is in the way; the host does the rest.
+        ram_mb / src: what the watcher reported (kept with a held-back alert, which is checked again later)."""
         h = self.host
         if h.state() != ACTIVE:
             return
         if h.blocked():                          # retried from the tick once the dialog / box / update is gone
-            if reason == "memory":
-                self.mem_queued = (title, 0.0)   # ...under its own setting, not the game one
-            else:
-                self.game_queued = (title, 0.0)
+            self._queue(reason, title, ram_mb, src)   # a memory stop waits under its own setting, not the game one
             return
         h.request_stop(title, reason)
+
+    def _queue(self, kind: str, title: str, ram_mb: float = 0.0, src: Any = None, why: str = "") -> None:
+        at = time.monotonic() if self._requeue_at is None else self._requeue_at
+        q = Queued(title, ram_mb, at, self.host.start_token(), src, why)
+        if kind == "memory":
+            self.mem_queued = q
+        else:
+            self.game_queued = q
+
+    def _source_running(self, src: Any) -> bool | None:
+        """Is the game / app behind an alert still running? From the game watcher's last pass (no process scan on
+        the Tk thread); None when that cannot be told (no source, no watcher, no recent pass)."""
+        if src is None:
+            return None
+        fn = getattr(self.games, "seen_running", None)
+        if not callable(fn):
+            return None
+        try:
+            r = fn(src)
+        except Exception:  # noqa: BLE001
+            log.debug("seen_running failed", exc_info=True)
+            return None
+        return r if isinstance(r, bool) else None
+
+    def _still_due(self, q: Any, kind: str) -> bool:
+        """A held-back alert is delivered only while its cause still stands: same start, and the game / app still
+        running. A game alert whose game was seen running is delivered however long the load took; any alert that
+        cannot be re-checked, and every memory alert, only within QUEUED_MAX_AGE_S."""
+        if not isinstance(q, Queued):
+            return True                          # set by hand (tests, older code): as before
+        h = self.host
+        title = q.title
+        if q.token != h.start_token():
+            log.info("held-back %s alert for %s dropped: it belongs to an earlier start", kind, title)
+            return False
+        age = time.monotonic() - q.at
+        running = self._source_running(q.src)
+        if running is False:
+            log.info("held-back %s alert for %s dropped: it closed meanwhile (%.0f s)", kind, title, age)
+            return False
+        if age > QUEUED_MAX_AGE_S and (kind == "memory" or running is None):
+            log.info("held-back %s alert for %s dropped: %.0f s old%s", kind, title, age,
+                     "" if running else ", and it cannot be checked again")
+            return False
+        return True
 
     def deliver_queued(self) -> None:
         h = self.host
         if h.state() != ACTIVE or h.loaded() is False or h.blocked():
             return
-        if self.game_queued is not None:
-            title, ram = self.game_queued
+        q = self.game_queued
+        if q is not None:
             self.game_queued = None
-            self.on_game_started(title, ram)
-        if self.mem_queued is not None and not h.blocked():
-            title, ram = self.mem_queued
+            if self._still_due(q, "game"):
+                self._requeue_at = getattr(q, "at", None)
+                try:
+                    self.on_game_started(q[0], q[1], getattr(q, "src", None))
+                finally:
+                    self._requeue_at = None
+        q = self.mem_queued
+        if q is not None and not h.blocked():
             self.mem_queued = None
-            self.on_memory_app(title, ram)
+            if self._still_due(q, "memory"):
+                self._requeue_at = getattr(q, "at", None)
+                try:
+                    self.on_memory_app(q[0], q[1], getattr(q, "why", ""), getattr(q, "src", None))
+                finally:
+                    self._requeue_at = None
 
     def on_memory_app(self, title: str, ram_mb: float = 0.0, why: str = "", src: Any = None) -> None:
         """mem_watch reported an app started while serving that holds a lot of memory while the PC runs short.
@@ -255,11 +342,11 @@ class WatchController:
         if self.mem_action == "none" or h.destroyed() or h.state() != ACTIVE or h.loaded() is False:
             return
         if h.blocked():
-            self.mem_queued = (title, ram_mb)
+            self._queue("memory", title, ram_mb, src, why)
             return
         log.info("memory needed while serving: %s, %.0f MB (action: %s) %s", title, ram_mb, self.mem_action, why)
         if self.mem_action == "off":
-            self.stop_for(title, reason="memory")   # the stop's own toast says why
+            self.stop_for(title, "memory", ram_mb, src)   # the stop's own toast says why
             return
         name = h.engine_name()
         self.game_alert = (time.monotonic(), h.start_token(), title, "memory")
@@ -275,7 +362,13 @@ class WatchController:
         self.remember_target(title, src, "game")
         st = h.state()
         name = h.engine_name()
-        if st == STARTING and h.start_phase() == "server" and self.game_action == "off" and not h.exit_pending():
+        action = self.game_action
+        if action == "off" and getattr(src, "small", False) is True:
+            # below game_watch's RAM floor long after it started: maybe a tool in a game folder, not a game. The
+            # engine is never turned off for that by itself; the user is asked (the toast's button still works).
+            log.info("game started: %s holds only %.0f MB; asking instead of turning %s off", title, ram_mb, name)
+            action = "ask"
+        if st == STARTING and h.start_phase() == "server" and action == "off" and not h.exit_pending():
             log.info("game started during the load (%s): cancelling the start", title)
             h.toast(f"{name} start cancelled",
                     f"{_short(title, 40)} started, so {name} stopped loading and left the memory to it.", [])
@@ -283,18 +376,18 @@ class WatchController:
             h.cancel_start()
             return
         if st == STARTING or (st == ACTIVE and h.loaded() is False):
-            self.game_queued = (title, ram_mb)   # tell once the engine is ready
+            self._queue("game", title, ram_mb, src)   # tell once the engine is ready
             return
         if st != ACTIVE:
             return
         if h.blocked():
-            self.game_queued = (title, ram_mb)
+            self._queue("game", title, ram_mb, src)
             return
         mb = h.engine_mb()
         free = f"~{mb / 1024:.0f} GB" if mb else "its memory"
-        log.info("game started while serving: %s (action: %s)", title, self.game_action)
-        if self.game_action == "off":
-            self.stop_for(title)                 # the stop's own toast says why
+        log.info("game started while serving: %s (action: %s)", title, action)
+        if action == "off":
+            self.stop_for(title, "game", ram_mb, src)   # the stop's own toast says why
             return
         # ask: a real Windows toast (tray balloons are not shown on Windows 11, and during a full-screen game toasts
         # wait in the notification centre) with a button that works from there

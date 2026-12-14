@@ -346,6 +346,144 @@ def test_evicted() -> None:
     got, _ = series(st, lambda t: strata_at(1500, big(name="Game.exe", mb=6000)), NOW, NOW + 60, 300)
     check("an app that meets both rules is reported once (the eviction comes first)",
           [(t - NOW, r.reason) for t, r in got] == [(6.0, "evicted")], str([(t - NOW, r.reason) for t, r in got]))
+    test_evicted_private()
+
+
+def test_evicted_private() -> None:
+    section("4c. the eviction rule judges the engine's PRIVATE working set (mapped model pages may be trimmed)")
+    st0 = MemState(arm_time=ARM)
+    _r, st0 = decide(st0, [], ARM + 1, 3000.0, TOTAL, FAST, strata_mb=40000.0, engine_private_mb=2000.0)
+    check("baseline: the peak is the private working set", st0.peak_strata_mb == 2000.0, str(st0.peak_strata_mb))
+    got, _ = dseries(st0, [av(mb=2500)], 300.0, NOW, NOW + 60, strata_mb=3000.0, engine_private_mb=2000.0)
+    check("llama.cpp with a memory-mapped model: working set 40 -> 3 GB, private unchanged -> never", got == [],
+          str(got))
+    st1 = MemState(arm_time=ARM)
+    _r, st1 = decide(st1, [], ARM + 1, 3000.0, TOTAL, FAST, strata_mb=48000.0, engine_private_mb=47000.0)
+    got, _ = dseries(st1, [av(mb=2500)], 300.0, NOW, NOW + 60, strata_mb=2000.0, engine_private_mb=1500.0)
+    check("Strata's private memory pushed out (47 -> 1.5 GB) -> reported after 6 s",
+          [(t - NOW, r.reason, r.strata_mb) for t, r in got] == [(6.0, "evicted", 1500.0)],
+          str([(t - NOW, r.reason, r.strata_mb) for t, r in got]))
+    got, _ = dseries(st1, [av(mb=2500)], 300.0, NOW, NOW + 60, strata_mb=2000.0)
+    check("no private figure given (fakes): the working set is judged as before", len(got) == 1, str(got))
+
+    # private_mb(): kernel rows whose create_time matches only
+    procs = {1: P(1, "a.exe", ct=100.0), 2: P(2, "b.exe", ct=200.0), 3: P(3, "c.exe", ct=300.0)}
+    table = {1: SysProc(9, 100.0, 1, 50 * MB, 30 * MB), 2: SysProc(9, 999.0, 1, 70 * MB, 60 * MB)}
+    check("private_mb(): matching rows summed, a reused pid / missing row skipped",
+          mem_watch.private_mb({1, 2, 3}, procs, table) == 30.0, str(mem_watch.private_mb({1, 2, 3}, procs, table)))
+    check("private_mb(): no tree / no table -> None",
+          mem_watch.private_mb(None, procs, table) is None and mem_watch.private_mb({1}, procs, None) is None)
+
+    # the watcher feeds both figures: an engine whose mapped pages are trimmed is never reported as evicted
+    eng, app = 600, 500
+    snap = [{"pid": 10, "name": "explorer.exe", "exe": SR + r"\explorer.exe", "create_time": ARM - 5000},
+            {"pid": SELF, "name": "AgentStart.exe", "exe": r"C:\Apps\AgentStart\AgentStart.exe",
+             "create_time": ARM - 300},
+            {"pid": eng, "name": "llama-server.exe", "exe": r"D:\llama\llama-server.exe", "create_time": ARM - 200}]
+    rows = {10: SysProc(0, ARM - 5000, 1, 100 * MB, 50 * MB), SELF: SysProc(10, ARM - 300, 1, 100 * MB, 50 * MB),
+            eng: SysProc(10, ARM - 200, 1, 40000 * MB, 2000 * MB)}
+    avail = [3000.0]
+    for trimmed_private, want in ((2000, 0), (300, 1)):
+        reports: list[MemReport] = []
+        mw = MemWatcher(CFG, on_app=reports.append, table_fn=lambda: dict(rows), avail_fn=lambda: (avail[0], TOTAL),
+                        protected_pids=lambda: [eng], self_pid=SELF)
+        mw.arm()
+        arm = mw._state.arm_time if mw._state is not None else ARM
+        rows[eng] = SysProc(10, ARM - 200, 1, 40000 * MB, 2000 * MB)
+        avail[0] = 3000.0
+        mw.begin(snap, 0.0)
+        mw.decide(0.0)                                   # baseline
+        rows[eng] = SysProc(10, ARM - 200, 1, 3000 * MB, trimmed_private * MB)
+        rows[app] = SysProc(10, arm + 1, 1, 2500 * MB, 2400 * MB)
+        avail[0] = 300.0
+        game_like = snap + [{"pid": app, "name": "Game.exe", "exe": r"C:\Apps\Game\Game.exe", "create_time": arm + 1}]
+        for i in range(1, 8):
+            mw.begin(game_like, i * 3.0)
+            for r in mw.decide(i * 3.0):
+                mw.deliver(r)
+        label = ("watcher: working set trimmed, private memory kept -> no eviction report" if not want else
+                 "watcher: private memory pushed out -> one eviction report")
+        check(label, [r.reason for r in reports] == ["evicted"] * want, str([(r.reason, r.title) for r in reports]))
+    test_engine_by_cmdline()
+
+
+class _CmdProc:
+    """A psutil.Process stand-in that only answers cmdline() (counted)."""
+
+    def __init__(self, cmd: list[str] | None, calls: list[int]) -> None:
+        self.cmd, self.calls = cmd, calls
+
+    def cmdline(self) -> list[str]:
+        self.calls.append(1)
+        if self.cmd is None:
+            raise psutil.AccessDenied(1)
+        return list(self.cmd)
+
+
+def test_engine_by_cmdline() -> None:
+    section("4d. an engine known only by its command line is still found (and its absence is said once)")
+    calls: list[int] = []
+    srv = 610
+    rows = {10: SysProc(0, ARM - 5000, 1, 100 * MB, 50 * MB), SELF: SysProc(10, ARM - 300, 1, 100 * MB, 50 * MB),
+            srv: SysProc(10, ARM - 200, 1, 30000 * MB, 29000 * MB)}
+    snap = [{"pid": 10, "name": "explorer.exe", "exe": SR + r"\explorer.exe", "create_time": ARM - 5000},
+            {"pid": SELF, "name": "AgentStart.exe", "exe": r"C:\Apps\AgentStart\AgentStart.exe",
+             "create_time": ARM - 300},
+            {"pid": srv, "name": "python.exe", "exe": r"C:\Py\python.exe", "create_time": ARM - 200,
+             "proc": _CmdProc(["python.exe", r"serve\server.py", "--port", "8080"], calls)}]
+    cfg = {**CFG, "strata_dir": ""}                      # not under strata_dir, no provider pids: cmdline only
+    records: list[logging.LogRecord] = []
+
+    class Grab(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+    grab = Grab(level=logging.INFO)
+    lg = logging.getLogger("agent_start")
+    old_level = lg.level
+    lg.addHandler(grab)
+    lg.setLevel(logging.INFO)
+    try:
+        mw = MemWatcher(cfg, table_fn=lambda: dict(rows), avail_fn=lambda: (3000.0, TOTAL), self_pid=SELF)
+        mw.arm()
+        mw.begin(snap, 0.0)
+        p = mw._pass
+        check("found through its command line: the engine's RAM and private RAM are known",
+              p is not None and abs((p[2] or 0) - 30000) < 1 and abs((p[3] or 0) - 29000) < 1, str(p and p[2:]))
+        mw.decide(0.0)
+        for i in range(3):
+            mw.begin(snap, 3.0 * (i + 1))
+            mw.decide(3.0 * (i + 1))
+        check("the command line is read once per process, then cached", len(calls) == 1, str(len(calls)))
+        check("no 'not found' message while it is found",
+              not any("were not found" in r.getMessage() for r in records))
+
+        many = [{"pid": 700 + i, "name": "python.exe", "exe": rf"C:\Tools\t{i}\python.exe", "create_time": ARM - 50,
+                 "proc": _CmdProc(None, calls)} for i in range(12)]
+        rows2 = {**{k: v for k, v in rows.items() if k != srv},
+                 **{700 + i: SysProc(10, ARM - 50, 1, 10 * MB, 5 * MB) for i in range(12)}}
+        mw2 = MemWatcher(cfg, table_fn=lambda: dict(rows2), avail_fn=lambda: (3000.0, TOTAL), self_pid=SELF)
+        mw2.arm()
+        calls.clear()
+        records.clear()
+        base = [s for s in snap if s["pid"] != srv]
+        mw2.begin(base + many, 0.0)
+        check("at most CMDLINE_READS_PER_PASS command lines are read in one pass",
+              len(calls) == mem_watch.CMDLINE_READS_PER_PASS, str(len(calls)))
+        mw2.begin(base + many, 3.0)
+        mw2.begin(base + many, 6.0)
+        check("...the rest on later passes, each process once", len(calls) == 12, str(len(calls)))
+        said = [r for r in records if "were not found" in r.getMessage()]
+        check("engine not found: said once per arm, at INFO", len(said) == 1 and said[0].levelno == logging.INFO,
+              str([(r.levelname, r.getMessage()) for r in said]))
+        mw2.arm()
+        mw2.begin(base + many, 9.0)
+        check("...and once again after a new arm",
+              len([r for r in records if "were not found" in r.getMessage()]) == 2)
+        check("only python-like processes are asked for their command line",
+              all(n in mem_watch.CMDLINE_CANDIDATES for n in ("python", "pythonw")))
+    finally:
+        lg.removeHandler(grab)
+        lg.setLevel(old_level)
 
 
 # ----------------------------------------------------------------------------------------- 5. grouping/protection
@@ -453,6 +591,9 @@ def test_inputs() -> None:
           and row.create_time is not None and abs(row.create_time - me.create_time()) < 0.01, str(row))
     check("kernel table: own working set matches psutil rss within 64 MB",
           row is not None and abs(row.wset - me.memory_info().rss) < 64 * MB)
+    check("kernel table: own private working set read (0 < private <= working set, near psutil's uss)",
+          row is not None and 0 < row.wset_private <= row.wset
+          and abs(row.wset_private - me.memory_full_info().uss) < 64 * MB, str(row))
     print(f"  kernel table: {len(real or {})} processes in {ms:.1f} ms")
 
 
@@ -467,11 +608,16 @@ class Clock:
     def __init__(self, t: float) -> None:
         self.t = t
 
+    MONO_OFFSET = -987_000.0     # the monotonic clock has its own origin: timers must never mix it with wall time
+
     def time(self) -> float:
         return self.t
 
+    def monotonic(self) -> float:
+        return self.t + self.MONO_OFFSET + self.jump
+
+    jump = 0.0                   # a wall-clock jump moves time() only (set t and subtract it here)
     perf_counter = staticmethod(_TIME.perf_counter)
-    monotonic = staticmethod(_TIME.monotonic)
     sleep = staticmethod(_TIME.sleep)
 
 
@@ -483,7 +629,8 @@ def shared_setup(min_age: float, game_procs: list[dict], tables: dict[int, SysPr
     base = [{"pid": 10, "name": "explorer.exe", "exe": SR + r"\explorer.exe", "create_time": ARM - 5000},
             {"pid": SELF, "name": "AgentStart.exe", "exe": r"C:\Apps\AgentStart\AgentStart.exe",
              "create_time": ARM - 300}]
-    game_watch.snapshot = lambda: SNAPS.append(1) or [dict(p) for p in base + game_procs]  # type: ignore[assignment]
+    game_watch.take_snapshot = (  # type: ignore[assignment]
+        lambda: SNAPS.append(1) or [dict(p) for p in base + game_procs])
     tab = {10: SysProc(0, ARM - 5000, 1, 100 * MB), SELF: SysProc(10, ARM - 300, 1, 100 * MB), **tables}
     reports: list[MemReport] = []
     games: list = []
@@ -497,10 +644,10 @@ def shared_setup(min_age: float, game_procs: list[dict], tables: dict[int, SysPr
 def restore_time() -> None:
     game_watch.time = time  # type: ignore[assignment]
     mem_watch.time = time  # type: ignore[assignment]
-    game_watch.snapshot = ORIG_SNAPSHOT  # type: ignore[assignment]
+    game_watch.take_snapshot = ORIG_SNAPSHOT  # type: ignore[assignment]
 
 
-ORIG_SNAPSHOT = game_watch.snapshot
+ORIG_SNAPSHOT = game_watch.take_snapshot
 SNAPS: list[int] = []
 
 
@@ -508,7 +655,7 @@ def test_shared_pass() -> None:
     section("7. one shared pass: game check + memory check, both orders")
     exe = STEAM + r"\Big Game\bin\biggame.exe"
     try:
-        gp = [{"pid": 500, "name": "biggame.exe", "exe": exe, "create_time": NOW + 1}]
+        gp = [{"pid": 500, "name": "biggame.exe", "exe": exe, "create_time": NOW + 1, "ram_mb": 8000.0}]
         avail = [9000.0]
         clock, gw, mw, games, reps = shared_setup(2.0, gp, {500: SysProc(10, NOW + 1, 1, 8000 * MB)}, avail)
         check("GameWatcher(co_scan=) attaches the memory check", mw._watcher is gw)
@@ -543,6 +690,25 @@ def test_shared_pass() -> None:
         if reps:
             check("report carries the tree's RAM (8000 MB) and the toast name", reps[0].ram_mb == 8000.0
                   and reps[0].title == "Big Game" and reps[0].name == "biggame.exe", str(reps[0]))
+
+        # the sustain timers run on the monotonic clock: a wall-clock jump (time sync, DST) does not restart them
+        avail[0] = 9000.0
+        clock, gw, mw, games, reps = shared_setup(10.0, gp, {500: SysProc(10, NOW + 1, 1, 8000 * MB)}, avail)
+        gw.arm()
+        mw.arm()
+        clock.t = NOW + 0.5
+        gw._tick()
+        avail[0] = 1000.0
+        clock.t = NOW + 2
+        gw._tick()                                     # pressure starts (sustain 3 s)
+        clock.t = NOW + 3.5 - 3600.0                   # the wall clock jumps back an hour; monotonic goes on
+        clock.jump += 3600.0
+        gw._tick()
+        clock.t = NOW + 5 - 3600.0
+        gw._tick()
+        check("a wall-clock jump back does not restart the memory sustain timer (reported after 3 s as usual)",
+              [r.title for r in reps] == ["Big Game"], str([r.title for r in reps]))
+        clock.jump = 0.0
 
         avail[0] = 9000.0
         clock, gw, mw, games, reps = shared_setup(2.0, gp, {500: SysProc(10, NOW + 1, 1, 8000 * MB)}, avail)

@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import traceback
+import types
 import uuid
 from pathlib import Path
 
@@ -155,6 +156,218 @@ def test_pure() -> None:
     res = scan_once(set(), DIRS, [], NOW, 2.0, [fp(71, STEAM + r"\B\b.exe", age=3), fp(70, STEAM + r"\A\a.exe", age=6)])
     check("several games -> sorted by create_time", [g.title for g in res] == ["A", "B"], str(res))
 
+    # arm_time: a game whose earliest process started at or before the arm moment is never new, even when the
+    # baseline missed it
+    pre = fp(80, STEAM + r"\Pre\pre.exe", age=30)
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [pre], arm_time=NOW - 20)
+    check("arm_time: a game started before the arm moment is not reported", res == [], str(res))
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [pre, fp(81, STEAM + r"\Pre\bin\pre_x64.exe", age=5)], arm_time=NOW - 20)
+    check("arm_time: a new process of an install that ran before arm -> still not reported", res == [], str(res))
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [fp(82, STEAM + r"\Post\post.exe", age=10)], arm_time=NOW - 20)
+    check("arm_time: a game started after the arm moment is reported", [g.title for g in res] == ["Post"], str(res))
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [fp(83, STEAM + r"\Edge\edge.exe", age=20)], arm_time=NOW - 20)
+    check("arm_time: started exactly at the arm moment counts as before (like the baseline)", res == [], str(res))
+
+
+def test_failed_snapshot() -> None:
+    section("1b. a failed or empty first snapshot never becomes the baseline")
+    real = game_watch.take_snapshot
+    feed: list = []
+    try:
+        game_watch.take_snapshot = lambda: feed.pop(0) if feed else None  # type: ignore[assignment]
+        alerts: list[GameStart] = []
+        w = GameWatcher(DIRS, on_game=alerts.append, min_age_s=0.0, min_ram_mb=0.0)
+        w._session_ok = lambda pid: True
+        w.arm()
+        arm = w._arm_time
+        running = fp(90, STEAM + r"\Running\running.exe")
+        running["create_time"] = arm - 60.0              # the user was already playing when the engine started
+        feed[:] = [None, []]
+        w._tick()
+        w._tick()
+        check("failed / empty snapshot: no baseline taken, no pass counted", w._seen is None and w.scans == 0,
+              f"seen={w._seen} scans={w.scans}")
+        feed[:] = [[running]]
+        w._tick()
+        check("first good snapshot: the running game is baseline, not new", alerts == [] and w._seen is not None
+              and install_of(running["exe"], DIRS)[0] in w._seen, f"{alerts} {w._seen}")
+        # a partial first snapshot (the game missing) still cannot make it new: its create_time is before arm
+        w.arm()
+        arm = w._arm_time
+        running["create_time"] = arm - 60.0
+        feed[:] = [[fp(91, r"C:\Windows\explorer.exe")], [running]]
+        w._tick()
+        w._tick()
+        check("partial first snapshot: a game started before arm is still not reported", alerts == [],
+              str([g.title for g in alerts]))
+        new = fp(92, STEAM + r"\NewGame\new.exe")
+        new["create_time"] = arm + 0.001
+        time.sleep(0.01)
+        feed[:] = [[running, new]]
+        w._tick()
+        check("...while a game started after arm is", [g.title for g in alerts] == ["NewGame"],
+              str([g.title for g in alerts]))
+    finally:
+        game_watch.take_snapshot = real  # type: ignore[assignment]
+    check("snapshot() keeps returning a list when the enumeration fails",
+          isinstance(game_watch.snapshot(), list))
+
+
+def test_live_settings() -> None:
+    section("1c. game folders and the 'not a game' list are read live on every pass")
+    real = game_watch.take_snapshot
+    procs: list = []
+    try:
+        game_watch.take_snapshot = lambda: [dict(p) for p in procs]  # type: ignore[assignment]
+        cfg: dict = {"game_dirs": ["steamapps"], "game_exclude": []}
+        alerts: list[GameStart] = []
+        w = GameWatcher(lambda: cfg["game_dirs"], lambda: cfg["game_exclude"], on_game=alerts.append,
+                        min_age_s=0.0, min_ram_mb=0.0)
+        w._session_ok = lambda pid: True
+        check("providers: game_dirs / game_exclude read through the callables",
+              w.game_dirs == ["steamapps"] and w.game_exclude == frozenset())
+        procs[:] = [fp(1, r"C:\Windows\explorer.exe")]
+        w.arm()
+        arm = w._arm_time
+        w._tick()                                            # baseline
+        tool = fp(2, STEAM + r"\ModTool\modtool.exe")
+        tool["create_time"] = arm + 0.001
+        cfg["game_exclude"] = ["ModTool.exe"]                # the user marks it "not a game" while serving
+        time.sleep(0.01)
+        procs.append(tool)
+        w._tick()
+        check("an exe added to game_exclude after start is not reported", alerts == [],
+              str([g.title for g in alerts]))
+        other = fp(3, r"D:\MyGames\Quake\quake.exe")
+        other["create_time"] = arm + 0.002
+        procs.append(other)
+        w._tick()
+        check("a game in a folder not (yet) configured is not reported", alerts == [], str([g.title for g in alerts]))
+        cfg["game_dirs"] = ["steamapps", "MyGames"]          # the user adds a game folder while serving
+        w._tick()
+        check("a game folder added after start applies from the next pass", [g.title for g in alerts] == ["Quake"],
+              str([g.title for g in alerts]))
+        cfg["game_dirs"] = None
+        check("a broken provider value reads as empty", w.game_dirs == [])
+        w2 = GameWatcher(lambda: 1 / 0, lambda: 1 / 0)
+        check("a raising provider reads as empty", w2.game_dirs == [] and w2.game_exclude == frozenset())
+        check("plain lists still work", GameWatcher(["a", "", " "], ["X.exe"]).game_dirs == ["a"]
+              and GameWatcher(["a"], ["X.exe"]).game_exclude == frozenset({"x"}))
+    finally:
+        game_watch.take_snapshot = real  # type: ignore[assignment]
+
+
+def test_ram_floor() -> None:
+    section("1d. RAM floor: a small exe in a game folder waits, then is reported as 'small'")
+    tool = fp(1, STEAM + r"\ModTool\modtool.exe", age=5, ram=120)
+    pend: list = []
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [tool], pending=pend, min_ram_mb=400, qualify_s=30)
+    check("below the floor within the wait: not reported, still pending", res == [] and len(pend) == 1, str(res))
+    game = fp(2, STEAM + r"\Hades\Hades.exe", age=5, ram=900)
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [game], min_ram_mb=400, qualify_s=30)
+    check("at or above the floor: reported at once, not small", [(g.title, g.small) for g in res] == [("Hades", False)],
+          str(res))
+    parts = [fp(3, STEAM + r"\Two\a.exe", age=5, ram=250), fp(4, STEAM + r"\Two\b.exe", age=4, ram=200)]
+    res = scan_once(set(), DIRS, [], NOW, 2.0, parts, min_ram_mb=400, qualify_s=30)
+    check("the floor is the install's summed RAM", [(g.title, g.small) for g in res] == [("Two", False)], str(res))
+    old_tool = fp(5, STEAM + r"\ModTool\modtool.exe", age=32.5, ram=120)
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [old_tool], min_ram_mb=400, qualify_s=30)
+    check("still below the floor after min_age + the wait: reported with small=True",
+          [(g.title, g.small, g.ram_mb) for g in res] == [("ModTool", True, 120.0)], str(res))
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [tool])
+    check("no floor given (pure default): reported as before", [g.small for g in res] == [False], str(res))
+    w = GameWatcher(DIRS)
+    check("the watcher uses the module floor and wait by default",
+          w.min_ram_mb == game_watch.GAME_MIN_RAM_MB and w.qualify_s == game_watch.QUALIFY_S)
+    real = game_watch.take_snapshot
+    procs: list = []
+    try:
+        game_watch.take_snapshot = lambda: [dict(p) for p in procs]  # type: ignore[assignment]
+        alerts: list[GameStart] = []
+        w = GameWatcher(DIRS, on_game=alerts.append, min_age_s=0.0, min_ram_mb=400.0, qualify_s=30.0)
+        w._session_ok = lambda pid: True
+        procs[:] = [fp(9, r"C:\Windows\explorer.exe")]
+        w.arm()
+        w._tick()
+        loading = fp(10, STEAM + r"\Slow\slow.exe", ram=150)
+        loading["create_time"] = w._arm_time + 0.001
+        time.sleep(0.01)
+        procs.append(loading)
+        w._tick()
+        check("watcher: a game still small is not reported yet", alerts == [], str(alerts))
+        loading["ram_mb"] = 2500
+        w._tick()
+        check("watcher: reported once it holds the floor", [(g.title, g.small) for g in alerts] == [("Slow", False)],
+              str(alerts))
+    finally:
+        game_watch.take_snapshot = real  # type: ignore[assignment]
+
+
+def test_seen_running() -> None:
+    section("1f. seen_running(): is the alert's game / app still there? (last pass only, no scan)")
+    real = game_watch.take_snapshot
+    procs: list = []
+    calls: list[int] = []
+    try:
+        game_watch.take_snapshot = lambda: calls.append(1) or [dict(p) for p in procs]  # type: ignore[assignment]
+        w = GameWatcher(DIRS, min_age_s=0.0, min_ram_mb=0.0)
+        w._session_ok = lambda pid: True
+        g = GameStart(name="hades.exe", title="Hades", pid=10, create_time=NOW - 10, exe=STEAM + r"\Hades\Hades.exe",
+                      ram_mb=900.0)
+        check("no pass yet -> unknown", w.seen_running(g) is None)
+        procs[:] = [fp(10, g.exe)]
+        w.arm()
+        w._tick()
+        n = len(calls)
+        check("its own process alive -> running", w.seen_running(g) is True)
+        check("seen_running takes no snapshot", len(calls) == n)
+        procs[:] = [fp(11, STEAM + r"\Hades\x64\Hades2.exe")]
+        w._tick()
+        check("another process of the same install (a relaunch) -> running", w.seen_running(g) is True)
+        procs[:] = [fp(12, r"C:\Windows\explorer.exe"), fp(10, r"C:\Other\reused.exe", age=1)]
+        w._tick()
+        check("gone (its pid reused by another start) -> not running", w.seen_running(g) is False)
+        rep = types.SimpleNamespace(pid=700, create_time=NOW - 50, exe=r"C:\B\blender.exe",
+                                    members=frozenset({(700, NOW - 50), (701, NOW - 49)}))
+        procs[:] = [fp(12, r"C:\Windows\explorer.exe"), {"pid": 701, "name": "b.exe", "exe": r"C:\B\b.exe",
+                                                          "create_time": NOW - 49}]
+        w._tick()
+        check("memory report: a recorded member alive -> running", w.seen_running(rep) is True)
+        procs[:] = [fp(12, r"C:\Windows\explorer.exe")]
+        w._tick()
+        check("memory report: none left -> not running", w.seen_running(rep) is False)
+        check("nothing to check -> unknown", w.seen_running(types.SimpleNamespace(title="x")) is None)
+        check("a stale pass -> unknown", w.seen_running(g, max_age_s=-1.0) is None)
+    finally:
+        game_watch.take_snapshot = real  # type: ignore[assignment]
+
+
+def test_exclude_helpers() -> None:
+    section("1e. exclude_add / exclude_remove (the 'not a game' list)")
+    cfg = {"game_dirs": ["steamapps"], "game_exclude": ["Wallpaper64.exe"]}
+    out = game_watch.exclude_add(cfg, "ModTool.exe")
+    check("add: a copy with the name appended", out["game_exclude"] == ["Wallpaper64.exe", "ModTool.exe"]
+          and out["game_dirs"] == ["steamapps"], str(out))
+    check("add: the input config is not changed", cfg["game_exclude"] == ["Wallpaper64.exe"], str(cfg))
+    check("add: a path is cut to its file name",
+          game_watch.exclude_add({}, STEAM + r"\ModTool\ModTool.exe")["game_exclude"] == ["ModTool.exe"])
+    check("add: the same name in another spelling is not added twice",
+          game_watch.exclude_add(cfg, "WALLPAPER64")["game_exclude"] == ["Wallpaper64.exe"])
+    check("add: blank / None changes nothing",
+          game_watch.exclude_add(cfg, "  ")["game_exclude"] == ["Wallpaper64.exe"]
+          and game_watch.exclude_add(cfg, None)["game_exclude"] == ["Wallpaper64.exe"])  # type: ignore[arg-type]
+    check("add: a missing / broken list starts a new one",
+          game_watch.exclude_add({"game_exclude": "x"}, "a.exe")["game_exclude"] == ["a.exe"]
+          and game_watch.exclude_add({}, "a.exe")["game_exclude"] == ["a.exe"])
+    out = game_watch.exclude_remove({"game_exclude": ["ModTool.exe", "Other.exe", "MODTOOL"]}, "modtool")
+    check("remove: every spelling of the name goes, the rest stays", out["game_exclude"] == ["Other.exe"], str(out))
+    check("remove: a name not listed changes nothing",
+          game_watch.exclude_remove(cfg, "nope.exe")["game_exclude"] == ["Wallpaper64.exe"])
+    check("remove: blank changes nothing", game_watch.exclude_remove(cfg, "")["game_exclude"] == ["Wallpaper64.exe"])
+    added = game_watch.exclude_add(cfg, "ModTool.exe")
+    res = scan_once(set(), DIRS, added["game_exclude"], NOW, 2.0, [fp(1, STEAM + r"\ModTool\modtool.exe")])
+    check("an added name is honoured by the scan", res == [], str(res))
+
 
 # ----------------------------------------------------------------------------------------- dummy processes
 
@@ -282,7 +495,9 @@ def test_real_thread() -> None:
     except psutil.Error as exc:
         check("dummy game runs from the test game folder", False, repr(exc))
     time.sleep(1.0)
-    w = GameWatcher([TEST_DIR], game_exclude=["excluded.exe"], interval_s=0.4, on_game=on_game, min_age_s=1.5)
+    # min_ram_mb=0: the dummies are tiny interpreters; the RAM floor has its own checks in section 1d
+    w = GameWatcher([TEST_DIR], game_exclude=["excluded.exe"], interval_s=0.4, on_game=on_game, min_age_s=1.5,
+                    min_ram_mb=0.0)
     w.start()
     w.arm()
     time.sleep(0.2)
@@ -351,7 +566,8 @@ def test_real_scan_cost() -> None:
 def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="  log %(levelname)s %(message)s")
     try:
-        for fn in (test_pure, test_thread_lifecycle, test_real_thread, test_real_scan_cost):
+        for fn in (test_pure, test_failed_snapshot, test_live_settings, test_ram_floor, test_seen_running, test_exclude_helpers,
+                   test_thread_lifecycle, test_real_thread, test_real_scan_cost):
             try:
                 fn()
             except Exception:

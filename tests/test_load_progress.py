@@ -44,5 +44,34 @@ if real:
     ok = label == "Ready" and frac == 1.0
     fails += not ok
     print(f"[{'PASS' if ok else 'FAIL'}] real log {real[-1].name}: {label} {frac}")
+# PhaseTracker: a phase line that scrolled out of the 64 KB tail never sends the bar back
+tr = lp.PhaseTracker()
+full = "\n".join(LINES[:4])
+_l1, f1, d1 = tr.parse(full, 20, 60)
+scrolled = "\n".join(["[strata] still starting (40 s) - please wait ..."] * 50)   # the phase lines are gone
+l2, f2, d2 = tr.parse(scrolled, 24, 60)
+plain = lp.parse(scrolled, 24, 60)
+ok = (plain[0] == "Launching" and l2 == "Loading experts into RAM" and f2 >= f1 and f2 >= 0.25
+      and d2 == d1 == "about 45 GB")
+fails += not ok
+print(f"[{'PASS' if ok else 'FAIL'}] tracker keeps the furthest phase when its line scrolls out ({l2} {f2:.2f} {d2};"
+      f" stateless: {plain[0]})")
+l3, f3, _ = tr.parse("\n".join(LINES[:6]), 30, 60)
+ok = l3 == "Filling GPU cache" and f3 >= 0.78
+fails += not ok
+print(f"[{'PASS' if ok else 'FAIL'}] tracker still moves forward ({l3} {f3:.2f})")
+l4, f4, _ = tr.parse("\n".join(LINES[:2]), 1, 60)
+ok = l4 == "Starting engine" and f4 == 0.04
+fails += not ok
+print(f"[{'PASS' if ok else 'FAIL'}] a new load (elapsed back to the start) begins again ({l4} {f4:.2f})")
+tr.parse("\n".join(LINES[:5]), 5, 60)
+tr.reset()
+l5, _f5, _ = tr.parse("", 6, 60)
+ok = l5 == "Launching" and tr.best == -1
+fails += not ok
+print(f"[{'PASS' if ok else 'FAIL'}] reset() forgets the load ({l5})")
+ok = lp.phase_of("\n".join(LINES)) == (len(lp.PHASES) - 1, None) and lp.phase_of("") == (-1, None)
+fails += not ok
+print(f"[{'PASS' if ok else 'FAIL'}] phase_of: furthest phase index")
 print("RESULT:", "all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

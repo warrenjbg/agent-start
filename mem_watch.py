@@ -3,7 +3,9 @@
 While Strata is serving, two things are reported, each once per app, so the UI can offer (or do) the same safe
 turn-off it uses for games:
   * EVICTED (the firm rule): Strata's own memory in RAM fell below half of its peak, the memory it lost did not
-    come back as available memory (so it was taken, not given up by an unload), and a new app is running. Measured
+    come back as available memory (so it was taken, not given up by an unload), and a new app is running. "In RAM"
+    is the engine's PRIVATE working set: Windows may trim clean file-backed pages (llama.cpp's memory-mapped model
+    with full GPU offload) at any time and read them back from the model file; that is no eviction. Measured
     on a 64 GB PC: a game pushed a 49 GB model into the pagefile within ~10 s of starting, long before the game
     itself looked large. This fires after the fact - it rescues the PC and the app, not the loaded model.
   * PRESSURE: a NEW app (started after Strata became ready) holds a lot of RAM while the PC's available memory has
@@ -54,6 +56,10 @@ _MB = 1024.0 * 1024.0
 CT_TOLERANCE_S = 1.0             # psutil vs kernel create_time of the same process (measured: identical)
 MAX_GAP_S = 10.0                 # two observations further apart than this do not make a sustained period
 PROVIDER_REFRESH_S = 30.0        # how often the protected-pids provider (Strata's own pids) is asked again
+# When the engine is not found from exe paths and provider pids alone, the command lines of these processes are
+# read (Strata's server runs as "python serve\\server.py"): a few cached reads, never a read of every process.
+CMDLINE_CANDIDATES: frozenset[str] = frozenset({"python", "pythonw", "py"})
+CMDLINE_READS_PER_PASS = 8
 
 # ---------------------------------------------------------------------------------------------------- config
 
@@ -183,7 +189,7 @@ class MemState:
     arm_time: float
     baseline_avail_mb: float | None = None
     baseline_strata_mb: float | None = None
-    peak_strata_mb: float | None = None      # the most RAM Strata held since the baseline
+    peak_strata_mb: float | None = None      # the most RAM Strata held since the baseline (private working set)
     evict_since: float | None = None         # the eviction condition held since
     evict_last: float | None = None
     evict_reported: bool = False             # the eviction is reported once per arm (one cause is named)
@@ -227,10 +233,14 @@ def absorb_reported(state: MemState, apps: Iterable[AppView],
 
 
 def decide(state: MemState, apps: Iterable[AppView], now: float, avail_mb: float, total_mb: float,
-           cfg: MemConfig, *, strata_mb: float | None = None,
+           cfg: MemConfig, *, strata_mb: float | None = None, engine_private_mb: float | None = None,
            game_claimed: Callable[[str], bool] | Iterable[str] | None = None,
            max_gap_s: float = MAX_GAP_S) -> tuple[list[MemReport], MemState]:
     """Pure decision: which apps to report now. Never mutates `state`; returns (reports, new_state).
+
+    `now` drives the sustain timers only: pass a monotonic clock (time.monotonic()), so a wall-clock jump (time
+    sync, DST, the user changing the clock) neither fires nor resets a timer. Create times are compared with
+    state.arm_time, which is wall clock like them.
 
     An app is reported when, continuously for cfg.sustain_s (consecutive observations at most max_gap_s apart):
       * its root started after the arm moment (state.arm_time) - an app running before Strata was ready never
@@ -244,16 +254,21 @@ def decide(state: MemState, apps: Iterable[AppView], now: float, avail_mb: float
     Independently, the largest such new app (>= cfg.evict_app_mb) is reported with reason "evicted" when, for
     cfg.evict_sustain_s, Strata's RAM is below cfg.evict_pct of its peak AND less than half of the memory it lost
     is available (an unload returns its memory; an eviction does not).
+
+    strata_mb: the engine tree's whole working set (its growth is kept out of the available-RAM condition).
+    engine_private_mb: the tree's private working set, which the eviction rule judges (pages Windows can drop and
+    read back from a file are not the engine's own memory being pushed out); None = judge strata_mb (fakes).
     """
     st = state.copy()
     apps = list(apps)
+    resident = strata_mb if engine_private_mb is None else engine_private_mb
     if st.baseline_avail_mb is None:
         st.baseline_avail_mb = float(avail_mb)
         st.baseline_strata_mb = strata_mb
-        st.peak_strata_mb = strata_mb
+        st.peak_strata_mb = resident
         return [], st
     absorb_reported(st, apps, game_claimed)
-    evicted_reports = _decide_evicted(st, apps, now, float(avail_mb), cfg, strata_mb, max_gap_s)
+    evicted_reports = _decide_evicted(st, apps, now, float(avail_mb), cfg, resident, max_gap_s)
     eff = float(avail_mb)
     if strata_mb is not None and st.baseline_strata_mb is not None:
         eff += max(0.0, float(strata_mb) - float(st.baseline_strata_mb))
@@ -373,9 +388,9 @@ def _engine_owned(info: ProcInfo, ctx: GraphContext) -> bool:
         return builtin
 
 
-def strata_mb(procs: Mapping[int, ProcInfo], ctx: GraphContext) -> float | None:
-    """RAM of Strata's own processes (server.py processes, exes under strata_dir, provider pids, + descendants);
-    None when none is found. Used only to keep Strata's own growth out of the available-RAM condition."""
+def engine_tree(procs: Mapping[int, ProcInfo], ctx: GraphContext) -> set[int] | None:
+    """Pids of the engine's own processes (server.py processes, exes under strata_dir / the engine's rule, provider
+    pids, + descendants); None when none is found."""
     pmap = dict(procs)
     seeds = {pid for pid, i in pmap.items() if _engine_owned(i, ctx)}
     seeds |= {p for p in ctx.extra_hard_pids if p in pmap}
@@ -385,7 +400,33 @@ def strata_mb(procs: Mapping[int, ProcInfo], ctx: GraphContext) -> float | None:
     tree = set(seeds)
     for s in seeds:
         tree |= graph.descendants(s)
+    return tree
+
+
+def strata_mb(procs: Mapping[int, ProcInfo], ctx: GraphContext) -> float | None:
+    """Working set (RAM) of the engine's processes (engine_tree); None when none is found. Used to keep the
+    engine's own growth out of the available-RAM condition."""
+    tree = engine_tree(procs, ctx)
+    if tree is None:
+        return None
+    pmap = dict(procs)
     return sum(max(0, pmap[p].rss or 0) for p in tree) / _MB
+
+
+def private_mb(tree: Iterable[int] | None, procs: Mapping[int, ProcInfo], table: Mapping[int, SysProc] | None
+               ) -> float | None:
+    """Private working set of these processes, from the kernel table (only rows whose create_time matches the
+    snapshot's, like build_procinfos); None when there is no tree or no table."""
+    if tree is None or table is None:
+        return None
+    total = 0
+    for pid in tree:
+        info, row = procs.get(pid), table.get(pid)
+        if info is None or row is None or info.create_time is None or row.create_time is None:
+            continue
+        if abs(row.create_time - info.create_time) <= CT_TOLERANCE_S:
+            total += max(0, int(row.wset_private))
+    return total / _MB
 
 
 def evaluate(state: MemState, procs: Mapping[int, ProcInfo], ctx: GraphContext, now: float, avail_mb: float,
@@ -403,6 +444,8 @@ class SysProc(NamedTuple):
     create_time: float | None
     session_id: int
     wset: int                    # working set, bytes (== psutil memory_info().rss on Windows)
+    wset_private: int = 0        # private working set, bytes: the part only this process holds and Windows
+                                 # cannot drop without writing it to the pagefile (mapped files excluded)
 
 
 def graph_context(cfg: Mapping | None, *, self_pid: int | None, extra_hard_pids: Iterable[int] = (),
@@ -478,6 +521,7 @@ _SPI = 5
 _STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
 _EPOCH_DELTA_S = 11644473600.0
 _OFF_NEXT, _OFF_CT, _OFF_PID, _OFF_PPID, _OFF_SID, _OFF_WSET = 0, 32, 80, 88, 100, 144
+_OFF_WSET_PRIVATE = 8            # WorkingSetPrivateSize (LARGE_INTEGER), Windows 7 and later
 _ntq: Callable | None = None
 _ntq_size = 1 << 20
 
@@ -527,7 +571,8 @@ def system_process_table() -> dict[int, SysProc] | None:
             out[int(pid)] = SysProc(ppid=int(u64.unpack_from(raw, off + _OFF_PPID)[0]),
                                     create_time=(ct100 / 1e7 - _EPOCH_DELTA_S) if ct100 > 0 else None,
                                     session_id=int(u32.unpack_from(raw, off + _OFF_SID)[0]),
-                                    wset=int(u64.unpack_from(raw, off + _OFF_WSET)[0]))
+                                    wset=int(u64.unpack_from(raw, off + _OFF_WSET)[0]),
+                                    wset_private=max(0, int(i64.unpack_from(raw, off + _OFF_WSET_PRIVATE)[0])))
             if nxt == 0:
                 break
             off += nxt
@@ -535,6 +580,19 @@ def system_process_table() -> dict[int, SysProc] | None:
     except Exception as exc:  # never raise into the watcher
         log.debug("mem_watch: process table failed: %s", exc)
         return None
+
+
+def _read_cmdline(info: ProcInfo) -> list[str] | None:
+    """One process's command line through its psutil handle (as the detector reads it); None when unreadable or
+    there is no handle (fakes). Only handed to the engine's protection rule: never logged, never run."""
+    proc = info.proc
+    if proc is None:
+        return None
+    try:
+        cmd = proc.cmdline()
+    except Exception:  # noqa: BLE001 - psutil.Error / OSError: unreadable = not known
+        return None
+    return [str(c) for c in cmd] if isinstance(cmd, (list, tuple)) else None
 
 
 def _avail_total_mb() -> tuple[float, float]:
@@ -574,11 +632,13 @@ class MemWatcher:
         self._state: MemState | None = None
         self._given_baseline: float | None = None
         self._watcher: GameWatcher | None = None
-        self._pass: tuple | None = None          # (gen, apps, strata_mb) between begin() and decide()
+        self._pass: tuple | None = None          # (gen, apps, strata_mb, private_mb) between begin() and decide()
         self._deliver_gen = -1                   # the arm generation decide() last produced reports for
         self._provider_pids: set[int] = set()
         self._provider_at = -math.inf
         self._warned_table = False
+        self._cmdlines: dict[tuple[int, float], list[str] | None] = {}   # (pid, create_time) -> cmdline read
+        self._engine_missing_logged = False      # "engine not found" said once per arm
         self.last_scan_ms: float | None = None
         self.last_floor_mb: float | None = None
         self.last_avail_mb: float | None = None
@@ -612,6 +672,7 @@ class MemWatcher:
             self._given_baseline = b
             self._pass = None
             self._provider_at = -math.inf
+            self._engine_missing_logged = False
         w = self._watcher
         if w is not None:
             w.co_armed()
@@ -678,8 +739,21 @@ class MemWatcher:
         else:
             ctx = graph_context(cfg, self_pid=self.self_pid, extra_hard_pids=self._extra_pids(), session_ok=session_ok,
                                 engine_protects=self._engine_protects)
+        tree = engine_tree(pinfos, ctx)
+        if tree is None:
+            # build_procinfos has no command lines; an engine known only by its command line (Strata's server.py
+            # outside strata_dir, provider pids unavailable) needs them, or the eviction rule is silently off
+            filled = self._with_cmdlines(pinfos)
+            if filled is not pinfos:
+                pinfos = filled
+                tree = engine_tree(pinfos, ctx)
+        if tree is None and not self._engine_missing_logged:
+            self._engine_missing_logged = True
+            log.info("mem_watch: the engine's processes were not found; the 'pushed out of RAM' rule waits until "
+                     "they are (the low-memory rule still runs)")
         apps = group_apps(pinfos, ctx)
-        smb = strata_mb(pinfos, ctx)
+        smb = None if tree is None else sum(max(0, pinfos[p].rss or 0) for p in tree) / _MB
+        pmb = private_mb(tree, pinfos, table)
         keys: set[str] = set()
         probe = st.copy()
         w = self._watcher
@@ -689,8 +763,33 @@ class MemWatcher:
             w.claim_game_keys(keys)
         with self._lock:
             if self._gen == gen:
-                self._pass = (gen, apps, smb)
+                self._pass = (gen, apps, smb, pmb)
         self.last_scan_ms = (time.perf_counter() - t0) * 1000.0
+
+    def _with_cmdlines(self, pinfos: dict[int, ProcInfo]) -> dict[int, ProcInfo]:
+        """pinfos with the command lines of the CMDLINE_CANDIDATES processes filled in (cached per (pid,
+        create_time), at most CMDLINE_READS_PER_PASS new reads per pass). The same dict when nothing was added."""
+        out: dict[int, ProcInfo] | None = None
+        reads = 0
+        live: set[tuple[int, float]] = set()
+        for pid, info in pinfos.items():
+            if info.cmdline is not None or info.create_time is None or norm(info.name) not in CMDLINE_CANDIDATES:
+                continue
+            key = (pid, float(info.create_time))
+            live.add(key)
+            if key not in self._cmdlines:
+                if reads >= CMDLINE_READS_PER_PASS:
+                    continue
+                reads += 1
+                self._cmdlines[key] = _read_cmdline(info)
+            cmd = self._cmdlines.get(key)
+            if cmd:
+                if out is None:
+                    out = dict(pinfos)
+                out[pid] = dataclasses.replace(info, cmdline=list(cmd))
+        for k in [k for k in self._cmdlines if k not in live]:
+            self._cmdlines.pop(k, None)                  # processes gone: forget their command lines
+        return pinfos if out is None else out
 
     def decide(self, now: float) -> list[MemReport]:
         """Run the pure decision on the apps from begin() (after the game check claimed its games)."""
@@ -705,7 +804,7 @@ class MemWatcher:
                 st = st.copy()
                 st.baseline_avail_mb = self._given_baseline
                 st.baseline_strata_mb = p[2]
-        _gen, apps, smb = p
+        _gen, apps, smb, pmb = p
         try:
             avail, total = self._avail_fn()
         except Exception:  # noqa: BLE001
@@ -714,7 +813,7 @@ class MemWatcher:
         mc = MemConfig.from_config(self._config())
         w = self._watcher
         first = st.baseline_avail_mb is None
-        reports, new = decide(st, apps, now, avail, total, mc, strata_mb=smb,
+        reports, new = decide(st, apps, now, avail, total, mc, strata_mb=smb, engine_private_mb=pmb,
                               game_claimed=w.game_key_claimed if w is not None else None)
         with self._lock:
             if self._gen != gen or not self._armed:
@@ -722,8 +821,8 @@ class MemWatcher:
             self._state = new
             self._deliver_gen = gen
         if first:
-            log.info("mem_watch: baseline %.0f MB available (Strata %s MB, %.0f MB total)", avail,
-                     "?" if smb is None else f"{smb:.0f}", total)
+            log.info("mem_watch: baseline %.0f MB available (engine %s MB, %s MB private; %.0f MB total)", avail,
+                     "?" if smb is None else f"{smb:.0f}", "?" if pmb is None else f"{pmb:.0f}", total)
         self.last_avail_mb = avail
         self.last_floor_mb = floor_mb(new.baseline_avail_mb or 0.0, total, mc)
         if self.last_scan_ms is not None:
