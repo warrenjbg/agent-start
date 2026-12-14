@@ -1167,6 +1167,19 @@ end;
 """
 
 
+def test_installer_per_user():
+    section("the shipped installer stays per-user (launch_installer's reopen-by-path window relies on it)")
+    iss = (ROOT / "installer" / "AgentStart.iss").read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in iss.splitlines() if ln.strip() and not ln.lstrip().startswith(";")]
+    priv = [ln for ln in lines if ln.lower().startswith("privilegesrequired")]
+    check("exactly one PrivilegesRequired line, 'lowest', and no PrivilegesRequiredOverridesAllowed (a /ALLUSERS "
+          "switch would make the installer per-machine)",
+          [ln.replace(" ", "").lower() for ln in priv] == ["privilegesrequired=lowest"], repr(priv))
+    doc = updater.launch_installer.__doc__ or ""
+    check("launch_installer's docstring names the reopen-by-path window and the per-user condition",
+          "reopens the installer by path" in doc and "PrivilegesRequired=lowest" in doc, doc[-200:])
+
+
 def test_real_inno():
     section("REAL tiny Inno Setup installer via launch_installer (/DIR + /LOG with spaces, handle held)")
     if os.environ.get("AGENTSTART_TEST_NO_INNO") == "1":
@@ -1309,7 +1322,8 @@ def main() -> int:
     update_sig.PUBLIC_KEYS = ()                  # everything below except test_signature: a build without keys
     try:
         for fn in (test_versions, test_due, test_url_ok, lambda: test_check(base), lambda: test_download(base),
-                   lambda: test_signature(base), test_cleanup, test_default_dir, test_launch, test_real_inno):
+                   lambda: test_signature(base), test_cleanup, test_default_dir, test_launch,
+                   test_installer_per_user, test_real_inno):
             try:
                 fn()
             except Exception:

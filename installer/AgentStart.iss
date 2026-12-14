@@ -16,6 +16,10 @@ DisableProgramGroupPage=yes
 ; Same AppId as the old "Hermes Controller": upgrading replaces it. New folder + shortcuts, old ones removed below.
 UsePreviousAppDir=no
 UsePreviousGroup=no
+; Must stay per-user (and without PrivilegesRequiredOverridesAllowed). The in-app update hashes this installer in
+; %LOCALAPPDATA%\AgentStart\updates and starts it, but Inno's setup.tmp reopens the file by path afterwards; that
+; is harmless only while Setup runs with the user's own rights. Per-machine would need another update design (see
+; updater.launch_installer). tests\test_updater.py checks this line.
 PrivilegesRequired=lowest
 OutputDir=..\dist
 OutputBaseFilename=AgentStart-Setup-{#AppVersion}

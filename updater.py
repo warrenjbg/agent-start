@@ -9,7 +9,10 @@ Stdlib only. Policy:
     deadline, and are only written inside dest_dir as <asset_name>.part (opened exclusively), then renamed
     after size + sha256 have been verified. One download at a time per process.
   * launch_installer() opens the installer with a share mode that denies writes/deletes, re-hashes it
-    through that handle and starts it while the handle is still held (no verify -> swap -> run window).
+    through that handle and starts it while the handle is still held. That closes the window between the hash
+    and the start of the process, NOT every window: Inno Setup's stub unpacks setup.tmp, which opens the
+    installer again BY PATH to read its data after our handle is closed. See launch_installer() for why that
+    is acceptable only for a per-user install from a per-user folder.
 
 check() / check_latest() / cleanup_old() never raise; download() / launch_installer() raise UpdateError on
 any refusal or failure.
@@ -657,7 +660,21 @@ def launch_installer(path: str, sha256: str, dest_dir: str | None = None, instal
     Refuses anything that is not <dest_dir>/AgentStart-Setup-<ver>.exe, then opens it denying writes and
     deletes, re-hashes it through that handle against `sha256` (required), and starts it while still
     holding the handle. argv:
-      [exe, /SILENT, /SUPPRESSMSGBOXES, /NORESTART, /RELAUNCH=1, (/WAITPID=n), (/DIR=install_dir), (/LOG=log_path)]"""
+      [exe, /SILENT, /SUPPRESSMSGBOXES, /NORESTART, /RELAUNCH=1, (/WAITPID=n), (/DIR=install_dir), (/LOG=log_path)]
+
+    What the held handle does NOT cover: the process starts from the verified bytes, but Inno Setup's stub then
+    extracts setup.tmp to %TEMP% and setup.tmp reopens the installer by path (/SL5=...) to read the packed files.
+    By then this function has returned and closed the handle, so whoever can write to dest_dir could swap the
+    file between our hash and that reopen (a running .exe cannot be written, but it can be renamed away).
+    This is acceptable ONLY because nobody who can do that gains anything:
+      * the installer is per-user (installer/AgentStart.iss: PrivilegesRequired=lowest, no
+        PrivilegesRequiredOverridesAllowed), so it runs with the user's own rights and no UAC prompt - a swapped
+        installer can do nothing the swapper could not already do as this user;
+      * dest_dir defaults to %LOCALAPPDATA%/AgentStart/updates, inside the user's profile, which other
+        (non-admin) users cannot write to.
+    If the installer is ever made per-machine (admin, UAC), this window becomes a privilege escalation: verify
+    and run from a folder only admins can write, or have the elevated side re-verify before reading.
+    tests/test_updater.py fails when the .iss stops being per-user."""
     want = sha256.lower() if isinstance(sha256, str) else None
     if want is None or not _SHA_RE.match(want):
         raise UpdateError("launch_installer needs the expected sha256")
