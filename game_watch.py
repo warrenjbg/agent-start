@@ -32,6 +32,7 @@ log = logging.getLogger("agent_start")
 
 _MB = 1024.0 * 1024.0
 _ITER_ATTRS = ["pid", "name", "exe", "create_time"]
+_CT_TOLERANCE_S = 1.0            # (pid, create_time) match: psutil create_time jitter of the same process
 
 # Launchers, store clients and helpers that live inside game dirs but are not "the user started a game".
 # (A game they then launch lives in its own install folder and alerts normally.)
@@ -253,7 +254,7 @@ def scan_once(baseline_keys: Iterable[str], game_dirs: list[str], game_exclude: 
               now: float, min_age_s: float, procs: Iterable | None = None, *,
               session_ok: Callable[[int], bool] | None = None,
               pending: list | None = None, arm_time: float | None = None,
-              min_ram_mb: float = 0.0, qualify_s: float = 0.0) -> list[GameStart]:
+              min_ram_mb: float = 0.0, qualify_s: float = 0.0, present: set | None = None) -> list[GameStart]:
     """Games to report now: one GameStart per install key not in baseline_keys whose earliest live process
     is at least min_age_s old (now - create_time). Pure for fake procs (dicts with pid/name/exe/create_time
     and optional 'ram_mb' / 'proc').
@@ -269,6 +270,8 @@ def scan_once(baseline_keys: Iterable[str], game_dirs: list[str], game_exclude: 
     * Entries with a 'proc' (psutil.Process) are re-checked: if it died (NoSuchProcess) it is not reported;
       ram_mb comes from its RSS. Plain dicts use their 'ram_mb' (default 0).
     * If `pending` is a list, the keys of candidates that are still too young are appended to it.
+    * If `present` is a set, the install key of every game process in this snapshot is added to it (baseline
+      ones too): what is running now, for GameWatcher.seen_running.
     Sorted by create_time. The caller adds the reported keys to its baseline (once per install per arm).
     """
     if procs is None:
@@ -278,6 +281,8 @@ def scan_once(baseline_keys: Iterable[str], game_dirs: list[str], game_exclude: 
     base = set(baseline_keys or ())
     groups: dict[str, list[tuple[dict, str]]] = {}
     for info, key, title in _game_procs(procs, list(game_dirs or []), _exclusions(game_exclude), session_ok):
+        if present is not None:
+            present.add(key)
         if key in base:
             continue
         groups.setdefault(key, []).append((info, title))
@@ -392,6 +397,9 @@ class GameWatcher:
         self._gen = 0                       # bumped by every arm()/disarm()
         self._arm_time = 0.0
         self._seen: set[str] | None = None  # baseline + reported keys for the current arm (None = no baseline yet)
+        # the last good pass, for seen_running(): (monotonic time, {pid: create_time}, install keys present - None
+        # when the game check did not run -, the game dirs it used)
+        self._last: tuple[float, dict[int, float], set[str] | None, list[str]] | None = None
         self._session_ok = current_session_filter()
         self.last_scan_ms: float | None = None
         self.scans = 0
@@ -459,6 +467,45 @@ class GameWatcher:
         if was:
             log.info("game_watch: disarmed")
 
+    def seen_running(self, src: Any, max_age_s: float | None = None) -> bool | None:
+        """Was the game / app `src` still running at the last pass? Reads only what that pass recorded (no process
+        scan, O(size of src): safe on the Tk thread).
+
+        src: a GameStart (its install - any of its game processes - or its own process) or a MemReport (its root
+        or any recorded (pid, create_time) member; a reused pid never counts). True / False, or None when there
+        is no pass younger than max_age_s (default: three intervals, at least 10 s) or src names nothing to
+        check."""
+        with self._lock:
+            last = self._last
+        if last is None:
+            return None
+        at, alive, present, dirs = last
+        limit = max(10.0, 3.0 * self.interval_s) if max_age_s is None else float(max_age_s)
+        if time.monotonic() - at > limit:
+            return None
+        wanted: list[tuple[int, float]] = []
+        for m in [(getattr(src, "pid", None), getattr(src, "create_time", None)),
+                  *list(getattr(src, "members", None) or ())]:
+            try:
+                pid, ct = m
+            except (TypeError, ValueError):
+                continue
+            if isinstance(pid, int) and isinstance(ct, (int, float)) and not isinstance(ct, bool):
+                wanted.append((pid, float(ct)))
+        checked = bool(wanted)
+        for pid, ct in wanted:
+            seen = alive.get(pid)
+            if seen is not None and abs(seen - ct) <= _CT_TOLERANCE_S:
+                return True
+        exe = getattr(src, "exe", None)
+        if present is not None and exe:
+            inst = install_of(str(exe), dirs)
+            if inst is not None:
+                checked = True
+                if inst[0] in present:
+                    return True
+        return False if checked else None
+
     # ---- co-scanner support --------------------------------------------------------------------------
 
     def _co_on(self) -> bool:
@@ -523,7 +570,10 @@ class GameWatcher:
                 log.exception("game_watch: co-scanner pass failed")
         pending: list[str] = []
         games: list[GameStart] = []
+        present: set[str] | None = None
+        dirs: list[str] = []
         if games_on:
+            present = set()
             dirs, excl = self.game_dirs, self.game_exclude     # read live, once per pass
             if seen is None:
                 seen = baseline_keys(dirs, excl, before=arm_time, procs=procs,
@@ -535,7 +585,7 @@ class GameWatcher:
                 log.info("game_watch: baseline %d game install(s)", len(seen))
             found = scan_once(seen, dirs, excl, time.time(), self.min_age_s, procs,
                               session_ok=self._session_ok, pending=pending, arm_time=arm_time,
-                              min_ram_mb=self.min_ram_mb, qualify_s=self.qualify_s)
+                              min_ram_mb=self.min_ram_mb, qualify_s=self.qualify_s, present=present)
             for g in found:
                 key = install_of(g.exe, dirs)
                 with self._lock:
@@ -557,6 +607,13 @@ class GameWatcher:
                 reports = list(co.decide(time.monotonic()))   # after the game claims; monotonic: timers only
             except Exception:
                 log.exception("game_watch: co-scanner decision failed")
+        alive: dict[int, float] = {}
+        for p in procs:
+            pid, ct = p.get("pid"), p.get("create_time")
+            if isinstance(pid, int) and isinstance(ct, (int, float)) and not isinstance(ct, bool):
+                alive[pid] = float(ct)
+        with self._lock:
+            self._last = (time.monotonic(), alive, present, list(dirs))
         self.last_scan_ms = (time.perf_counter() - t0) * 1000.0
         self.scans += 1
         for g in games:

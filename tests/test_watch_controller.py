@@ -112,8 +112,156 @@ def t_small_game() -> None:
     check(not h.toasts and not h.stops, "do nothing: unchanged")
 
 
+# ------------------------------------------------------------------------------------------------ held-back alerts
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 5000.0
+
+    def monotonic(self) -> float:
+        return self.t
+
+
+class FakeGames:
+    """game_watch.GameWatcher as the controller reads it: seen_running(src) from the last pass."""
+
+    def __init__(self, running: Any = True) -> None:
+        self.running = running
+        self.asked: list = []
+
+    def seen_running(self, src: Any) -> Any:
+        self.asked.append(src)
+        return self.running
+
+
+def mem_report(title: str = "Blender", ram: float = 6349.0) -> SimpleNamespace:
+    return SimpleNamespace(title=title, name="blender.exe", pid=700, create_time=900.0, exe=r"C:\B\blender.exe",
+                           ram_mb=ram, members=frozenset({(700, 900.0), (701, 901.0)}), why=lambda: "why")
+
+
+def t_queued() -> None:
+    real_time = wc.time
+    clock = Clock()
+    wc.time = clock  # type: ignore[assignment]
+    try:
+        # 1. a game during the load, closed before the model is ready: no stop (the reported bug)
+        c, h = make("ask")
+        c.games = FakeGames(running=False)
+        h.state, h.phase = "STARTING", "server"
+        c.on_game_started("Hades", 3000.0, game())
+        check(c.game_queued == ("Hades", 3000.0), "a game during the load is held back (compares as its pair)",
+              str(c.game_queued))
+        clock.t += 90.0
+        h.state = "ACTIVE"
+        c.deliver_queued()
+        check(not h.toasts and not h.stops and c.game_queued is None, "...the game closed meanwhile: dropped, no "
+              "toast, no stop", f"{h.toasts} {h.stops}")
+        c, h = make("off")
+        c.games = FakeGames(running=False)
+        h.blocked = True
+        c.on_game_started("Hades", 3000.0, game())
+        h.blocked = False
+        clock.t += 5.0
+        c.deliver_queued()
+        check(not h.stops, "off: a game closed while a dialog was open never turns the engine off", str(h.stops))
+        # 2. still running after a long load: delivered, whatever the age
+        c, h = make("off")
+        c.games = FakeGames(running=True)
+        h.state, h.phase = "STARTING", "sweep"
+        c.on_game_started("Hades", 3000.0, game())
+        clock.t += 180.0
+        h.state = "ACTIVE"
+        c.deliver_queued()
+        check(h.stops == [("Hades", "game")], "a game still running after a 3-minute load: turned off as set",
+              str(h.stops))
+        check(c.games.asked and c.games.asked[0].title == "Hades", "...checked through the watcher's last pass")
+        # 3. another start meanwhile: dropped
+        c, h = make("off")
+        c.games = FakeGames(running=True)
+        h.blocked = True
+        c.on_game_started("Hades", 3000.0, game())
+        h.blocked = False
+        h.token += 1
+        c.deliver_queued()
+        check(not h.stops, "an alert from an earlier start is dropped", str(h.stops))
+        # 4. nothing to re-check: only within QUEUED_MAX_AGE_S
+        c, h = make("off")
+        c.games = FakeGames(running=None)
+        h.blocked = True
+        c.on_game_started("Hades", 3000.0, game())
+        h.blocked = False
+        clock.t += wc.QUEUED_MAX_AGE_S + 1
+        c.deliver_queued()
+        check(not h.stops, "cannot be re-checked and older than the limit: dropped", str(h.stops))
+        c, h = make("off")
+        h.blocked = True
+        c.on_game_started("Hades", 1.0)
+        h.blocked = False
+        clock.t += 10.0
+        c.deliver_queued()
+        check(h.stops == [("Hades", "game")], "no source, fresh: delivered as before", str(h.stops))
+        c, h = make("off")
+        h.blocked = True
+        c.on_game_started("Hades", 1.0)
+        h.blocked = False
+        clock.t += wc.QUEUED_MAX_AGE_S + 1
+        c.deliver_queued()
+        check(not h.stops, "no source, stale: dropped", str(h.stops))
+        # 5. memory alerts keep their RAM figure and source
+        c, h = make("off", "ask")
+        c.games = FakeGames(running=True)
+        h.blocked = True
+        c.on_memory_app("Blender", 6349.0, "why", mem_report())
+        check(c.mem_queued == ("Blender", 6349.0), "a memory alert held back keeps its RAM", str(c.mem_queued))
+        h.blocked = False
+        clock.t += 5.0
+        c.deliver_queued()
+        check(len(h.toasts) == 1 and "6.2 GB" in h.toasts[0][1] and "0.0 GB" not in h.toasts[0][1],
+              "...and the late toast names the real figure", str(h.toasts))
+        c, h = make("off", "off")
+        h.blocked = True
+        c.stop_for("Blender", "memory", 6349.0, mem_report())
+        check(c.mem_queued == ("Blender", 6349.0) and c.game_queued is None,
+              "a blocked memory stop keeps its RAM and its own setting", str(c.mem_queued))
+        # 6. memory: closed meanwhile, or too old even though it still runs
+        c, h = make("off", "off")
+        c.games = FakeGames(running=False)
+        h.blocked = True
+        c.on_memory_app("Blender", 6349.0, "why", mem_report())
+        h.blocked = False
+        c.deliver_queued()
+        check(not h.stops, "a memory app closed meanwhile: dropped", str(h.stops))
+        c, h = make("off", "off")
+        c.games = FakeGames(running=True)
+        h.blocked = True
+        c.on_memory_app("Blender", 6349.0, "why", mem_report())
+        h.blocked = False
+        clock.t += wc.QUEUED_MAX_AGE_S + 1
+        c.deliver_queued()
+        check(not h.stops, "a memory alert older than the limit: dropped even though the app still runs",
+              str(h.stops))
+        c, h = make("off", "off")
+        c.games = FakeGames(running=True)
+        h.blocked = True
+        c.on_memory_app("Blender", 6349.0, "why", mem_report())
+        h.blocked = False
+        clock.t += 20.0
+        c.deliver_queued()
+        check(h.stops == [("Blender", "memory")], "a fresh memory alert, app still running: delivered", str(h.stops))
+        # 7. a pair set by hand (tests of the app) still works
+        c, h = make("off")
+        c.game_queued = ("Doom", 0.0)
+        c.deliver_queued()
+        check(h.stops == [("Doom", "game")], "a plain (title, ram) pair is delivered as before", str(h.stops))
+        q = wc.Queued("X", 2.5, 1.0, 3, None, "w")
+        check(q == ("X", 2.5) and q.title == "X" and q.ram_mb == 2.5 and q.token == 3 and q.why == "w",
+              "Queued: the pair plus its fields")
+    finally:
+        wc.time = real_time  # type: ignore[assignment]
+
+
 def main() -> int:
-    for fn in (t_small_game,):
+    for fn in (t_small_game, t_queued):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

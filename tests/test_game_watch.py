@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import traceback
+import types
 import uuid
 from pathlib import Path
 
@@ -302,6 +303,45 @@ def test_ram_floor() -> None:
         game_watch.take_snapshot = real  # type: ignore[assignment]
 
 
+def test_seen_running() -> None:
+    section("1f. seen_running(): is the alert's game / app still there? (last pass only, no scan)")
+    real = game_watch.take_snapshot
+    procs: list = []
+    calls: list[int] = []
+    try:
+        game_watch.take_snapshot = lambda: calls.append(1) or [dict(p) for p in procs]  # type: ignore[assignment]
+        w = GameWatcher(DIRS, min_age_s=0.0, min_ram_mb=0.0)
+        w._session_ok = lambda pid: True
+        g = GameStart(name="hades.exe", title="Hades", pid=10, create_time=NOW - 10, exe=STEAM + r"\Hades\Hades.exe",
+                      ram_mb=900.0)
+        check("no pass yet -> unknown", w.seen_running(g) is None)
+        procs[:] = [fp(10, g.exe)]
+        w.arm()
+        w._tick()
+        n = len(calls)
+        check("its own process alive -> running", w.seen_running(g) is True)
+        check("seen_running takes no snapshot", len(calls) == n)
+        procs[:] = [fp(11, STEAM + r"\Hades\x64\Hades2.exe")]
+        w._tick()
+        check("another process of the same install (a relaunch) -> running", w.seen_running(g) is True)
+        procs[:] = [fp(12, r"C:\Windows\explorer.exe"), fp(10, r"C:\Other\reused.exe", age=1)]
+        w._tick()
+        check("gone (its pid reused by another start) -> not running", w.seen_running(g) is False)
+        rep = types.SimpleNamespace(pid=700, create_time=NOW - 50, exe=r"C:\B\blender.exe",
+                                    members=frozenset({(700, NOW - 50), (701, NOW - 49)}))
+        procs[:] = [fp(12, r"C:\Windows\explorer.exe"), {"pid": 701, "name": "b.exe", "exe": r"C:\B\b.exe",
+                                                          "create_time": NOW - 49}]
+        w._tick()
+        check("memory report: a recorded member alive -> running", w.seen_running(rep) is True)
+        procs[:] = [fp(12, r"C:\Windows\explorer.exe")]
+        w._tick()
+        check("memory report: none left -> not running", w.seen_running(rep) is False)
+        check("nothing to check -> unknown", w.seen_running(types.SimpleNamespace(title="x")) is None)
+        check("a stale pass -> unknown", w.seen_running(g, max_age_s=-1.0) is None)
+    finally:
+        game_watch.take_snapshot = real  # type: ignore[assignment]
+
+
 def test_exclude_helpers() -> None:
     section("1e. exclude_add / exclude_remove (the 'not a game' list)")
     cfg = {"game_dirs": ["steamapps"], "game_exclude": ["Wallpaper64.exe"]}
@@ -526,7 +566,7 @@ def test_real_scan_cost() -> None:
 def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="  log %(levelname)s %(message)s")
     try:
-        for fn in (test_pure, test_failed_snapshot, test_live_settings, test_ram_floor, test_exclude_helpers,
+        for fn in (test_pure, test_failed_snapshot, test_live_settings, test_ram_floor, test_seen_running, test_exclude_helpers,
                    test_thread_lifecycle, test_real_thread, test_real_scan_cost):
             try:
                 fn()
