@@ -55,7 +55,7 @@ class WatchHost:
     toast: Callable[[str, str, list], Any]        # toast(title, message, buttons)
     toast_buttons: Callable[[], bool]             # toast buttons work (installed app + protocol registered)
     save_state: Callable[[str, Any], Any]         # save_state(key, value) -> state.json, debounced
-    cfg: Callable[[], dict]                       # the live config dict
+    cfg: Callable[[], dict]                       # the live config dict (also read on the watcher threads)
     state: Callable[[], str]                      # "IDLE" | "STARTING" | "ACTIVE" | ...
     loaded: Callable[[], Any]                     # True / False / None: the model is loaded
     start_phase: Callable[[], Any]                # "server" while the engine process is loading
@@ -114,29 +114,36 @@ class WatchController:
         try:
             import game_watch
             post = h.post
-            cfg = h.cfg()
+
+            # The live config, read on the watcher threads on every pass (a plain dict read): Settings edits of the
+            # game folders, the "not a game" list and the protected list apply from the next pass.
+            def game_dirs() -> list:
+                return list(h.cfg().get("game_dirs") or [])
+
+            def game_exclude() -> list:
+                return list(h.cfg().get("game_exclude") or [])
+
             try:
                 # the memory check rides on the game watcher's thread and its one process snapshot per pass
                 import mem_watch
                 self.memwatch = mem_watch.MemWatcher(
-                    cfg,                               # the dict the detector reads: protected-list edits apply live
+                    h.cfg,                             # the dict the detector reads: protected-list edits apply live
                     on_app=lambda r: post(self.on_memory_app, r.title, r.ram_mb, r.why(), r),
                     protected_pids=h.protected_pids,
                     engine_protects=h.engine_protects)
             except Exception:  # noqa: BLE001
                 self.memwatch = None
                 log.exception("memory watcher unavailable")
-            self.games = game_watch.GameWatcher(list(cfg.get("game_dirs") or []),
-                                                list(cfg.get("game_exclude") or []),
+            self.games = game_watch.GameWatcher(game_dirs, game_exclude,
                                                 on_game=lambda g: post(self.on_game_started, g.title, g.ram_mb, g),
                                                 co_scan=self.memwatch)
             self.games.start()
             try:
                 import resume_watch
                 self.resume = resume_watch.ResumeWatcher(
-                    lambda: list(cfg.get("game_dirs") or []),
+                    game_dirs,
                     on_closed=lambda t, s: post(self.on_resume_closed, t, s),   # watcher thread: only post
-                    game_exclude=lambda: list(cfg.get("game_exclude") or []), cfg=cfg)
+                    game_exclude=game_exclude, cfg=h.cfg)
                 self.resume.start()
             except Exception:  # noqa: BLE001
                 self.resume = None

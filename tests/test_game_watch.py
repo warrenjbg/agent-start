@@ -212,6 +212,50 @@ def test_failed_snapshot() -> None:
           isinstance(game_watch.snapshot(), list))
 
 
+def test_live_settings() -> None:
+    section("1c. game folders and the 'not a game' list are read live on every pass")
+    real = game_watch.take_snapshot
+    procs: list = []
+    try:
+        game_watch.take_snapshot = lambda: [dict(p) for p in procs]  # type: ignore[assignment]
+        cfg: dict = {"game_dirs": ["steamapps"], "game_exclude": []}
+        alerts: list[GameStart] = []
+        w = GameWatcher(lambda: cfg["game_dirs"], lambda: cfg["game_exclude"], on_game=alerts.append,
+                        min_age_s=0.0)
+        w._session_ok = lambda pid: True
+        check("providers: game_dirs / game_exclude read through the callables",
+              w.game_dirs == ["steamapps"] and w.game_exclude == frozenset())
+        procs[:] = [fp(1, r"C:\Windows\explorer.exe")]
+        w.arm()
+        arm = w._arm_time
+        w._tick()                                            # baseline
+        tool = fp(2, STEAM + r"\ModTool\modtool.exe")
+        tool["create_time"] = arm + 0.001
+        cfg["game_exclude"] = ["ModTool.exe"]                # the user marks it "not a game" while serving
+        time.sleep(0.01)
+        procs.append(tool)
+        w._tick()
+        check("an exe added to game_exclude after start is not reported", alerts == [],
+              str([g.title for g in alerts]))
+        other = fp(3, r"D:\MyGames\Quake\quake.exe")
+        other["create_time"] = arm + 0.002
+        procs.append(other)
+        w._tick()
+        check("a game in a folder not (yet) configured is not reported", alerts == [], str([g.title for g in alerts]))
+        cfg["game_dirs"] = ["steamapps", "MyGames"]          # the user adds a game folder while serving
+        w._tick()
+        check("a game folder added after start applies from the next pass", [g.title for g in alerts] == ["Quake"],
+              str([g.title for g in alerts]))
+        cfg["game_dirs"] = None
+        check("a broken provider value reads as empty", w.game_dirs == [])
+        w2 = GameWatcher(lambda: 1 / 0, lambda: 1 / 0)
+        check("a raising provider reads as empty", w2.game_dirs == [] and w2.game_exclude == frozenset())
+        check("plain lists still work", GameWatcher(["a", "", " "], ["X.exe"]).game_dirs == ["a"]
+              and GameWatcher(["a"], ["X.exe"]).game_exclude == frozenset({"x"}))
+    finally:
+        game_watch.take_snapshot = real  # type: ignore[assignment]
+
+
 # ----------------------------------------------------------------------------------------- dummy processes
 
 def game_exe(game: str, exe_name: str) -> str:
@@ -407,7 +451,7 @@ def test_real_scan_cost() -> None:
 def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="  log %(levelname)s %(message)s")
     try:
-        for fn in (test_pure, test_failed_snapshot, test_thread_lifecycle, test_real_thread, test_real_scan_cost):
+        for fn in (test_pure, test_failed_snapshot, test_live_settings, test_thread_lifecycle, test_real_thread, test_real_scan_cost):
             try:
                 fn()
             except Exception:

@@ -298,14 +298,30 @@ class CoScanner(Protocol):
     def deliver(self, report: Any) -> None: ...
 
 
-class GameWatcher:
-    """Background 'game-watch' thread around scan_once(). Observe only."""
+NameList = Iterable[str] | Callable[[], Iterable[str]]
 
-    def __init__(self, game_dirs: list[str], game_exclude: Iterable[str] = (), interval_s: float = 3.0,
+
+def _names(src: NameList | None) -> list[str]:
+    """A list of non-blank strings from a value or a zero-argument callable (read live); [] on any failure."""
+    try:
+        v = src() if callable(src) else src
+        return [str(n) for n in (v or ()) if isinstance(n, str) and n.strip()]
+    except Exception:  # noqa: BLE001 - a settings provider never breaks the watcher
+        log.debug("game_watch: settings provider failed", exc_info=True)
+        return []
+
+
+class GameWatcher:
+    """Background 'game-watch' thread around scan_once(). Observe only.
+
+    game_dirs / game_exclude may be values or zero-argument callables, read once per pass (so a Settings edit of
+    the game folders or the "not a game" list applies from the next pass, like ResumeWatcher)."""
+
+    def __init__(self, game_dirs: NameList, game_exclude: NameList = (), interval_s: float = 3.0,
                  on_game: Callable[[GameStart], None] | None = None, min_age_s: float = 2.0,
                  co_scan: CoScanner | None = None) -> None:
-        self.game_dirs = [str(d) for d in (game_dirs or []) if d and str(d).strip()]
-        self.game_exclude = frozenset(norm(n) for n in (game_exclude or ()) if isinstance(n, str) and n)
+        self._dirs_src = game_dirs
+        self._exclude_src = game_exclude
         self.interval_s = max(0.2, float(interval_s))
         self.min_age_s = max(0.0, float(min_age_s))
         self.on_game = on_game
@@ -332,6 +348,16 @@ class GameWatcher:
     @property
     def armed(self) -> bool:
         return self._armed
+
+    @property
+    def game_dirs(self) -> list[str]:
+        """The game folders now (read from the provider each time)."""
+        return _names(self._dirs_src)
+
+    @property
+    def game_exclude(self) -> frozenset[str]:
+        """The user's "not a game" exe names now, normalised (read from the provider each time)."""
+        return frozenset(norm(n) for n in _names(self._exclude_src))
 
     def start(self) -> None:
         with self._lock:
@@ -439,18 +465,19 @@ class GameWatcher:
         pending: list[str] = []
         games: list[GameStart] = []
         if games_on:
+            dirs, excl = self.game_dirs, self.game_exclude     # read live, once per pass
             if seen is None:
-                seen = baseline_keys(self.game_dirs, self.game_exclude, before=arm_time, procs=procs,
+                seen = baseline_keys(dirs, excl, before=arm_time, procs=procs,
                                      session_ok=self._session_ok)
                 with self._lock:
                     if self._gen != gen:
                         return 0.0
                     self._seen = seen
                 log.info("game_watch: baseline %d game install(s)", len(seen))
-            found = scan_once(seen, self.game_dirs, self.game_exclude, time.time(), self.min_age_s, procs,
+            found = scan_once(seen, dirs, excl, time.time(), self.min_age_s, procs,
                               session_ok=self._session_ok, pending=pending, arm_time=arm_time)
             for g in found:
-                key = install_of(g.exe, self.game_dirs)
+                key = install_of(g.exe, dirs)
                 with self._lock:
                     if self._gen != gen or not self._armed or self._stop.is_set() or self._seen is None:
                         games = []                      # disarmed / re-armed meanwhile: no game alerts this pass
