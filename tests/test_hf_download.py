@@ -1101,6 +1101,20 @@ def test_same_local_name():
     check("Q4 itself resumes and finishes", ok and sha_of(r) == SHA, repr(r))
     ok, _ = no_raise(hf.discard_part, d, q4, lst)
     check("discard_part with its own listing and nothing kept: nothing happens", ok)
+    # Q4's .part deleted by hand, its note left behind: the note holds nobody's progress and blocks nothing
+    serve_file(q4, chunk=8192, chunk_sleep=0.01)
+    d2 = newdir("samename_orphan")
+    stop2 = threading.Event()
+    try:
+        hf.download(lst, q4, d2, progress=lambda a, b: stop2.set() if a >= 60_000 else None, stop_evt=stop2)
+    except HfError:
+        pass
+    os.remove(os.path.join(d2, "model.gguf.part"))
+    check("(Q4's note is left without its part)", os.path.exists(os.path.join(d2, "model.gguf.part.json")))
+    serve_file(q8)
+    ok, r = no_raise(hf.download, lst, q8, d2)
+    check("a note left without its .part does not block another file of that name", ok and os.path.isfile(r), repr(r))
+    check("...and the orphan note is gone", not os.path.exists(os.path.join(d2, "model.gguf.part.json")))
 
 
 def test_sidecar_write():

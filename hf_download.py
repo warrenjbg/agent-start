@@ -979,7 +979,8 @@ def discard_part(dest_dir: str, file: HfFile, listing: RepoListing | None = None
         raise HfError("busy")
     try:
         _, _, part, side = _targets(dest_dir, f)
-        other = _other_job(_read_sidecar(side), f, listing)
+        # a note whose .part is gone holds nobody's progress: _clear_stale removes it (the app's own note)
+        other = _other_job(_read_sidecar(side), f, listing) if os.path.lexists(part) else None
         if other is not None:
             raise other
         _clear_stale(part, side)
@@ -1057,7 +1058,9 @@ def _download(listing: RepoListing, file: HfFile, dest_dir: str, progress: Calla
         raise HfError("exists", f"{file.name} already exists in the models folder. Agent Start never overwrites "
                                 "a file; delete or rename it first.")
     _stop_check(stop_evt)
-    other = _other_job(_read_sidecar(side), file, listing)    # same local name, another file's kept progress
+    # same local name, another file's kept progress - only while that .part exists; a note left without its
+    # part (the user deleted the .part) holds nothing, and _clear_stale below removes it
+    other = _other_job(_read_sidecar(side), file, listing) if os.path.lexists(part) else None
     if other is not None:
         raise other
     offset = _resumable(part, side, listing, file)
