@@ -363,6 +363,25 @@ def default_path() -> Path:
     return Path(config_store.DATA_DIR) / FILE_NAME
 
 
+# exactly the names _write's tempfile.mkstemp(prefix=".usage-", suffix=".tmp") makes
+TEMP_RE = re.compile(r"\.usage-[a-z0-9_]{8}\.tmp")
+
+
+def clean_temp_files(folder: str | os.PathLike[str] | None = None, *, max_age_s: float | None = None,
+                     now: float | None = None) -> int:
+    """Remove this module's own leftover temp files (.usage-XXXXXXXX.tmp, a crash between writing and the rename)
+    that are older than an hour, from the folder of the usage file (default: the app's data folder). Never
+    raises; returns how many were removed."""
+    import config_store            # lazy, as in default_path()
+    try:
+        where = Path(folder) if folder is not None else default_path().parent
+        age = config_store.TEMP_MAX_AGE_S if max_age_s is None else max_age_s
+        return config_store.remove_stale_temps(where, TEMP_RE, max_age_s=age, now=now)
+    except Exception:  # noqa: BLE001 - a clean-up never stops the app
+        log.debug("usage history: temp clean-up failed", exc_info=True)
+        return 0
+
+
 class UsageHistory:
     def __init__(self, path: str | os.PathLike[str] | None = None, clock: Callable[[], float] = time.time,
                  retention_days: int = DEFAULT_RETENTION_DAYS, max_seen: int = MAX_SEEN,
@@ -379,6 +398,8 @@ class UsageHistory:
         self._dirty = False
         self._unread = False                 # the file exists but could not be read: never overwrite it blindly
         self._write_failing = False
+        if path is None:                     # the app's own store in its data folder: start-up clean-up
+            clean_temp_files(self.path.parent)
         self._load()
 
     # ------------------------------------------------------------------ file

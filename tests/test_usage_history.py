@@ -791,8 +791,40 @@ def test_default_path() -> None:
     check(not h.path.exists(), "constructing does not create the file")
 
 
+def test_temp_cleanup() -> None:
+    d = fresh().parent
+    old_t = time.time() - 2 * 3600
+    stale = d / ".usage-ab12cd_9.tmp"                 # the module's own naming, two hours old
+    young = d / ".usage-zz99yy88.tmp"                 # its own naming, but just written (a save may be running)
+    others = [d / ".usage-short.tmp", d / ".usage-ab12cd_9.tmp.keep", d / "usage-ab12cd_9.tmp",
+              d / ".usage-ab12cd_9x.tmp", d / ".config-ab12cd_9.json", d / "notes.tmp"]
+    for p in (stale, young, *others):
+        p.write_text("x")
+    for p in (stale, *others):
+        os.utime(p, (old_t, old_t))
+    folder = d / ".usage-dir12345.tmp"                # a folder with a temp name: never touched
+    folder.mkdir()
+    n = uh.clean_temp_files(d)
+    check(n == 1 and not stale.exists(), f"temp clean-up: the stale .usage-XXXXXXXX.tmp is removed ({n})")
+    check(young.exists() and all(p.exists() for p in others) and folder.is_dir(),
+          "temp clean-up: a fresh temp, other names and a folder stay")
+    check(uh.clean_temp_files(d / "missing") == 0, "temp clean-up: a missing folder is no error")
+    home = Path(os.environ["AGENT_START_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    left = home / ".usage-q1w2e3r4.tmp"
+    left.write_text("x")
+    os.utime(left, (old_t, old_t))
+    UsageHistory(clock=clock)
+    check(not left.exists(), "the app's own store (no path given) cleans its data folder at start")
+    there = d / ".usage-q1w2e3r4.tmp"
+    there.write_text("x")
+    os.utime(there, (old_t, old_t))
+    UsageHistory(d / "usage.json", clock=clock)
+    check(there.exists(), "a store with an explicit path cleans nothing")
+
+
 def main() -> int:
-    for fn in (test_pure_helpers, test_totals_per_day_and_model, test_local_midnight, test_repeats_and_restart,
+    for fn in (test_temp_cleanup, test_pure_helpers, test_totals_per_day_and_model, test_local_midnight, test_repeats_and_restart,
                test_speed, test_add_served, test_flush_only_when_dirty, test_atomic_write, test_corrupt_files,
                test_unreadable_file_not_clobbered, test_retention, test_bounded_seen, test_threads,
                test_large_file_speed, test_energy_old_file, test_energy_round_trip_and_junk, test_add_energy,
