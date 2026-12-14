@@ -1,14 +1,18 @@
-"""The main window's drawing code, moved verbatim out of main.AgentStartApp (class AppView, a mixin).
+"""The main window's drawing code (class AppView, a mixin of main.AgentStartApp).
 
-AppView builds the window (_build_ui) and redraws it: the status line and its detail line, the power button, the
-activity bar, the stats panels and their pins, the window's height and position. Its methods are the old
-AgentStartApp methods, character for character; main.AgentStartApp inherits them (class AgentStartApp(AppView,
-ctk.CTk)), so `self` is always the app. The on/off logic, the workers and the wiring stay in main.py.
+AppView builds the window (_build_ui) and redraws it: the header (status badge, summary, timer, model switch,
+gear), its detail line, the primary button, the activity bar, the panels (memory with its per-app breakdown, context,
+VRAM, decode, prompt reading) and their pins, the window's height and position. main.AgentStartApp is declared as
+class AgentStartApp(AppView, AppTray, ctk.CTk), so `self` is always the app. The on/off logic, the workers and the
+wiring stay in main.py.
 
 The constants below are the ones only this drawing code reads, with the sizes and colours derived from them that
 the tests read (SETUP_H, PENDING_H, PILL_COLORS, LOADING_COLOR); main.py re-exports them under their old names.
 Names that main.py's own code also reads (the layout sizes, the panels, the state names, STATS_MS) are in
 app_consts.py.
+
+Layout (logical px, the window is WIDTH 360): 16 px side margins everywhere. BASE_H 110 = 18 top + 28 header + 16 +
+48 button. The detail line adds DETAIL_H 18 (8 + 16 line + 10 - 16), the load progress bar PROGRESS_H 14 (4 bar + 10).
 """
 from __future__ import annotations
 
@@ -36,7 +40,7 @@ _CTX_VALUE = {"normal": T.TEXT, "amber": T.AMBER, "red": T.RED_TEXT}
 
 PIN_GLYPH, PINNED_GLYPH = "\uE718", "\uE842"    # Segoe Fluent Icons "Pin" (outline) / "PinnedFill"
 
-# Status line: (title, LED colour) per state. Sentence case, no shouting pill.
+# Status badge: (title, dot colour) per state. Sentence case; the badge is the dot colour as a quiet tint.
 STATUS = {
     IDLE: ("Idle", T.LED["IDLE"]),
     STARTING: ("Starting", T.LED["STARTING"]),
@@ -46,13 +50,24 @@ STATUS = {
 }
 LOADING_STATUS = ("Loading", T.LED["LOADING"])
 LOW_RAM_STATUS = ("Serving", T.AMBER)   # Strata fell back to reading experts from the SSD (amber LED + summary)
-# Compact header (v1.1): status line + optional one-line detail. Spacing is measured from the rendered text so the
-# detail line sits 10 px from the status text above and 10 px from the button / progress bar below.
-DETAIL_INDENT = 32                       # window margin 16 + LED 8 + gap 8: the detail aligns with the state text
-DETAIL_WRAP = 360 - DETAIL_INDENT - 16
-GAP_HEAD_BUTTON = 12                     # status line -> button when no detail is shown
-GAP_DETAIL_TOP = 4                       # status row (28 px, title centred) -> detail line
+# Header: status badge + summary, then an optional one-line detail, then the primary button. Every block starts at
+# the 16 px window margin: the badge, the detail line, the button and the cards share one left edge.
+MARGIN = 16                              # window side margin (cards, button, header)
+HEAD_TOP = 18                            # window top -> header row
+HEAD_H = 28                              # the header row (the icon buttons are 28 px)
+HEAD_PADX = (10, 12)                     # the header row's frame: 6 px of it is the hover tint around the badge
+BADGE_INSET = 6                          # header frame -> badge: badge left edge = HEAD_PADX[0] + 6 = MARGIN
+BADGE_H = 24
+BADGE_PADX = (9, 10)                     # inside the badge: left of the dot, right of the title
+DOT = 8                                  # the status dot
+DOT_GAP = 6                              # dot -> title
+DETAIL_INDENT = MARGIN                   # the detail line starts under the badge's left edge
+DETAIL_WRAP = 360 - DETAIL_INDENT - MARGIN
+GAP_HEAD_BUTTON = 16                     # header -> button when no detail is shown
+GAP_DETAIL_TOP = 8                       # header -> detail line
 GAP_AFTER_DETAIL = 10                    # detail line -> button / progress bar
+BUTTON_H = 48                            # the primary button: full width (WIDTH - 2 * MARGIN)
+PROGRESS_BAR_H = 4
 SETUP_CARD_GAP = 12                      # status line -> the set-up card (nothing configured, an install was found)
 SETUP_CARD_H = 52
 SETUP_HINT_GAP = 8                       # button -> "or open Settings…"
@@ -63,15 +78,23 @@ CARD_TOP = 14                            # button -> first panel
 BAR_H = 14                               # the expand bar at the bottom
 BAR_PAD = 5                              # above and below the bar
 SWITCH_GLYPH = "\uE8AB"                  # Segoe Fluent Icons "Switch"
-ACT_BAR_X = 22                           # activity bar under the status line: starts at the state text...
+ACT_BAR_X = BADGE_INSET                  # activity bar along the header's bottom: starts under the badge...
 ACT_BAR_RIGHT = 36                       # ...and ends before the gear (logical px)
 ACT_STATUS = {"reading": ("Reading", T.BLUE), "generating": ("Generating", T.ACCENT), "queued": ("Queued", T.AMBER)}
-# Kept for tests/back-compat: the LED colour per state.
+# Kept for tests/back-compat: the dot (LED) colour per state.
 PILL_COLORS = {k: v[1] for k, v in STATUS.items()}
 LOADING_COLOR = LOADING_STATUS[1]
+BADGE_TINT = 0.16                        # the badge background: the dot colour at 16 % over the window colour
 
-# Toggle styles: (fg, hover, text colour). Primary = off-white; everything else is a quiet raised surface.
-TOGGLE_ON = (T.TEXT, T.PRIMARY_HOVER, T.ON_PRIMARY)
+
+def badge_color(dot: str) -> str:
+    """The status badge's background for a dot colour (idle grey gets the raised surface, not a grey tint)."""
+    return T.RAISED if dot == T.LED["IDLE"] else T.tint(dot, BADGE_TINT)
+
+
+# Button styles: (fg, hover, text colour). Turn on is the window's one primary (accent) action; Turn off and Cancel
+# are tonal; Stopping… waits on the card colour.
+TOGGLE_ON = (T.ACCENT, T.ACCENT_HOVER, T.ON_ACCENT)
 TOGGLE_OFF = (T.RAISED, T.RAISED_HOVER, T.TEXT)
 TOGGLE_CANCEL = (T.RAISED, T.RAISED_HOVER, T.TEXT)
 TOGGLE_WAIT = (T.SURFACE, T.SURFACE, T.TEXT_3)
@@ -94,70 +117,73 @@ class AppView:
         return ctk.CTkFont(family=T.mono_family(), size=size)
 
     def _build_ui(self) -> None:
-        """Front-panel layout on a 4 px grid: status line, detail, progress, power button, memory card."""
+        """Header (status badge · summary · timer · switch · gear), detail line, progress, primary button, panels."""
         self.configure(fg_color=T.BG)
         self.grid_columnconfigure(0, weight=1)
 
-        # Status line: LED · state · short summary · caret … timer · gear. The status part (not the gear) is one
-        # click target that reveals the optional detail line; it is drawn on a frame that tints on hover.
-        top = ctk.CTkFrame(self, fg_color="transparent", height=28, corner_radius=8)
-        top.grid(row=0, column=0, sticky="ew", padx=(10, 12), pady=(14, 0))
+        # Header: badge (dot + state) · short summary · caret … timer · switch · gear. The status part (not the
+        # icon buttons) is one click target that reveals the optional detail line; its frame tints on hover.
+        top = ctk.CTkFrame(self, fg_color="transparent", height=HEAD_H, corner_radius=T.R_CONTROL)
+        top.grid(row=0, column=0, sticky="ew", padx=HEAD_PADX, pady=(HEAD_TOP, 0))
         top.grid_columnconfigure(2, weight=1)
         self.head = top
-        self.led = ctk.CTkFrame(top, width=8, height=8, corner_radius=4, fg_color=T.LED["IDLE"])
-        self.led.grid(row=0, column=0, padx=(6, 8))
-        self.pill = ctk.CTkLabel(top, text="Idle", font=self._font(15, "bold"), text_color=T.TEXT,
-                                 anchor="w", height=20)
-        self.pill.grid(row=0, column=1, sticky="w")
-        self._summary_font = self._font(12)
+        self.badge = ctk.CTkFrame(top, fg_color=badge_color(T.LED["IDLE"]), height=BADGE_H,
+                                  corner_radius=BADGE_H // 2)
+        self.badge.grid(row=0, column=0, padx=(BADGE_INSET, 0))
+        self.led = ctk.CTkFrame(self.badge, width=DOT, height=DOT, corner_radius=DOT // 2, fg_color=T.LED["IDLE"])
+        self.led.grid(row=0, column=0, padx=(BADGE_PADX[0], DOT_GAP), pady=(BADGE_H - DOT) // 2)
+        self.pill = ctk.CTkLabel(self.badge, text="Idle", font=T.font(T.FS_LABEL, "semibold"), text_color=T.TEXT,
+                                 anchor="w", height=BADGE_H - 4)
+        self.pill.grid(row=0, column=1, sticky="w", padx=(0, BADGE_PADX[1]))
+        self._summary_font = self._font(T.FS_BODY)
         self.summary = ctk.CTkLabel(top, text="", font=self._summary_font, text_color=T.TEXT_2, anchor="w",
                                     height=20)
-        self.summary.grid(row=0, column=2, sticky="w", padx=(8, 0))
+        self.summary.grid(row=0, column=2, sticky="w", padx=(10, 0))
         self.caret = ctk.CTkLabel(top, text="", font=ctk.CTkFont(family=T.icon_family(), size=8),
-                                  text_color=T.TEXT_3, width=12, height=20)
+                                  text_color=T.TEXT_MUTED, width=12, height=20)
         self.caret.grid(row=0, column=3, padx=(4, 0))
-        self.elapsed = ctk.CTkLabel(top, text="", font=self._mono(12), text_color=T.TEXT_2, height=20)
+        self.elapsed = ctk.CTkLabel(top, text="", font=self._font(T.FS_BODY), text_color=T.TEXT_2, height=20)
         self.elapsed.grid(row=0, column=4, padx=(6, 4))
-        self.gear = ctk.CTkButton(top, text=T.GEAR_GLYPH, width=28, height=28, corner_radius=8,
-                                  font=ctk.CTkFont(family=T.icon_family(), size=14),
-                                  fg_color="transparent", hover_color=T.RAISED, text_color=T.TEXT_2,
-                                  text_color_disabled=T.HAIRLINE, command=self.open_settings)
+        icon_btn = {"width": 28, "height": 28, "corner_radius": T.R_CONTROL, "fg_color": "transparent",
+                    "hover_color": T.RAISED, "text_color": T.TEXT_2, "text_color_disabled": T.TEXT_3}
+        self.gear = ctk.CTkButton(top, text=T.GEAR_GLYPH, font=ctk.CTkFont(family=T.icon_family(), size=14),
+                                  command=self.open_settings, **icon_btn)
         self.gear.grid(row=0, column=6)
-        self.switch_btn = ctk.CTkButton(top, text=SWITCH_GLYPH, width=28, height=28, corner_radius=8,
-                                        font=ctk.CTkFont(family=T.icon_family(), size=13),
-                                        fg_color="transparent", hover_color=T.RAISED, text_color=T.TEXT_2,
-                                        text_color_disabled=T.HAIRLINE, command=self.open_model_menu)
+        # main.py grids the switch button into column 5 (between the timer and the gear) when there is a choice
+        self.switch_btn = ctk.CTkButton(top, text=SWITCH_GLYPH, font=ctk.CTkFont(family=T.icon_family(), size=13),
+                                        command=self.open_model_menu, **icon_btn)
         self._model_menu = DropdownMenu(self, values=[], command=self._on_model_menu, fg_color=T.SURFACE,
-                                        hover_color=T.RAISED, text_color=T.TEXT, font=self._font(12))
-        # 2 px activity bar along the bottom of the status row (prompt read progress): no extra height
-        self.act_track = tkinter.Frame(top, bg=T.HAIRLINE, height=2, highlightthickness=0, bd=0)
+                                        hover_color=T.RAISED, text_color=T.TEXT, font=self._font(T.FS_BODY))
+        # 2 px activity bar along the bottom of the header (prompt read progress): no extra height
+        self.act_track = tkinter.Frame(top, bg=T.RAISED, height=2, highlightthickness=0, bd=0)
         self.act_fill = tkinter.Frame(self.act_track, bg=T.BLUE, highlightthickness=0, bd=0)
         self._act_frac: float | None = None
-        for w in (top, self.led, self.pill, self.summary, self.caret, self.elapsed):
+        for w in (top, self.badge, self.led, self.pill, self.summary, self.caret, self.elapsed):
             w.bind("<Button-1>", self._on_head_click)
             w.bind("<Enter>", lambda _e: self._head_hover(True))
             w.bind("<Leave>", lambda _e: self._head_hover(False))
 
         # The detail line: hidden unless the user opened it or the state needs it (loading, warnings, errors,
-        # notes). Indented to the state text (LED 8 + gap 8). Wraps to a second line only for long errors.
-        self._detail_font = self._font(12)
-        self._detail_link_font = ctk.CTkFont(family=T.ui_family(), size=12, underline=True)
+        # notes). It starts at the window margin, under the badge. Wraps to a second line only for long errors.
+        self._detail_font = self._font(T.FS_BODY)
+        self._detail_link_font = ctk.CTkFont(family=T.ui_family(), size=T.FS_BODY, underline=True)
         self.preview = ctk.CTkLabel(self, text="", font=self._detail_font, text_color=T.TEXT_2, anchor="w",
                                     justify="left", wraplength=DETAIL_WRAP, height=16)
         self.preview.bind("<Button-1>", self._on_preview_click)
 
-        # Progress: gridded only while Strata loads.
-        self.progress = ctk.CTkProgressBar(self, height=4, corner_radius=2, fg_color=T.SURFACE,
-                                           progress_color=T.ACCENT, border_width=0)
+        # Progress: gridded only while the engine loads.
+        self.progress = ctk.CTkProgressBar(self, height=PROGRESS_BAR_H, corner_radius=PROGRESS_BAR_H // 2,
+                                           fg_color=T.RAISED, progress_color=T.ACCENT, border_width=0)
         self.progress.set(0)
 
-        # The button, and under it (centred) the pending-stop line: "Turns off after this reply · Cancel".
+        # The primary button (full width), and under it (centred) the pending-stop line: "Turns off after this
+        # reply · Cancel".
         self.btn_box = ctk.CTkFrame(self, fg_color="transparent")
-        self.btn_box.grid(row=3, column=0, pady=(GAP_HEAD_BUTTON, 0))
-        self.toggle = ctk.CTkButton(self.btn_box, text="Turn on", width=180, height=56, corner_radius=T.R_CARD,
-                                    font=self._font(16, "bold"), command=self.on_toggle,
-                                    text_color_disabled=T.TEXT_3)
-        self.toggle.pack()
+        self.btn_box.grid(row=3, column=0, sticky="ew", padx=MARGIN, pady=(GAP_HEAD_BUTTON, 0))
+        self.toggle = ctk.CTkButton(self.btn_box, text="Turn on", height=BUTTON_H, corner_radius=T.R_BUTTON_L,
+                                    font=T.font(T.FS_HEADLINE, "semibold"), command=self.on_toggle,
+                                    text_color_disabled=T.TEXT_3, border_width=0)
+        self.toggle.pack(fill="x")
         # set-up card (nothing configured yet, the engine found an install): what was found, centred; the main
         # button below it is the one action ("Choose model"), with a pointer to Settings under it
         self.setup_card = ctk.CTkFrame(self, fg_color=T.SURFACE, corner_radius=T.R_CARD, height=SETUP_CARD_H)
@@ -166,16 +192,16 @@ class AppView:
         self.setup_card.grid_rowconfigure((0, 3), weight=1)
         self._setup_head = ctk.CTkFrame(self.setup_card, fg_color="transparent")
         self._setup_head.grid(row=1, column=0)
-        self.setup_title = ctk.CTkLabel(self._setup_head, text="", font=self._font(13, "bold"), text_color=T.TEXT,
+        self.setup_title = ctk.CTkLabel(self._setup_head, text="", font=T.font(T.FS_LABEL, "semibold"), text_color=T.TEXT,
                                         height=18)
         self.setup_title.pack(side="left")
         self.setup_tag = ctk.CTkLabel(self._setup_head, text="", font=self._font(10), text_color=T.TEXT_2, height=16,
-                                      fg_color=T.RAISED, corner_radius=6)
+                                      fg_color=T.RAISED, corner_radius=T.R_SMALL)
         self.setup_line = ctk.CTkLabel(self.setup_card, text="", font=self._detail_font, text_color=T.TEXT_2,
                                        height=16)
         self.setup_line.grid(row=2, column=0)
         self.setup_hint = ctk.CTkLabel(self.btn_box, text="or open Settings to set it up by hand",
-                                       font=self._detail_font, text_color=T.TEXT_2, height=16)
+                                       font=self._detail_font, text_color=T.TEXT_MUTED, height=16)
         self._setup_shown = False
         self._launch_infos: dict[str, Any] = {}  # menu key -> launcher info (engines without launcher files)
         self.pending_box = ctk.CTkFrame(self.btn_box, fg_color="transparent")
@@ -253,6 +279,14 @@ class AppView:
                                      fg_color="transparent", hover_color=T.SURFACE, text_color=T.TEXT_3,
                                      command=self.toggle_stats)
 
+    def _paint_status(self, title: str, dot: str) -> None:
+        """The status badge: title, dot colour and the badge tint that goes with it (only what changed)."""
+        if self.pill.cget("text") != title:
+            self.pill.configure(text=title)
+        if self.led.cget("fg_color") != dot:
+            self.led.configure(fg_color=dot)
+            self.badge.configure(fg_color=badge_color(dot))
+
     def _style_toggle(self, text: str, colors: tuple[str, str, str], state: str) -> None:
         fg, hover, txt = colors
         self.toggle.configure(text=text, fg_color=fg, hover_color=hover, text_color=txt, state=state)
@@ -265,8 +299,7 @@ class AppView:
         low = st == ACTIVE and self._engine_load is not None and self._engine_load.mode == "low_ram"
         if low and self.loaded is not False:
             title, led = LOW_RAM_STATUS
-        self.pill.configure(text=title)
-        self.led.configure(fg_color=led)
+        self._paint_status(title, led)
         self._sync_setup(st)
         if st in (IDLE, ERROR):
             self._style_toggle(self.engine.setup_action if self._setup_shown else "Turn on", TOGGLE_ON, "normal")
@@ -332,7 +365,7 @@ class AppView:
         if act is not None:
             title, led = ACT_STATUS[act["kind"]]
             summary, detail, frac = self._activity_texts(act, model)
-            self.pill.configure(text=title)              # first: the summary's room depends on the state's width
+            self._paint_status(title, led)               # first: the summary's room depends on the state's width
             q = f" · {act['queued']} queued"
             if act["queued"] and summary.endswith(q) and not self._fits_summary(summary):
                 summary, detail = summary[: -len(q)], detail + q     # keep the numbers whole; queue goes below
@@ -356,8 +389,7 @@ class AppView:
                 summary = self.engine.low_ram_label
         elif self._gpu_fit_slow():
             detail, color = self.engine.gpu_fit_serving, T.AMBER
-        self.pill.configure(text=title)
-        self.led.configure(fg_color=led)
+        self._paint_status(title, led)
         self._set_act_bar(frac)
         # the detail line carries the context indicator's warning colour unless a state warning already colours it
         detail_color = self._context_color() if color == T.TEXT_2 else None
@@ -470,8 +502,9 @@ class AppView:
     def _summary_budget(self) -> int:
         """Logical px left for the summary on the status line. CTkFont.measure is unscaled, like the layout."""
         used = self.pill.cget("font").measure(self.pill.cget("text"))
-        # row margins 10+12, LED 8 + pads 6/8, summary pad 8, caret 12 + pad 4, timer pads 6+4, gear 28, 2 spare
-        fixed = WIDTH - 22 - 22 - 8 - 16 - 10 - 28 - 2
+        # header margins 10+12, badge inset 6, badge pads 9+10 + dot 8 + gap 6, summary pad 10, caret 12 + pad 4,
+        # timer pads 6+4, gear 28, 2 spare
+        fixed = (WIDTH - sum(HEAD_PADX) - BADGE_INSET - sum(BADGE_PADX) - DOT - DOT_GAP - 10 - 16 - 10 - 28 - 2)
         if self.switch_btn.winfo_manager():
             fixed -= 28 + 2
         timer = (self.elapsed.cget("font").measure(self.elapsed.cget("text")) + 10) if self.elapsed.cget("text") else 0
@@ -522,7 +555,7 @@ class AppView:
         busy = self.state_name == STARTING and self._start_phase == "server"
         clickable = has and not forced
         self.caret.configure(text=(T.CHEVRON_UP if show else T.CHEVRON_DOWN) if clickable else "")
-        for w in (self.head, self.led, self.pill, self.summary, self.caret, self.elapsed):
+        for w in (self.head, self.badge, self.led, self.pill, self.summary, self.caret, self.elapsed):
             try:
                 w.configure(cursor="hand2" if clickable else "")
             except Exception:  # noqa: BLE001 - CTkFrame without cursor support
@@ -535,22 +568,22 @@ class AppView:
             return
         self._layout_key = key
         if setup:
-            self.setup_card.grid(row=2, column=0, sticky="ew", padx=16,
+            self.setup_card.grid(row=2, column=0, sticky="ew", padx=MARGIN,
                                  pady=(GAP_AFTER_DETAIL if show else SETUP_CARD_GAP, 0))
             self.setup_hint.pack(pady=(SETUP_HINT_GAP, 0))
         else:
             self.setup_card.grid_remove()
             self.setup_hint.pack_forget()
         if show:
-            self.preview.grid(row=1, column=0, sticky="ew", padx=(DETAIL_INDENT, 16), pady=(GAP_DETAIL_TOP, 0))
+            self.preview.grid(row=1, column=0, sticky="ew", padx=(DETAIL_INDENT, MARGIN), pady=(GAP_DETAIL_TOP, 0))
         else:
             self.preview.grid_remove()
         if busy:
-            self.progress.grid(row=2, column=0, sticky="ew", padx=16,
+            self.progress.grid(row=2, column=0, sticky="ew", padx=MARGIN,
                                pady=(GAP_AFTER_DETAIL if show else GAP_HEAD_BUTTON, 0))
         else:
             self.progress.grid_remove()
-        self.btn_box.grid(row=3, column=0,
+        self.btn_box.grid(row=3, column=0, sticky="ew", padx=MARGIN,
                           pady=(GAP_AFTER_DETAIL if (show or busy or setup) else GAP_HEAD_BUTTON, 0))
         if self._pending_shown:
             self.pending_box.pack(pady=(PENDING_GAP, 0))

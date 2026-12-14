@@ -404,7 +404,10 @@ def test_layout_idle_preview(app, det, ep) -> None:
           f"compact window {w}x{h} != 360x{main.HEIGHT}*{scale}")
     check(app.resizable() == (False, False), "window must be non-resizable")
     tw, th = app.toggle.winfo_width(), app.toggle.winfo_height()
-    check(abs(tw - 180 * wscale) <= 2 and abs(th - 56 * wscale) <= 2, f"toggle {tw}x{th} != 180x56*{wscale}")
+    check(abs(tw - 328 * wscale) <= 2 and abs(th - 48 * wscale) <= 2, f"toggle {tw}x{th} != 328x48*{wscale} (full width)")
+    check(abs(app.toggle.winfo_rootx() - (app.winfo_rootx() + 16 * wscale)) <= 2
+          and abs(app.badge.winfo_rootx() - app.toggle.winfo_rootx()) <= 2,
+          f"badge and button share the 16 px margin ({app.badge.winfo_rootx()}, {app.toggle.winfo_rootx()})")
     check(pill(app) == ("Idle", PILL_COLORS["IDLE"]), f"idle status {pill(app)}")
     check(app.toggle.cget("text") == "Turn on", "IDLE toggle text 'Turn on'")
 
@@ -436,8 +439,8 @@ def test_layout_idle_preview(app, det, ep) -> None:
     check(detail_shown(app) and abs(app.winfo_height() - (main.HEIGHT + main.DETAIL_H) * scale) <= 2,
           f"opened detail: window {app.winfo_height()}")
     check(abs(gap - main.GAP_AFTER_DETAIL * wscale) <= 2, f"detail -> button gap {gap}")
-    check(abs(app.preview.winfo_rootx() - app.pill.winfo_rootx()) <= 2,
-          f"detail aligned with the state text ({app.preview.winfo_rootx()} vs {app.pill.winfo_rootx()})")
+    check(abs(app.preview.winfo_rootx() - app.badge.winfo_rootx()) <= 2,
+          f"detail aligned with the status badge ({app.preview.winfo_rootx()} vs {app.badge.winfo_rootx()})")
     shot(app, "idle_detail_open")
     app._flush_state() if app._state_save_id else None
     check(pump_until(app, lambda: load_state_file().get("detail_open") is True, 3), "detail_open saved")
@@ -1077,9 +1080,9 @@ def test_model_state(app, det, ep) -> None:
         check(app.winfo_height() == h0 and not detail_shown(app), "reading adds no height, detail stays closed")
         wscale = ctk.ScalingTracker.get_widget_scaling(app)
         tb = app.act_track.winfo_rooty() + app.act_track.winfo_height()
-        check(tb <= app.toggle.winfo_rooty() - 8 * wscale and app.act_track.winfo_rootx() >= app.pill.winfo_rootx() - 1
+        check(tb <= app.toggle.winfo_rooty() - 8 * wscale and app.act_track.winfo_rootx() >= app.badge.winfo_rootx() - 1
               and app.act_track.winfo_rootx() + app.act_track.winfo_width() <= app.gear.winfo_rootx(),
-              "activity bar under the state text, clear of the gear and the button")
+              "activity bar under the status badge, clear of the gear and the button")
         check(app.summary.winfo_rooty() + app.summary.winfo_height() <= app.act_track.winfo_rooty() + 1,
               "bar does not cover the text")
         fill_w = app.act_fill.winfo_width() / max(1, app.act_track.winfo_width())
