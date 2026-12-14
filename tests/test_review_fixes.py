@@ -362,9 +362,9 @@ def test_system_reads_off_the_tk_thread() -> None:
         U.pump(app, 0.3)
         # 5. the automatic model-menu refresh parses on a worker; an older answer never overwrites a newer one
         parsed: list[str] = []
-        real_list = main._launcher_list
-        main._launcher_list = lambda eng, cfg, found: (parsed.append(threading.current_thread().name),
-                                                       ([("a  ·  run-a.bat", "a"), ("b  ·  run-b.bat", "b")], {}))[1]
+        app.engine.list_launchers = lambda cfg: ["run-a.bat", "run-b.bat"]
+        app.engine.read_launcher = lambda p: (parsed.append(threading.current_thread().name),
+                                              SimpleNamespace(model_name=p[4], file_name=p))[1]
         try:
             app._launchers = []
             app._refresh_launchers(wait=False)
@@ -379,7 +379,7 @@ def test_system_reads_off_the_tk_thread() -> None:
             U.pump(app, 0.5)
             check(app._launchers == [], "a stale list answer is dropped")
         finally:
-            main._launcher_list = real_list
+            del app.engine.list_launchers, app.engine.read_launcher
         # 6. idle auto-off and a game stop say whether closed apps wait without reading state.json
         def no_read(*a, **k):
             raise AssertionError("state.json read on the Tk thread")

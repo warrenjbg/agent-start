@@ -22,6 +22,7 @@ from typing import Any, Callable
 import config_store
 import engine_profiles
 import engines
+from engines.base import CAP_LAUNCHER_FILES
 import reopen
 from text_util import gb as _gb, short as _short
 
@@ -190,6 +191,36 @@ def _logged(what: str, fn: Callable, *args) -> None:
         fn(*args)
     except Exception:  # noqa: BLE001
         log.exception("%s failed", what)
+
+
+def _launcher_list(eng: Any, cfg: dict, found: Any) -> tuple[list[tuple[str, str]], dict]:
+    """([(label, launcher path or choice key)], {choice key: launch info}) for the model menu: every usable launcher
+    file of the install, the current one's label ending in a check mark; an engine without launcher files offers
+    its own choices from what the search found. Pure: reads the files and `cfg` only (a worker may run it)."""
+    infos: dict = {}
+    if not eng.can(CAP_LAUNCHER_FILES):
+        if found is None:
+            return [], infos
+        picks = []
+        for i, (label, info, current) in enumerate(eng.switch_choices(found, cfg)):
+            infos[f"choice:{i}"] = info
+            picks.append((label + ("  ✓" if current else ""), f"choice:{i}"))
+        return picks, infos
+    if found is not None and not eng.is_configured(cfg):
+        cfg = dict(cfg, **eng.install_settings(found))           # not set up yet: the launchers of what was found
+    cur_path = eng.current_launcher(cfg)
+    cur = os.path.normcase(os.path.abspath(cur_path)) if cur_path else ""
+    out = []
+    for path in eng.list_launchers(cfg):
+        try:
+            info = eng.read_launcher(path)
+            label = f"{info.model_name}  ·  {info.file_name}"
+        except Exception:  # noqa: BLE001 - not a usable launcher (Settings explains why); not offered here
+            continue
+        if os.path.normcase(os.path.abspath(path)) == cur:
+            label += "  ✓"
+        out.append((label, path))
+    return out, infos
 
 
 def _find_install_worker(engine, post: Callable, done: Callable, stop_evt) -> None:

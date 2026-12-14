@@ -70,8 +70,8 @@ from main_view import (  # noqa: F401  (re-exported: the drawing code's constant
     SWITCH_GLYPH, TOGGLE_CANCEL, TOGGLE_OFF, TOGGLE_ON, TOGGLE_WAIT, AppView, _work_area)
 from main_tray import AppTray
 from app_workers import (  # noqa: F401  (re-exported: the worker functions, the small helpers, the pre-check wait)
-    FIT_PRECHECK_WAIT_S, _find_install_worker, _fit_check_worker, _fit_largest_worker, _logged, _park_foreign_config,
-    _released, _refresh_autostart_worker, _save_backend_worker, _save_reopen_records, _stop_info, fit_largest_text,
+    FIT_PRECHECK_WAIT_S, _find_install_worker, _fit_check_worker, _fit_largest_worker, _launcher_list, _logged,
+    _park_foreign_config, _released, _refresh_autostart_worker, _save_backend_worker, _save_reopen_records, _stop_info, fit_largest_text,
     format_preview)
 from text_util import exposed_warning as _exposed_warning, gb as _gb, short as _short
 from version import __version__
@@ -225,36 +225,6 @@ def _reopen_clicked(recs: list, post: Callable, done: Callable) -> None:
     except Exception:  # noqa: BLE001
         log.debug("clear_pending failed", exc_info=True)
     post(done, results, [])
-
-
-def _launcher_list(eng: Any, cfg: dict, found: Any) -> tuple[list[tuple[str, str]], dict]:
-    """([(label, launcher path or choice key)], {choice key: launch info}) for the model menu: every usable launcher
-    file of the install, the current one's label ending in a check mark; an engine without launcher files offers
-    its own choices from what the search found. Pure: reads the files and `cfg` only (a worker may run it)."""
-    infos: dict = {}
-    if not eng.can(CAP_LAUNCHER_FILES):
-        if found is None:
-            return [], infos
-        picks = []
-        for i, (label, info, current) in enumerate(eng.switch_choices(found, cfg)):
-            infos[f"choice:{i}"] = info
-            picks.append((label + ("  ✓" if current else ""), f"choice:{i}"))
-        return picks, infos
-    if found is not None and not eng.is_configured(cfg):
-        cfg = dict(cfg, **eng.install_settings(found))           # not set up yet: the launchers of what was found
-    cur_path = eng.current_launcher(cfg)
-    cur = os.path.normcase(os.path.abspath(cur_path)) if cur_path else ""
-    out = []
-    for path in eng.list_launchers(cfg):
-        try:
-            info = eng.read_launcher(path)
-            label = f"{info.model_name}  ·  {info.file_name}"
-        except Exception:  # noqa: BLE001 - not a usable launcher (Settings explains why); not offered here
-            continue
-        if os.path.normcase(os.path.abspath(path)) == cur:
-            label += "  ✓"
-        out.append((label, path))
-    return out, infos
 
 
 def _build_real_deps(cfg: dict) -> tuple[Any, Any]:
