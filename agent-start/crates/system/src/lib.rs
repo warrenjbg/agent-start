@@ -2,6 +2,7 @@
 //! the logic crates and tests can run against fakes (AGENTS.md rules 1-3).
 
 pub mod autostart;
+pub mod engine_sys;
 pub mod host;
 pub mod nvml;
 pub mod proc_table;

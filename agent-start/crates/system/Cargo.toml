@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 agent-start-core = { path = "../core" }
+# the engine's JSON answers (already in the workspace through core)
+serde_json = "1"
 windows = { version = "0.101.0", features = [
     "Data_Xml_Dom",
     "UI_Notifications",

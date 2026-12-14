@@ -30,6 +30,11 @@ pub fn collect_processes() -> Option<(BTreeMap<u32, ProcInfo>, Vec<SysProc>)> {
     Some((out, table))
 }
 
+/// One process's exe and command line, read with query rights only (None = unreadable).
+pub fn exe_and_cmdline(pid: u32) -> (Option<String>, Option<Vec<String>>) {
+    win::exe_and_cmdline(pid)
+}
+
 /// One EnumWindows pass -> {pid: [real top-level windows]} (visible, titled, not a tool window, unowned, not
 /// cloaked, non-empty). The title is only tested for being non-empty.
 pub fn enum_real_windows() -> HashMap<u32, Vec<u64>> {

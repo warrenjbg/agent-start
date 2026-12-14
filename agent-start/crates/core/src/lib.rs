@@ -21,6 +21,7 @@ pub mod pyutil;
 pub mod ram_breakdown;
 pub mod ram_plan;
 pub mod resume_watch;
+pub mod server_manager;
 pub mod text_util;
 pub mod toasts;
 pub mod vram_sampler;
