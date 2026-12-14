@@ -202,6 +202,26 @@ def t_strata_launchers_elsewhere() -> None:
         check(got2 == ["run-c.bat"], f"no launcher in use: the install's own ({got2})")
 
 
+def t_launcher_labels() -> None:
+    """The model menu: two launchers with the same model and file name in different folders (two Strata installs)
+    get their folder in the label; a unique one does not."""
+    import types
+    import app_workers
+    a, b = os.path.join("C:\\x", "current"), os.path.join("C:\\x", "Strata-0.2.10")
+    paths = [os.path.join(a, "run-q4.bat"), os.path.join(b, "run-q4.bat"), os.path.join(b, "run-x.bat")]
+
+    class E:
+        def can(self, c): return True
+        def is_configured(self, c): return True
+        def current_launcher(self, c): return paths[1]
+        def list_launchers(self, c): return paths
+        def read_launcher(self, p): return types.SimpleNamespace(model_name="m", file_name=os.path.basename(p))
+    out, _ = app_workers._launcher_list(E(), {}, None)
+    labels = [lab for lab, _p in out]
+    check(labels[0].endswith("(current)") and labels[1].endswith("(Strata-0.2.10)  \u2713")
+          and "(" not in labels[2], f"same-named launchers show their folder, the current one keeps its mark ({labels})")
+
+
 def t_strata_wide_dir() -> None:
     """A strata_dir at a drive root, the user profile or another folder that holds far more than Strata proves
     nothing: with C:\\ as strata_dir, "under strata_dir" would be every program on the drive."""
@@ -878,7 +898,7 @@ def t_base_defaults() -> None:
 
 
 def main() -> int:
-    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_auto_launch_vetted, t_strata_load_progress, t_strata_launchers_elsewhere, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
+    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_auto_launch_vetted, t_strata_load_progress, t_strata_launchers_elsewhere, t_launcher_labels, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
               t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_child_env, t_review_fixes, t_command_launch,
               t_base_defaults):
         try:

@@ -210,13 +210,22 @@ def _launcher_list(eng: Any, cfg: dict, found: Any) -> tuple[list[tuple[str, str
         cfg = dict(cfg, **eng.install_settings(found))           # not set up yet: the launchers of what was found
     cur_path = eng.current_launcher(cfg)
     cur = os.path.normcase(os.path.abspath(cur_path)) if cur_path else ""
-    out = []
+    rows = []
     for path in eng.list_launchers(cfg):
         try:
             info = eng.read_launcher(path)
             label = f"{info.model_name}  ·  {info.file_name}"
         except Exception:  # noqa: BLE001 - not a usable launcher (Settings explains why); not offered here
             continue
+        rows.append((label, path))
+    counts: dict[str, int] = {}
+    for label, _p in rows:
+        counts[label] = counts.get(label, 0) + 1
+    out = []
+    for label, path in rows:
+        if counts[label] > 1:                                    # same model + file name in two folders
+            folder = os.path.dirname(os.path.abspath(path))
+            label += f"  ({os.path.basename(folder) or folder})"
         if os.path.normcase(os.path.abspath(path)) == cur:
             label += "  ✓"
         out.append((label, path))
