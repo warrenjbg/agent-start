@@ -208,9 +208,15 @@ def t_strata_wide_dir() -> None:
     for sdir, proc in (("C:\\", srv_c), ("c:", srv_c), (prof, srv_p), (os.path.dirname(prof), srv_p)):
         cfg = {"strata_dir": sdir}
         check(not e.verified_by_process(proc, cfg), f"strata_dir {sdir!r}: a server script under it proves nothing")
-        check(not e.owns_child(FakeProc(9, "x.exe", [], j(sdir, "engine", "x.exe")), cfg)
-              and not e.owns_child(FakeProc(10, "strata.exe", [], j(sdir, "engine", "strata.exe")), cfg),
-              f"strata_dir {sdir!r}: no exe under it is a Strata helper")
+        # changed on purpose: owns_child only judges a verified engine's own tree, so the layout rules still hold
+        # for a wide folder (strata.exe holds the model's RAM and must end with the server); only "any python under
+        # it" and unrelated exes are dropped
+        check(e.owns_child(FakeProc(9, "x.exe", [], j(sdir, "engine", "x.exe")), cfg)
+              and e.owns_child(FakeProc(10, "strata.exe", [], j(sdir, "engine", "strata.exe")), cfg),
+              f"strata_dir {sdir!r}: engine\\*.exe in the verified tree is still a Strata helper")
+        check(not e.owns_child(FakeProc(11, "python.exe", [], j(sdir, "tools", "python.exe")), cfg)
+              and not e.owns_child(FakeProc(12, "tool.exe", [], j(sdir, "Apps", "tool.exe")), cfg),
+              f"strata_dir {sdir!r}: a python or another exe under it is not a Strata helper")
         check(not e.protects_process(["x.exe"], j(sdir, "Apps", "x.exe"), cfg)
               and e.protects_process(["python", r"C:\x\serve\server.py"], r"C:\py\python.exe", cfg),
               f"strata_dir {sdir!r}: only the command line protects (not 'every exe on the drive')")

@@ -212,9 +212,17 @@ class StrataEngine(Engine):
     def owns_child(self, proc: "psutil.Process", cfg: Mapping[str, Any]) -> bool:
         """Strata's own helpers, by the install's layout: any exe under strata_dir\\engine (strata.exe, its
         siblings), a strata*.exe anywhere under strata_dir (strata-vision.exe), a python interpreter under
-        strata_dir (the venv's). Nothing else under strata_dir (a tool the user keeps there), and nothing at all
-        when strata_dir is too wide to mean anything (wide_dir: a drive root, the profile)."""
+        strata_dir (the venv's). Nothing else under strata_dir (a tool the user keeps there). This only judges
+        members of an already-verified engine's own process tree, so when strata_dir is too wide to prove anything
+        (wide_dir: a drive root, Downloads) the two layout rules still hold - strata.exe holds the model's RAM and
+        must end with the server - and only the "any python under it" rule is dropped."""
         prefix = identity_prefix(cfg)
+        wide = not prefix
+        if wide:
+            sdir = str(cfg.get("strata_dir") or "").strip()
+            if len(sdir) == 2 and sdir[1] == ":":
+                sdir += os.sep                             # "c:" is the drive root here, not c:'s current folder
+            prefix = dir_prefix(sdir) if sdir else ""
         if not prefix:
             return False
         try:
@@ -226,7 +234,7 @@ class StrataEngine(Engine):
         if path_under(exe, prefix + "engine" + os.sep):
             return True
         base = os.path.basename(exe.strip('"')).casefold()
-        return (base.startswith("strata") and base.endswith(".exe")) or _is_python_exe(base)
+        return (base.startswith("strata") and base.endswith(".exe")) or (not wide and _is_python_exe(base))
 
     def launcher_process(self, root: "psutil.Process", cfg: Mapping[str, Any]) -> "psutil.Process | None":
         """cmd.exe /c "<strata_dir>\\run-*.bat" (or the configured launcher .bat) that launched `root`, else None.
