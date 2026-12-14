@@ -376,10 +376,63 @@ def test_small_parsing_fixes() -> None:
     check(info.cwd == r"C:\S2", f"start /Ddir joined form ({info.cwd})")
 
 
+def test_unevaluated_expansions() -> None:
+    """%VAR:~a,b% / %VAR:x=y% / !VAR! are not evaluated by this parser: a launch line built with them is refused."""
+    why = "does not evaluate"
+    rejects(f'set P={PYEXE}\n"%P:~0,40%" "{SERVER}"\n', BAT, why, "%VAR:~a,b% interpreter")
+    rejects(f'set R=X:\\Strata\n"{PYEXE}" "%R:X=C%\\serve\\server.py" --port 8080\n', BAT, why,
+            "%VAR:x=y% in the server path")
+    rejects(f'"{PYEXE}" "{SERVER}" --config "%CFG:~1%"\n', BAT, why, "substring in a server argument")
+    rejects(f'setlocal enabledelayedexpansion\nset "PY={PYEXE}"\n"!PY!" "{SERVER}"\n', BAT, why,
+            "!VAR! interpreter (delayed expansion)")
+    rejects(f'set "C=!X!"\n"{PYEXE}" "{SERVER}" --config %C%\n', BAT, why, "!VAR! arriving through a set variable")
+    rejects(f'set "A=%B:~2%"\n"{PYEXE}" "{SERVER}" --port 8080 %A%\n', BAT, why,
+            "substring arriving through a set variable")
+    info = parses(f'set "X=%PATH:~0,3%"\necho %X% !Y!\n"{PYEXE}" "{SERVER}" --port 8310\n')
+    check(info.port == 8310 and all(lb._EXPR_MARK not in t for t in info.argv),
+          "the same expansions on other lines (set / echo) do not matter")
+    check(lb.expand_vars("%A:~1,2%|%B:x=y%|%%", BAT, {"A": "abc"}, S) == lb._EXPR_MARK + "|" + lb._EXPR_MARK + "|%",
+          "expand_vars marks substring / replace instead of expanding them to ''")
+
+
+def test_x_options() -> None:
+    """-X before serve\\server.py: only the keys in X_OPTIONS (none of them loads code or writes files)."""
+    for key in ("utf8", "utf8=0", "faulthandler", "importtime", "importtime=2", "dev", "warn_default_encoding",
+                "frozen_modules=off", "int_max_str_digits=0", "no_debug_ranges"):
+        for form in (f"-X {key}", f"-X{key}"):
+            info = parses(f'"{PYEXE}" {form} "{SERVER}" --port 8320\n')
+            check(info.port == 8320 and info.argv[1:-3] == tuple(form.split()), f"-X allowed: {form}")
+    for key in ("presite=evil", "pycache_prefix=C:\\x", "tracemalloc", "perf", "gil=0", "showrefcount", "anything",
+                "=utf8"):
+        rejects(f'"{PYEXE}" -X "{key}" "{SERVER}"\n', BAT, "is not allowed", f"-X {key!r} refused")
+        rejects(f'"{PYEXE}" "-X{key}" "{SERVER}"\n', BAT, "is not allowed", f"-X{key} (joined) refused")
+
+
+def test_host() -> None:
+    """--host after serve\\server.py: kept in argv, reported when it is not a loopback address."""
+    for h in ("127.0.0.1", "localhost", "LOCALHOST", "::1", "[::1]", "127.1.2.3", "localhost."):
+        info = parses(f'"{PYEXE}" "{SERVER}" --host {h} --port 8330\n')
+        check(info.host == h and not info.exposed and "--host" in info.argv and "reachable" not in info.summary(),
+              f"loopback --host {h}: not exposed")
+    for h in ("0.0.0.0", "::", "192.168.1.20", "10.0.0.5", "my-pc", "my-pc.lan", "example.com", "localhost.evil"):
+        for form in (f"--host {h}", f"--host={h}"):
+            info = parses(f'"{PYEXE}" "{SERVER}" {form} --port 8331\n')
+            check(info.host == h and info.exposed and f"listens on {h}" in info.summary()
+                  and "reachable from other devices" in info.summary() and tuple(form.split()) == info.argv[2:-2],
+                  f"{form}: exposed, said in the summary ({info.summary()})")
+    info = parses(f'"{PYEXE}" "{SERVER}" --host 0.0.0.0 --host 127.0.0.1\n')
+    check(info.host == "127.0.0.1" and not info.exposed, "the last --host wins (as argparse does)")
+    info = parses(f'"{PYEXE}" "{SERVER}" --port 8332\n')
+    check(info.host is None and not info.exposed, "no --host: None, not exposed (the server's default)")
+    check(lb.is_loopback_host("127.0.0.1") and not lb.is_loopback_host("") and not lb.is_loopback_host("0.0.0.0"),
+          "is_loopback_host: 127.0.0.1 yes; empty and 0.0.0.0 no")
+
+
 def main() -> int:
     for fn in (test_real_bats, test_real_bats_snapshot, test_synthetic, test_rejections, test_tokenizer,
                test_interpreter_must_be_exe, test_only_interpreter_options, test_runnable_lines_only,
-               test_small_parsing_fixes, test_files_and_config):
+               test_small_parsing_fixes, test_files_and_config, test_unevaluated_expansions, test_x_options,
+               test_host):
         print(f"-- {fn.__name__}")
         try:
             fn()

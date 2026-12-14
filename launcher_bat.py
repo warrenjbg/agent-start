@@ -7,8 +7,11 @@ argv (minus `--open`, which would pop a browser tab), the port and the `--config
 
 Because that argv is run directly, the parser is strict about what it accepts: the interpreter must be a python.exe
 / py.exe (never a .bat/.cmd shim, which Popen would hand to cmd.exe), only interpreter options may precede
-serve\server.py (no -c / -m / other scripts), exactly one unconditional launch line may exist, and launchers that
-jump (goto / call :label) before it or launch inside if / for / ( ) blocks are refused with a LauncherError.
+serve\server.py (no -c / -m / other scripts; -X only with the keys in X_OPTIONS), exactly one unconditional launch
+line may exist, and launchers that jump (goto / call :label) before it, launch inside if / for / ( ) blocks, or
+build the launch line with %VAR:~a,b% / %VAR:x=y% / !VAR! (expansions this parser does not evaluate) are refused
+with a LauncherError. A --host after serve\server.py that is not a loopback address is kept and reported
+(LauncherInfo.host / .exposed), so the caller can warn that other devices can reach the server.
 
 All functions are pure apart from reading the .bat / config file (and a PATH lookup for a bare `python`).
 
@@ -23,6 +26,7 @@ Settings) behaves exactly as before.
 from __future__ import annotations
 
 import glob
+import ipaddress
 import json
 import os
 import re
@@ -57,6 +61,13 @@ _EXIT_RE = re.compile(r"^exit(?=$|[\s/])", re.IGNORECASE)
 _FLAG_OPT_RE = re.compile(r"-[uBOEIsSq]+")                # -u -B -O -OO -E -I -s -S -q (and -uB style groups)
 _VALUE_OPTS = frozenset({"-X", "-W"})                     # -X utf8 / -W ignore, or joined: -Xutf8 / -Wignore
 _PY_VERSION_RE = re.compile(r"-(?:[23](?:\.\d+)?(?:-(?:32|64))?|V:\S+)")   # py.exe launcher: -3, -3.12, -V:3.12
+# -X keys allowed before serve\server.py: each only changes how python runs, none loads code or writes files
+# (refused, e.g.: presite=<module> imports a module, pycache_prefix=<dir> writes elsewhere, anything new or unknown)
+X_OPTIONS = frozenset({"utf8", "faulthandler", "importtime", "dev", "warn_default_encoding", "frozen_modules",
+                       "int_max_str_digits", "no_debug_ranges"})
+# expand_vars() puts this in place of %VAR:~a,b% / %VAR:x=y% (substring / replace), which it does not evaluate
+_EXPR_MARK = "\ue000"
+_DELAYED_RE = re.compile(r"![^!\r\n]+!")                    # !VAR! (delayed expansion), also not evaluated
 
 
 class LauncherError(ValueError):
@@ -140,6 +151,12 @@ class LauncherInfo:
     port: int
     config_path: str | None       # --config file, absolute, or None
     model_name: str
+    host: str | None = None       # the --host given after serve\server.py (last one wins), or None
+
+    @property
+    def exposed(self) -> bool:
+        """True when --host is not a loopback address: other devices on the network can reach the server."""
+        return self.host is not None and not is_loopback_host(self.host)
 
     @property
     def endpoint_url(self) -> str:
@@ -164,7 +181,20 @@ class LauncherInfo:
         if self.config_path:
             parts.append(os.path.basename(self.config_path))
         parts.append(f"port {self.port}")
+        if self.exposed:
+            parts.append(f"listens on {self.host} (reachable from other devices)")
         return " · ".join(parts)
+
+
+def is_loopback_host(host: str) -> bool:
+    """localhost / 127.x.x.x / ::1 (brackets allowed). '' , 0.0.0.0, :: , a LAN address or any other name: False."""
+    h = str(host or "").strip().strip("[]").rstrip(".").lower()
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 
 # ------------------------------------------------------------------------------------------- text helpers
@@ -203,6 +233,7 @@ def expand_vars(s: str, bat_path: str, variables: dict[str, str], cwd: str) -> s
     """%~dp0 and friends, %VAR% (bat-local `set` first, then the environment; unknown -> empty), %% -> %.
 
     Batch arguments (%1..%9, %~1..%~9, %*) are empty: Agent Start launches the server without any.
+    %VAR:~a,b% / %VAR:x=y% are not evaluated: they become _EXPR_MARK, and a launch line holding it is refused.
     """
     drive, tail = os.path.splitdrive(bat_path)
     folder, base = os.path.split(tail)
@@ -226,6 +257,8 @@ def expand_vars(s: str, bat_path: str, variables: dict[str, str], cwd: str) -> s
             return bat_path if digit == "0" else ""
         if pct is not None:
             return "%"
+        if ":" in name:
+            return _EXPR_MARK
         key = name.upper()
         if key == "CD":
             return cwd
@@ -530,6 +563,10 @@ def _server_argv(tokens: list[str], bat_name: str) -> int | None:
                     break
                 i += 1
                 value = tokens[i]
+            if tok[:2] == "-X" and not _is_server_script(value) \
+                    and value.split("=", 1)[0].strip().lower() not in X_OPTIONS:
+                raise LauncherError(f"{bat_name}: python -X {value} before serve\\server.py is not allowed "
+                                    f"(only -X {', '.join(sorted(X_OPTIONS))})")
             if tok[:2] == "-W" and "." in (value.split(":") + ["", "", ""])[2]:
                 # python imports a dotted warning category: that would run a module before server.py
                 raise LauncherError(f"{bat_name}: python -W {value} imports a module before serve\\server.py "
@@ -674,6 +711,9 @@ def parse_bat_text(text: str, bat_path: str, *, safe: bool = False) -> LauncherI
                     stop = True
                     break
                 continue
+            if "server.py" in flat.lower() and (_EXPR_MARK in flat or _DELAYED_RE.search(flat)):
+                raise LauncherError(f"{bat_name}: the launch line uses %VAR:~a,b%, %VAR:x=y% or !VAR!, which "
+                                    f"Agent Start does not evaluate; write the paths out instead")
             rest, run_cwd = _strip_prefixes(flat, cwd)
             tokens = tokenize(rest)
             if not tokens:
@@ -705,7 +745,7 @@ def parse_bat_text(text: str, bat_path: str, *, safe: bool = False) -> LauncherI
     else:
         interp = _resolve_interpreter(argv[0], cwd)
     out = [interp] + argv[1:script_i] + [_abs(argv[script_i], cwd)]
-    port, config_path = DEFAULT_PORT, None
+    port, config_path, host = DEFAULT_PORT, None, None
     rest = argv[script_i + 1:]
     i = 0
     while i < len(rest):
@@ -722,6 +762,16 @@ def parse_bat_text(text: str, bat_path: str, *, safe: bool = False) -> LauncherI
         if tok.startswith("--port="):
             port = _port_value(tok.split("=", 1)[1], bat_name)
             out.append(f"--port={port}")
+            i += 1
+            continue
+        if tok == "--host" and nxt is not None:
+            host = nxt
+            out += [tok, nxt]
+            i += 2
+            continue
+        if tok.startswith("--host="):
+            host = tok.split("=", 1)[1]
+            out.append(tok)
             i += 1
             continue
         if tok == "--config" and nxt is not None:
@@ -754,7 +804,8 @@ def parse_bat_text(text: str, bat_path: str, *, safe: bool = False) -> LauncherI
             if size > MAX_CONFIG_BYTES:
                 raise LauncherError(f"{bat_name}: --config is too large ({size} bytes): {config_path}")
     return LauncherInfo(bat_path=bat_path, argv=tuple(out), cwd=cwd, strata_dir=strata_dir, port=port,
-                        config_path=config_path, model_name=model_name_for(config_path, bat_path, safe=safe))
+                        config_path=config_path, model_name=model_name_for(config_path, bat_path, safe=safe),
+                        host=host)
 
 
 def parse_bat(path: str, *, safe: bool = False) -> LauncherInfo:
