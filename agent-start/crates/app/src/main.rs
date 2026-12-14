@@ -1,7 +1,8 @@
 //! Agent Start (Rust): the window and tray, fed by real RAM figures, the real per-app RAM breakdown (read from the
 //! kernel's process table), the real VRAM (NVML) and the real engine: Turn on / Turn off drive the ported supervisor
 //! (engine_ctl -> core::server_manager -> system::engine_sys) with the settings in the data folder's config.json.
-//! The engine's speed graph is not ported yet and stays empty.
+//! The speed graphs and the header's live state come from the engine's poller (Strata: /metrics; llama.cpp: /slots and
+//! the run's log).
 #![windows_subsystem = "windows"]
 
 mod engine_ctl;

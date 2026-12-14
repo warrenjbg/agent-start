@@ -14,6 +14,7 @@ use agent_start_core::engines::get_engine;
 use agent_start_core::idle_watch::{self, IdleWatch};
 use agent_start_core::ram_plan::{self, RamPlan};
 use agent_start_core::sweep::{LaunchRecord, Seen, classify, launch_plan, remember, select};
+use agent_start_core::engines::llama_poller::{LlamaCppPoller, ReadSeek};
 use agent_start_core::metrics_store::{MAX_REQUESTS, MetricsSample, MetricsStore, StrataPoller, WarnLimiter};
 use agent_start_core::server_manager::{EndpointManager, Phase, Status, StopResult};
 use agent_start_system::WinHost;
@@ -61,7 +62,7 @@ const WARN_EVERY_S: f64 = 60.0;
 const IDLE_GRACE_S: f64 = 6.0;
 /// ...and runs anyway after this many failed polls (a game may have pushed the engine into swap).
 const GAME_STOP_METRICS_FAILS: u32 = 5;
-/// Without polls (engines whose poller is not ported) a game stop the engine refused as busy is tried again this
+/// Without polls (an engine without a poller) a game stop the engine refused as busy is tried again this
 /// often, from the status ticks.
 const GAME_STOP_RETRY_S: f64 = 10.0;
 
@@ -355,20 +356,30 @@ impl EngineCtl {
     /// The metrics worker: every LIVE_POLL_S, only while the supervisor confirms the engine on its port, one poll
     /// through the supervisor's engine_http (127.0.0.1:<port>; the engine's headers only to a port that identified
     /// itself). Each result goes to the window first; a failing poll is logged at WARNING at most once a minute.
+    /// llama.cpp's finished requests come from the log of the run this app started (none for one it adopted).
     pub fn start_metrics_worker(&mut self) {
         let Some(m) = self.mgr.clone() else { return };
-        if m.engine().id() != "strata" {
-            return; // the other engines' pollers are not ported yet
+        enum Poller {
+            Strata(StrataPoller),
+            Llama(LlamaCppPoller),
         }
+        let mut poller = match m.engine().id() {
+            "strata" => Poller::Strata(StrataPoller::default()),
+            "llama_cpp" => Poller::Llama(LlamaCppPoller::default()),
+            _ => return, // an engine without a poller: no polls (a busy game stop is retried from the status ticks)
+        };
         self.polled = true;
         let (tx, epoch, verified) = (self.tx.clone(), self.epoch.clone(), self.verified.clone());
         std::thread::Builder::new()
             .name("engine-metrics".into())
             .spawn(move || {
                 let t0 = Instant::now();
-                let mut poller = StrataPoller::default();
                 let mut warn = WarnLimiter::default();
                 let mut last: Option<(u64, f64)> = None; // (epoch, when) of the last poll
+                let open = |p: &str| -> Option<Box<dyn ReadSeek>> {
+                    // read only: the log of the run this app started, in the app's own data folder
+                    std::fs::File::open(p).ok().map(|f| Box::new(f) as Box<dyn ReadSeek>)
+                };
                 loop {
                     std::thread::sleep(Duration::from_secs_f64(LIVE_POLL_S));
                     if !verified.load(Ordering::SeqCst) {
@@ -377,11 +388,24 @@ impl EngineCtl {
                     let ep = epoch.load(Ordering::SeqCst);
                     let now = t0.elapsed().as_secs_f64();
                     let new_run = last.is_none_or(|(e, _)| e != ep);
-                    if new_run {
-                        poller.reset();
-                    }
                     let catch_up = new_run || last.is_some_and(|(_, t)| now - t > CATCH_UP_GAP_S);
-                    let sample = poller.poll(&|meth, path, t| m.engine_http(meth, path, t), catch_up);
+                    let http = |meth: &str, path: &str, t: f64| m.engine_http(meth, path, t);
+                    let sample = match &mut poller {
+                        Poller::Strata(p) => {
+                            if new_run {
+                                p.reset();
+                            }
+                            p.poll(&http, catch_up)
+                        }
+                        Poller::Llama(p) => {
+                            if new_run {
+                                // metrics_worker.run_log_path: the run's log, None for an adopted server
+                                let st = m.status();
+                                p.reset(if st.adopted { None } else { st.log_path.as_deref() });
+                            }
+                            p.poll(Some(&http), &open, catch_up)
+                        }
+                    };
                     last = Some((ep, now));
                     if sample.is_none() && warn.should_warn("poll", now, WARN_EVERY_S) {
                         eprintln!("metrics worker: the metrics poll failed (repeats within 60 s are not logged)");
