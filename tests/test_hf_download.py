@@ -844,6 +844,27 @@ def test_resume():
     ok, r = no_raise(hf.download, lst, f, d)
     check("416 on resume -> restart from zero, ok", ok and sha_of(r) == SHA and len(cdn_requests(cp)) == 2, repr(r))
 
+    # a resume that falls back to zero needs room for the whole file again: checked, refused when it is short
+    saved_free = hf.free_space
+    try:
+        for case, opts in (("server ignores Range (200)", {"range": False}), ("416", {"range_status": 416}),
+                           ("wrong Content-Range", {"range_shift": 1})):
+            d, n = make_part("respace", f, lst)
+            cp = serve_file(f, **opts)
+            hf.free_space = lambda _d, n=n: hf.SPACE_MARGIN_BYTES + (f.size - n) + 10   # the rest fits, all not
+            ok, e = expect_err("disk", hf.download, lst, f, d)
+            check(f"{case}, room only for the rest: refused for free space when starting over",
+                  ok and "free space" in e and not os.path.exists(os.path.join(d, NAME)), e)
+            check(f"{case}: nothing was streamed from zero",
+                  all("Range" in h for h in cdn_requests(cp)), repr([h.get("Range") for h in cdn_requests(cp)]))
+            hf.free_space = saved_free
+            serve_file(f)
+            ok, r = no_raise(hf.download, lst, f, d)
+            check(f"{case}: with room again the next download clears the emptied part and finishes",
+                  ok and sha_of(r) == SHA and entries(d) == {NAME}, f"{r!r} {entries(d)}")
+    finally:
+        hf.free_space = saved_free
+
     # sidecar for a different commit: discarded, no Range
     d, n = make_part("commit", f, lst)
     lst2 = make_listing(f, COMMIT2)

@@ -965,19 +965,13 @@ def _download(listing: RepoListing, file: HfFile, dest_dir: str, progress: Calla
     offset = _resumable(part, side, listing, file)
     if offset == 0:
         _clear_stale(part, side)
-    if not space_ok(dest_real, file.size - offset):
-        free = free_space(dest_real)
-        if free is None:
-            raise HfError("disk", "Could not check the free space on the models drive.")
-        need = file.size - offset + SPACE_MARGIN_BYTES
-        raise HfError("disk", f"Not enough free space for this model. It needs {_gib(need)} free (including a "
-                              f"1 GB margin), the drive has {_gib(free)}.")
+    _need_space(dest_real, file.size - offset)
     owner, name = listing.repo_id.split("/")
     url = (f"{_RESOLVE_BASE}/{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(name, safe='')}"
            f"/resolve/{listing.commit}/{_quote_path(file.path)}")
     log.info("hf download: %s/%s @ %s -> %s (%d bytes, resume at %d)", listing.repo_id, file.path,
              listing.commit[:12], dest_real, file.size, offset)
-    job = _Job(listing, file, part, side, url, t, left, stop_evt, _Progress(progress, file.size))
+    job = _Job(listing, file, part, side, url, t, left, stop_evt, _Progress(progress, file.size), dest_real)
     done, digest = job.run(offset)
     if done != file.size:
         _discard_ours(part, side)
@@ -1009,13 +1003,26 @@ def _gib(n: int | None) -> str:
     return "?" if n is None else f"{n / 1024 ** 3:.1f} GB"
 
 
+def _need_space(dest: str, nbytes: int) -> None:
+    """HfError('disk') unless dest's drive has room for nbytes plus SPACE_MARGIN_BYTES."""
+    if space_ok(dest, nbytes):
+        return
+    free = free_space(dest)
+    if free is None:
+        raise HfError("disk", "Could not check the free space on the models drive.")
+    need = nbytes + SPACE_MARGIN_BYTES
+    raise HfError("disk", f"Not enough free space for this model. It needs {_gib(need)} free (including a "
+                          f"1 GB margin), the drive has {_gib(free)}.")
+
+
 class _Job:
     """One download attempt sequence (resume, or from zero). run() returns (bytes, sha256 hex)."""
 
     def __init__(self, listing: RepoListing, file: HfFile, part: str, side: str, url: str, timeout: float,
-                 left: Callable[[], float], stop_evt: threading.Event | None, rep: _Progress) -> None:
+                 left: Callable[[], float], stop_evt: threading.Event | None, rep: _Progress, dest: str) -> None:
         self.listing, self.file, self.part, self.side, self.url = listing, file, part, side, url
         self.timeout, self.left, self.stop_evt, self.rep = timeout, left, stop_evt, rep
+        self.dest = dest
         self.fd: int | None = None
 
     def _close(self) -> None:
@@ -1028,17 +1035,19 @@ class _Job:
 
     def _restart(self) -> None:
         """Start the kept part over from zero: it is emptied through the handle this job holds (the same proven
-        file, its note stays valid), never deleted and made again by name."""
+        file, its note stays valid), never deleted and made again by name. The free-space check made for the
+        resume covered only the missing bytes, so it is made again for the whole file (HfError 'disk')."""
         if self.fd is None:
             _discard_ours(self.part, self.side)
             if _plain_size(self.part) is not None:
                 raise HfError("disk", "An old partial download could not be deleted.")
-            return
-        try:
-            os.lseek(self.fd, 0, os.SEEK_SET)
-            os.ftruncate(self.fd, 0)
-        except OSError as e:
-            raise _disk_error("start the partial download over", e) from None
+        else:
+            try:
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                os.ftruncate(self.fd, 0)
+            except OSError as e:
+                raise _disk_error("start the partial download over", e) from None
+        _need_space(self.dest, self.file.size)
 
     def run(self, offset: int) -> tuple[int, str]:
         try:
