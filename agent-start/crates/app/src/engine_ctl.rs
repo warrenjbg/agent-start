@@ -20,6 +20,8 @@ use agent_start_system::WinHost;
 use agent_start_system::engine_sys::{WinEngineSys, data_dir};
 use agent_start_core::watch_controller::{HostState, Src, WatchController, WatchHost};
 
+use agent_start_core::alias_controller::{AliasController, AliasView};
+
 use crate::watchers::{WatchEv, Watchers, wall_now};
 
 /// What the workers report to the window.
@@ -36,6 +38,8 @@ pub enum Ev {
     Swept(agent_start_system::sweep::CloseResult),
     /// after Turn off: what was opened again, for the note
     Reopened(String),
+    /// one Hermes alias update finished: (the model it was for, its result)
+    Alias(String, agent_start_core::hermes_alias::AliasResult),
 }
 
 /// The list the user ticks before a start (the sweep dialog).
@@ -127,6 +131,8 @@ pub struct EngineCtl {
     polled: bool,
     /// a toast button / the controller asked for the window
     pub show_window_req: bool,
+    /// keeps Hermes' "llama" alias in step with the served model (state.json "hermes_alias", off by default)
+    alias: AliasController,
 }
 
 impl EngineCtl {
@@ -153,6 +159,7 @@ impl EngineCtl {
             Err(e) => (None, Some(e), "Strata".to_string()),
         };
         let saved = saved_state(&home.join("state.json"));
+        let alias = AliasController::new(saved.get("hermes_alias") == Some(&serde_json::Value::Bool(true)), true);
         let mut watch = WatchController::new(&saved);
         watch.cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         let mut watch_rx = None;
@@ -198,6 +205,7 @@ impl EngineCtl {
             last_stop_game: None,
             polled: false,
             show_window_req: false,
+            alias,
         }
     }
 
@@ -493,6 +501,12 @@ impl EngineCtl {
                     }
                 }
                 Ev::Reopened(text) => self.note = Some(text),
+                Ev::Alias(model, res) => {
+                    if let Some(n) = self.alias.result(&model, &res, false) {
+                        self.note = Some(n.replace('\n', " · "));
+                    }
+                    self.alias_check(); // the model may have changed while hermes ran
+                }
                 Ev::Metrics { epoch, sample } => {
                     if epoch != self.epoch.load(Ordering::SeqCst) || self.ui != Ui::Serving {
                         continue; // a late poll of another run, or the engine is no longer serving
@@ -574,6 +588,7 @@ impl EngineCtl {
                             if !self.polled {
                                 self.check_game_stop(); // no polls: a busy game stop is retried from here
                             }
+                            self.alias_check();
                         }
                         Phase::Idle => {
                             if self.ui == Ui::Serving {
@@ -628,6 +643,41 @@ impl EngineCtl {
         if std::mem::take(&mut self.watch_reset) {
             self.watch.new_session();
         }
+    }
+
+    /// Every status poll while serving: bring Hermes' alias in step when the served model or port is new this run
+    /// (hermes_alias decides how hermes runs; this only starts the one worker).
+    fn alias_check(&mut self) {
+        let supported = self.mgr.as_ref().is_some_and(|m| m.engine().id() == "llama_cpp");
+        let view = AliasView {
+            active: self.ui == Ui::Serving,
+            loaded: self.loaded,
+            model_id: self.model.as_deref(),
+            port: self.cfg.get("port").and_then(serde_json::Value::as_i64),
+            supported,
+            destroyed: false,
+        };
+        let find = || agent_start_core::hermes_alias::find_hermes(&app_env(), &|p| Path::new(p).is_file());
+        let Some(job) = self.alias.check(&view, &find) else { return };
+        let tx = self.tx.clone();
+        std::thread::Builder::new()
+            .name("hermes-alias".into())
+            .spawn(move || {
+                use agent_start_core::hermes_alias::{Ctx, TIMEOUT_S, sync_alias};
+                let env = app_env();
+                let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                let exists = |p: &str| Path::new(p).is_file();
+                let ctx = Ctx {
+                    runner: &agent_start_system::hermes::WinRunner,
+                    exists: &exists,
+                    env: &env,
+                    timeout_s: TIMEOUT_S,
+                    cwd: &cwd,
+                };
+                let res = sync_alias(&job.model, &job.url, Some(&job.exe), &ctx);
+                let _ = tx.send(Ev::Alias(job.model, res));
+            })
+            .expect("hermes-alias thread");
     }
 
     /// A start (ours, or an engine found running): a new serving session for the alerts.
@@ -845,6 +895,11 @@ impl WatchHost for EngineCtl {
     fn show_window(&mut self) {
         self.show_window_req = true;
     }
+}
+
+/// This app's environment as text (for finding hermes.exe; values that are not Unicode are read lossily).
+fn app_env() -> Vec<(String, String)> {
+    std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect()
 }
 
 /// state.json as JSON (the Python app's saved choices); Null when missing or unreadable.

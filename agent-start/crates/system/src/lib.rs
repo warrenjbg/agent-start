@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod engine_sys;
+pub mod hermes;
 pub mod host;
 pub mod nvml;
 pub mod proc_table;
