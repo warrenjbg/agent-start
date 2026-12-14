@@ -338,6 +338,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._reopen_this = False                # this start's choice (read from the sweep dialog)
         self._reopen_offer: list = []            # records offered as a one-click "Reopen …" line while idle
         self._reopening = False
+        self._reopen_stop = threading.Event()    # per reopen run: Turn on / exit stop it before its next app
         # Safe Turn off / model switch while Strata answers a request
         self._stop_pending: tuple[str, Any] | None = None     # ("off", None) | ("switch", LauncherInfo)
         self._idle_since: float | None = None
@@ -500,7 +501,9 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
     # ------------------------------------------------------------------ reopen swept apps
     def _reopen_worker(self, auto_reopen: bool = True) -> None:
         """Worker, after Turn off: relaunch the auto apps one by one; games stay pending as a one-click offer.
-        auto_reopen False (Settings switch off): nothing starts by itself; every app is offered as one click."""
+        auto_reopen False (Settings switch off): nothing starts by itself; every app is offered as one click.
+        Turn on (or Quit) sets this run's stop event: the apps not started by then stay pending (see below)."""
+        stop = self._reopen_stop
         try:
             records = reopen.load_pending()
             if not records:
@@ -518,10 +521,10 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                 log.info("reopen after Turn off is off: offering %d app(s) as one click", len(offer))
                 self.post(self._reopen_done, [], [r.to_dict() for r in offer])
                 return
-            results = reopen.reopen(records, stagger_s=REOPEN_STAGGER_S, stop_evt=self._stop_evt,
+            results = reopen.reopen(records, stagger_s=REOPEN_STAGGER_S, stop_evt=stop,
                                     on_progress=lambda d, t, n: self.post(self._reopen_progress, d, t, n))
-            # interrupted (Quit, a restart): what was not started yet stays pending and is offered at the next
-            # start, instead of being dropped from the file
+            # interrupted (Turn on, Quit, a restart): what was not started yet stays pending - reopened after the
+            # next Turn off, or offered at the next start - instead of being dropped from the file
             keep = reopen.not_started(auto, results) + list(manual)
             if keep:
                 reopen.save_pending(keep)
@@ -545,7 +548,8 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         failed = [r for r in results if not r.get("ok") and r.get("status") != "cancelled"]
         for r in failed:
             log.warning("reopen: %s not started: %s", r.get("name"), r.get("reason"))
-        self._reopen_offer = [reopen.LaunchRecord.from_dict(d) for d in manual]
+        if self.state_name == IDLE:              # turned on meanwhile: no offer over the start (they stay pending)
+            self._reopen_offer = [reopen.LaunchRecord.from_dict(d) for d in manual]
         if self.state_name != IDLE or not (results or manual):
             return                               # nothing was pending: leave the "Stopped · freed" note alone
         if started or failed:
@@ -1098,6 +1102,11 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             if self._found_strata is None or not self.open_model_menu(anchor=self.toggle):
                 self.open_settings(found=self._found_strata)     # nothing to start yet and nothing to pick from
             return
+        if self._reopening:
+            # The apps closed for the engine are still being reopened: they would take back the RAM this load
+            # needs. Stop before the next one; the rest stay pending and are reopened after the next Turn off.
+            self._reopen_stop.set()
+            log.info("Turn on: reopening the closed apps stops here; the rest stay pending")
         self._sweep_note = ""
         self._reopen_this = False
         self.watch.cancel_game = None
@@ -1663,10 +1672,12 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                 # turned off for an engine switch: reopen what the sweep closed, and only once that has finished
                 # (_reopen_done) save the choice and restart - the restart would cut the reopening short
                 self._switch_after_reopen = True
+                self._reopen_stop = threading.Event()
                 self._run_worker("hc-reopen", self._reopen_worker, self._reopen_pref and not self._skip_reopen_once)
             elif not self._exit_pending:
                 self.watch.arm_resume(stop_game)      # stopped for a game / an app: offer the turn-on once it closes
                 self._reopening = True
+                self._reopen_stop = threading.Event()
                 auto = self._reopen_pref and not self._skip_reopen_once
                 self._run_worker("hc-reopen", self._reopen_worker, auto)
             self._skip_reopen_once = False
@@ -2303,6 +2314,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             return
         self._destroyed = True
         self._stop_evt.set()
+        self._reopen_stop.set()                  # Quit / restart: the apps not reopened yet stay pending
         tray, self.tray = self.tray, None
         if tray is not None:
             try:

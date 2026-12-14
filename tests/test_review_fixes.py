@@ -264,6 +264,50 @@ def test_reopen_keeps_what_was_not_started() -> None:
         app.destroy()
 
 
+def test_turn_on_stops_reopen() -> None:
+    """Review finding: Turn on while the apps closed for the engine are still being reopened stops the reopening
+    before the next app (they would take back the RAM the load needs); the rest stay pending for the next Turn off
+    and no Reopen offer is put over the start."""
+    app, det, ep = U.new_app()
+    orig = (reopen.load_pending, reopen.classify, reopen.reopen, reopen.save_pending, reopen.clear_pending)
+    saved: list[list[str]] = []
+    seen: dict = {}
+    try:
+        recs = [reopen.LaunchRecord(name=n, exe=f"C:\\Apps\\{n}.exe") for n in ("a", "b", "c")]
+        reopen.load_pending = lambda *a, **k: list(recs)
+        reopen.classify = lambda records: (list(recs), [], [])
+        reopen.save_pending = lambda rs: saved.append([r.name for r in rs])
+        reopen.clear_pending = lambda: saved.append([])
+
+        def slow(records, stop_evt=None, **k):           # 'a' started, then waits before 'b' (the stagger)
+            seen["evt"] = stop_evt
+            stopped = stop_evt is not None and stop_evt.wait(5.0)
+            rest = {"ok": False, "reason": "cancelled", "status": "cancelled"} if stopped else \
+                {"ok": True, "reason": "started", "status": "started"}
+            return [{"name": "a", "ok": True, "reason": "started", "status": "started"},
+                    dict(rest, name="b"), dict(rest, name="c")]
+        reopen.reopen = slow
+        app._reopen_stop = threading.Event()             # as _on_stopped does for each reopen run
+        app._reopening = True
+        app._run_worker("t-reopen", app._reopen_worker, True)
+        check(U.pump_until(app, lambda: "evt" in seen, 3.0), "the reopen run is under way")
+        n = len(ep.start_calls)
+        app.turn_on(skip_sweep=True)
+        check(seen["evt"] is not None and seen["evt"].is_set() and not app._stop_evt.is_set(),
+              "Turn on sets this reopen run's stop event (not the app's)")
+        check(U.pump_until(app, lambda: not app._reopening, 5.0), "the reopen run ends")
+        check(saved == [["b", "c"]], f"the apps not reopened yet stay pending ({saved})")
+        check(app._reopen_offer == [] and app.state_name == main.STARTING and len(ep.start_calls) == n + 1,
+              f"no Reopen offer over the start; the start goes on ({app._reopen_offer}, {app.state_name})")
+        fresh = app._reopen_stop
+        app._reopen_done([], [{"name": "late", "exe": "C:\\x.exe"}])
+        check(app._reopen_offer == [], "an offer that arrives while not idle is not set")
+        check(fresh is app._reopen_stop, "the run's event is replaced only when the next reopen run begins")
+    finally:
+        (reopen.load_pending, reopen.classify, reopen.reopen, reopen.save_pending, reopen.clear_pending) = orig
+        app.destroy()
+
+
 # ------------------------------------------------------------------------------------------------ sweep dialog
 def test_sweep_dialog_clicks() -> None:
     app, det, ep = U.new_app()
@@ -295,7 +339,7 @@ def test_sweep_dialog_clicks() -> None:
 def run() -> int:
     for t in (test_memory_watch_arming, test_tick_collects_after_an_error, test_ready_status_off_the_tk_thread,
               test_switch_waits_for_pending_stop, test_switch_restarts_after_reopen,
-              test_reopen_keeps_what_was_not_started, test_sweep_dialog_clicks):
+              test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen, test_sweep_dialog_clicks):
         print(f"-- {t.__name__}")
         try:
             t()
