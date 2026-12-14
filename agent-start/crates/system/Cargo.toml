@@ -10,7 +10,9 @@ agent-start-core = { path = "../core" }
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Wdk_System_SystemInformation",
 ] }
 
@@ -18,7 +20,5 @@ windows = { version = "0.101.0", features = [
 # the process-table test checks its rows against independent Windows sources (Toolhelp, EnumProcesses, ...)
 windows = { version = "0.101.0", features = [
     "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_ProcessStatus",
     "Win32_System_RemoteDesktop",
-    "Win32_System_Threading",
 ] }

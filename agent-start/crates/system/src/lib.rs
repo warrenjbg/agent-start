@@ -19,6 +19,18 @@ pub trait Memory {
     fn status(&self) -> Option<MemoryStatus>;
 }
 
+/// Hand this app's own pages back to Windows (EmptyWorkingSet on our own process only). Called once after start-up
+/// work that touches many pages it will not touch again (NVML's init): the pages come back only if used.
+pub fn trim_own_working_set() {
+    #[cfg(windows)]
+    // SAFETY: the pseudo-handle of this process; no other process is touched.
+    unsafe {
+        let _ = windows::Win32::System::ProcessStatus::K32EmptyWorkingSet(
+            windows::Win32::System::Threading::GetCurrentProcess(),
+        );
+    }
+}
+
 /// The real PC (GlobalMemoryStatusEx).
 pub struct WinMemory;
 

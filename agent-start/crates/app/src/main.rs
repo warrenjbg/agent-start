@@ -1,15 +1,21 @@
-//! Agent Start (Rust): milestone 1 - the real window and tray, fed by real RAM figures and a FAKE engine.
+//! Agent Start (Rust): the real window and tray, fed by real RAM figures, the real per-app RAM breakdown (read from
+//! the kernel's process table), the real VRAM (NVML) and a FAKE engine.
 //!
-//! Nothing here starts, stops or contacts a model server, reads another process, or touches a file: the engine
-//! below is a simulation so the window can be judged (feel, size, RAM, no VRAM) before any real logic is ported.
+//! Nothing here starts, stops or contacts a model server, or touches a file: the engine below is a simulation so
+//! the window can be judged (feel, size, RAM, no VRAM) before the engine logic is ported. Reading the process table
+//! is read-only (no process is opened).
 #![windows_subsystem = "windows"]
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agent_start_core::text_util::gb;
-use agent_start_system::{Memory, WinMemory};
+use agent_start_core::ram_breakdown::{self, Kind, RamScan};
+use agent_start_core::text_util::{gb, short};
+use agent_start_core::vram_sampler::{self, VramSampler};
+use agent_start_system::{Memory, Nvml, ProcessTable, WinMemory, WinProcessTable};
 use slint::{Color, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -17,9 +23,7 @@ use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 slint::include_modules!();
 
 const BARS: usize = 30;
-const VRAM_POINTS: usize = 60;
 const FAKE_ENGINE_MB: f64 = 20.0 * 1024.0; // the simulated model's RAM while serving
-const FAKE_VRAM_TOTAL_GB: f64 = 16.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
@@ -32,7 +36,6 @@ enum Phase {
 struct Sim {
     phase: Phase,
     rng: u64,
-    vram: Vec<f32>,   // 0..1 of the card
     decode: Vec<f32>, // 0..1 of 120 tok/s
     last_rate: f32,
 }
@@ -52,15 +55,14 @@ fn rgb(hex: u32) -> Color {
 }
 
 /// SVG path commands for the VRAM line (a 600 x 100 box, the graph's own shape; y down) and the area under it.
-fn vram_paths(points: &[f32]) -> (String, String) {
+/// points: (time, 0..1 of the card); x is the time within the last `window` seconds before `now`.
+fn vram_paths(points: &[(f64, f64)], now: f64, window: f64) -> (String, String) {
     if points.is_empty() {
         return (String::new(), String::new());
     }
-    let n = points.len().max(2) - 1;
-    let xy: Vec<(f32, f32)> = points
+    let xy: Vec<(f64, f64)> = points
         .iter()
-        .enumerate()
-        .map(|(i, v)| (600.0 * i as f32 / n as f32, 100.0 - 92.0 * v.clamp(0.0, 1.0) - 4.0))
+        .map(|(t, v)| ((600.0 * (1.0 - (now - t) / window)).clamp(0.0, 600.0), 100.0 - 92.0 * v.clamp(0.0, 1.0) - 4.0))
         .collect();
     let mut line = format!("M {:.2} {:.2}", xy[0].0, xy[0].1);
     for (x, y) in &xy[1..] {
@@ -69,6 +71,50 @@ fn vram_paths(points: &[f32]) -> (String, String) {
     let last_x = xy.last().map(|p| p.0).unwrap_or(0.0);
     let area = format!("{line} L {last_x:.2} 100 L {:.2} 100 Z", xy[0].0);
     (line, area)
+}
+
+/// The VRAM worker: one NVML reading every INTERVAL_S (5 minutes kept), each handed to the window through the event
+/// loop. Without an NVIDIA driver the graph says "unavailable" and NVML is looked for again every RETRY_S.
+fn start_vram_worker(ui: slint::Weak<AppWindow>) {
+    std::thread::Builder::new()
+        .name("vram".into())
+        .spawn(move || {
+            let t0 = Instant::now();
+            let mut sampler = VramSampler::new(Nvml::default());
+            let mut trimmed = false;
+            loop {
+                let now = t0.elapsed().as_secs_f64();
+                sampler.sample_once(now);
+                if !trimmed && now >= 4.0 {
+                    // start-up (the first frames, NVML's init) touched pages it will not need again
+                    trimmed = true;
+                    agent_start_system::trim_own_working_set();
+                }
+                let snap = sampler.snapshot(now);
+                let (value, line, area) = match (snap.available, snap.total_mb) {
+                    (Some(true), Some(total)) => {
+                        let pts: Vec<(f64, f64)> = snap.samples.iter().map(|(t, mb)| (*t, mb / total)).collect();
+                        let (line, area) = vram_paths(&pts, now, vram_sampler::WINDOW_S);
+                        let used = snap.samples.last().map_or(0.0, |s| s.1);
+                        (format!("{:.1} / {:.1} GB", used / 1024.0, total / 1024.0), line, area)
+                    }
+                    (None, _) => ("–".to_string(), String::new(), String::new()),
+                    _ => ("VRAM unavailable".to_string(), String::new(), String::new()),
+                };
+                if ui
+                    .upgrade_in_event_loop(move |ui| {
+                        ui.set_vram_value(SharedString::from(value));
+                        ui.set_vram_line(line.into());
+                        ui.set_vram_area(area.into());
+                    })
+                    .is_err()
+                {
+                    return; // the event loop is gone: the app is closing
+                }
+                std::thread::sleep(Duration::from_secs_f64(vram_sampler::INTERVAL_S));
+            }
+        })
+        .expect("vram thread");
 }
 
 /// A small green-dot tray icon drawn in code (no image files or decoders needed).
@@ -87,25 +133,78 @@ fn tray_icon_image(on: bool) -> tray_icon::Icon {
     tray_icon::Icon::from_rgba(rgba, S, S).expect("tray icon")
 }
 
-fn sample_rows() -> Vec<RamRow> {
-    // FAKE rows until the process-table port (Phase 2) lands
-    let tints = [0x5b8def, 0xd09a4e, 0x9b7fd0, 0x3fb0a8, 0xc9707d];
-    let rows = [("chrome", "×12", 3.5, 1.0), ("Code", "×6", 1.5, 0.43), ("Discord", "×4", 0.7, 0.2),
-                ("explorer", "", 0.2, 0.06), ("Steam", "×3", 0.18, 0.05)];
-    let mut out: Vec<RamRow> = rows
+// the memory list's colours (theme.py): a muted categorical ramp by rank, grey for Other, darker grey for System
+const SEGMENT_COLORS: [u32; 8] = [0x6e8fc4, 0xc0925a, 0x9a7bc0, 0x4fa3a0, 0xc27480, 0xa6a25e, 0xb57aae, 0xc98a6a];
+const OTHER_COLOR: u32 = 0x4b4d55;
+const SYSTEM_COLOR: u32 = 0x36373d; // theme.mix(APPS_SEG, SURFACE, 0.55)
+
+/// The list's lines for one scan and the RAM in use now (ram_breakdown.breakdown + main_view._fill_ram_rows).
+/// The engine is simulated, so nothing of the real RAM is booked to it. None = no scan yet.
+fn ram_rows(scan: Option<&RamScan>, used_mb: Option<f64>) -> (Vec<RamRow>, String) {
+    let Some(scan) = scan else {
+        let row = RamRow { name: "Collecting…".into(), count: "".into(), value: "".into(), frac: 0.0,
+                           tint: rgb(0x26282d) };
+        return (vec![row], String::new());
+    };
+    let rows = ram_breakdown::breakdown(Some(scan), used_mb, Some(0.0), ram_breakdown::TOP_N);
+    let peak = rows.iter().map(|r| r.mb).fold(0.0, f64::max);
+    let peak = if peak > 0.0 { peak } else { 1.0 };
+    let total: f64 = rows.iter().map(|r| r.mb).sum();
+    let out = rows
         .iter()
-        .zip(tints)
-        .map(|((n, c, g, f), t)| RamRow {
-            name: (*n).into(),
-            count: (*c).into(),
-            value: format!("{g:.1} GB").into(),
-            frac: *f,
-            tint: rgb(t),
+        .map(|r| {
+            let app = r.kind == Kind::App;
+            let tint = match r.kind {
+                Kind::App => SEGMENT_COLORS.get(r.rank as usize).copied().unwrap_or(OTHER_COLOR),
+                Kind::Other => OTHER_COLOR,
+                Kind::System => SYSTEM_COLOR,
+            };
+            RamRow {
+                name: if app { short(&r.label, 26) } else { r.label.clone() }.into(),
+                count: if app && r.count > 1 { format!("×{}", r.count) } else { String::new() }.into(),
+                value: ram_breakdown::fmt_mb(r.mb).into(),
+                frac: (r.mb / peak).clamp(0.0, 1.0) as f32,
+                tint: rgb(tint),
+            }
         })
         .collect();
-    out.push(RamRow { name: "System / kernel".into(), count: "".into(), value: "16.6 GB".into(), frac: 1.0,
-                      tint: rgb(0x3a3c43) });
-    out
+    let caption = if rows.is_empty() { String::new() } else { format!("{} in use", ram_breakdown::fmt_mb(total)) };
+    (out, caption)
+}
+
+/// Fill the RAM list from the last scan (UI thread).
+fn show_ram_rows(ui: &AppWindow, scan: Option<&RamScan>, mem: &WinMemory) {
+    let used = mem.status().map(|m| (m.total_mb - m.avail_mb).max(0.0));
+    let (rows, total) = ram_rows(scan, used);
+    ui.set_ram_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_ram_total(total.into());
+}
+
+/// The breakdown worker: waits for a request (the window asks only while it is visible), reads the process table
+/// once, groups it and hands the result to the window through the event loop. Idle (blocked) otherwise.
+fn start_ram_worker(ui: slint::Weak<AppWindow>, last: Arc<Mutex<Option<RamScan>>>) -> mpsc::Sender<()> {
+    let (tx, rx) = mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("ram-scan".into())
+        .spawn(move || {
+            while rx.recv().is_ok() {
+                while rx.try_recv().is_ok() {} // several requests queued: one scan answers them all
+                let Some(table) = WinProcessTable.snapshot() else { continue };
+                // pid 0 (System Idle Process) has no memory of its own; the engine is simulated: no engine pids
+                let scan = ram_breakdown::scan(
+                    &[],
+                    table.iter().filter(|p| p.pid != 0).map(|p| (p.pid, p.name.as_str(), p.wset as f64)),
+                );
+                drop(table);
+                *last.lock().unwrap() = Some(scan);
+                let last = last.clone();
+                let _ = ui.upgrade_in_event_loop(move |ui| {
+                    show_ram_rows(&ui, last.lock().unwrap().as_ref(), &WinMemory);
+                });
+            }
+        })
+        .expect("ram-scan thread");
+    tx
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -114,7 +213,6 @@ fn main() -> Result<(), slint::PlatformError> {
     let sim = Rc::new(RefCell::new(Sim {
         phase: Phase::Idle,
         rng: 0x9e37_79b9_7f4a_7c15,
-        vram: vec![0.2; VRAM_POINTS],
         decode: vec![0.0; BARS],
         last_rate: 0.0,
     }));
@@ -127,14 +225,16 @@ fn main() -> Result<(), slint::PlatformError> {
     if flag("--demo-serving") {
         let mut s = sim.borrow_mut();
         s.phase = Phase::Serving;
-        s.vram = (0..VRAM_POINTS).map(|i| if i < 20 { 0.2 } else { 0.73 }).collect();
         s.decode = (0..BARS).map(|i| 0.76 + 0.1 * ((i * 7 % 5) as f32 / 5.0)).collect();
         s.last_rate = 101.3;
     }
 
-    ui.set_ram_rows(ModelRc::new(VecModel::from(sample_rows())));
-    ui.set_ram_caption("BY APP (SAMPLE)".into());
-    ui.set_ram_total("".into());
+    // the per-app RAM list: a worker scans the process table every SCAN_S while the window is visible
+    let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
+    let ram_tx = start_ram_worker(ui.as_weak(), ram_scan.clone());
+    ui.set_ram_caption("BY APP".into());
+    start_vram_worker(ui.as_weak());
+    show_ram_rows(&ui, None, &mem);
 
     // tray icon + menu
     let menu = Menu::new();
@@ -197,11 +297,23 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     // the once-a-second refresh: real RAM, the simulated engine and its graphs
-    let tick = {
+    let mut tick = {
         let weak = ui.as_weak();
         let sim = sim.clone();
+        let mut last_scan_ask: Option<Instant> = None;
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            // ask for a breakdown scan only while the window is on screen, at most every SCAN_S
+            if ui.window().is_visible() && !ui.window().is_minimized()
+                && last_scan_ask.is_none_or(|t| t.elapsed().as_secs_f64() >= ram_breakdown::SCAN_S)
+            {
+                last_scan_ask = Some(Instant::now());
+                let _ = ram_tx.send(());
+            }
+            if ui.get_ram_open() {
+                // "System / kernel" follows the RAM in use between two scans
+                show_ram_rows(&ui, ram_scan.lock().unwrap().as_ref(), &mem);
+            }
             let mut s = sim.borrow_mut();
             if let Phase::Loading(t0) = s.phase
                 && t0.elapsed() >= Duration::from_secs(3)
@@ -209,14 +321,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 s.phase = Phase::Serving;
             }
             let phase = s.phase;
-            let jitter = s.rand();
-            let target_vram = match phase {
-                Phase::Idle => 0.2,
-                Phase::Loading(_) => 0.2 + 0.5 * jitter,
-                Phase::Serving => 0.73,
-            };
-            s.vram.remove(0);
-            s.vram.push(target_vram);
             if phase == Phase::Serving {
                 let rate = 92.0 + 18.0 * s.rand();
                 s.last_rate = rate;
@@ -250,11 +354,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_legend_free(format!("Free {}", gb(Some(free), 1)).into());
             }
 
-            let (line, area) = vram_paths(&s.vram);
-            ui.set_vram_line(line.into());
-            ui.set_vram_area(area.into());
-            let used_gb = FAKE_VRAM_TOTAL_GB * *s.vram.last().unwrap_or(&0.0) as f64;
-            ui.set_vram_value(SharedString::from(format!("{used_gb:.1} / {FAKE_VRAM_TOTAL_GB:.1} GB")));
             ui.set_decode(ModelRc::new(VecModel::from(s.decode.clone())));
             ui.set_decode_value(if s.last_rate > 0.0 { format!("{:.1} tok/s", s.last_rate) }
                                 else { "–".into() }.into());
