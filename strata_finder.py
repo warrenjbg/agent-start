@@ -1,8 +1,18 @@
 r"""Find Strata install folders on this PC: a bounded, read-only, breadth-first directory walk.
 
 A directory qualifies as a Strata install when it contains serve\server.py AND at least one run-*.bat that
-launcher_bat.parse_bat(safe=True) accepts, whose serve\server.py is this very directory's, and for which
-launcher_bat.missing_files(safe=True) is None (python.exe, server.py and the --config file all exist).
+launcher_bat.parse_bat(safe=True) accepts, whose serve\server.py is this very directory's, for which
+launcher_bat.missing_files(safe=True) is None (python.exe, server.py and the --config file all exist), and which
+passes launcher_trust_problem() (see "Trust" below).
+
+Trust: these folders were not picked by the user, and another account on the PC can create C:\tools\serve\server.py
+plus a run-*.bat and a python.exe. So the .bat, the install folder, serve\, server.py, the interpreter, its folder
+(and venv root) and the --config file must each be owned by this user, Administrators, SYSTEM or TrustedInstaller
+and grant no write / append / delete / permission-change right to anyone else (trust_problem()), and the
+interpreter must look like a real Python install (pyvenv.cfg beside it or one folder up, or python3*.dll beside
+it). A folder made directly under a drive root usually inherits "Authenticated Users: Modify" and is therefore NOT
+adopted: the user picks such a launcher in Settings. Whoever adopts a found launcher calls vet_launcher(path) again
+right before (the files may have changed since the search) and asks the user first.
 
 Safety / cost rules:
   * Only os.scandir() listings are used to walk; the only files ever read are the candidate run-*.bat files (and
@@ -22,13 +32,17 @@ Safety / cost rules:
     optional threading.Event (also checked before every .bat). When a bound is hit the folders found so far are
     returned. The walk - including default_roots() when roots is None - runs on a private daemon thread, so a
     single blocking call cannot keep the caller past the budget (+0.25 s).
+  * serve\ must be a plain folder and serve\server.py a plain file (lstat; reparse points - symlinks, junctions,
+    cloud placeholders - are refused), so the check never follows a `serve` link to another machine.
   * Never raises; problems are logged at DEBUG on the 'agent_start' logger. No Tk: safe on a worker thread.
 """
 from __future__ import annotations
 
 import ctypes
+import glob
 import logging
 import os
+import stat as _stat
 import string
 import threading
 import time
@@ -56,6 +70,19 @@ _IO_REPARSE_TAG_SYMLINK = 0xA000000C
 _NAME_SURROGATE_BIT = 0x20000000         # IsReparseTagNameSurrogate: symlinks, junctions/mount points, ...
 _DRIVE_FIXED = 3
 
+# trust (found installs): who may own / write a file Agent Start would run without the user having picked it
+_SID_SYSTEM, _SID_ADMINS = "S-1-5-18", "S-1-5-32-544"
+_SID_TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+_SID_CREATOR_OWNER, _SID_OWNER_RIGHTS = "S-1-3-0", "S-1-3-4"      # stand for the owner, who is checked separately
+_TRUSTED_OWNERS = frozenset({_SID_SYSTEM, _SID_ADMINS, _SID_TRUSTED_INSTALLER})
+_TRUSTED_WRITERS = _TRUSTED_OWNERS | {_SID_CREATOR_OWNER, _SID_OWNER_RIGHTS}
+# write data / add file, append data / add subfolder, delete child, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL,
+# GENERIC_WRITE, MAXIMUM_ALLOWED
+_WRITE_MASK = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000 | 0x02000000
+_INHERIT_ONLY_ACE = 0x8
+_ALLOW_ACE_TYPES = frozenset({0x0, 0x9})          # ACCESS_ALLOWED_ACE, ACCESS_ALLOWED_CALLBACK_ACE
+_OWNER_SECURITY_INFORMATION, _DACL_SECURITY_INFORMATION = 0x1, 0x4
+
 # KNOWNFOLDERID GUIDs and CSIDL fallbacks
 _FOLDERS = (
     ("Downloads", "{374DE290-123F-4565-9164-39C4925E467B}", None),
@@ -66,9 +93,155 @@ _FOLDERS = (
 
 @dataclass
 class Found:
+    """A Strata install the search found by itself. Every launcher passed vet_launcher() at search time; nothing
+    here was picked by the user, so whoever adopts one asks the user first and calls vet_launcher() again."""
     strata_dir: str
     launchers: list[str] = field(default_factory=list)   # usable run-*.bat paths, sorted by name
     newest_mtime: float = 0.0                             # max mtime of the launchers
+    auto_found: bool = True                               # always True: not chosen by the user
+
+
+# ------------------------------------------------------------------------------------------- trust
+_user_sid_cache: list[str] = []
+
+
+def _current_user_sid() -> str | None:
+    if not _user_sid_cache:
+        try:
+            import win32api
+            import win32security  # type: ignore[import-untyped, unused-ignore]
+            tok = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+            try:
+                sid = win32security.GetTokenInformation(tok, win32security.TokenUser)[0]
+            finally:
+                tok.Close()
+            _user_sid_cache.append(win32security.ConvertSidToStringSid(sid))
+        except Exception as exc:
+            log.debug("strata_finder: current user SID unavailable: %s", exc)
+            return None
+    return _user_sid_cache[0]
+
+
+def _security(path: str) -> tuple[str, list[tuple[int, int, int, str]] | None]:
+    """(owner SID, [(ace type, ace flags, access mask, SID)] or None for a NULL DACL) of `path`. Raises OSError /
+    pywintypes.error when it cannot be read. A seam for tests."""
+    import win32security  # type: ignore[import-untyped, unused-ignore]
+    sd = win32security.GetFileSecurity(path, _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION)
+    owner = win32security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner())
+    dacl = sd.GetSecurityDescriptorDacl()
+    if dacl is None:
+        return owner, None
+    aces: list[tuple[int, int, int, str]] = []
+    for i in range(dacl.GetAceCount()):
+        ace = dacl.GetAce(i)
+        (ace_type, flags), mask = ace[0], ace[1]
+        sid = ace[-1]
+        try:
+            sid_s = win32security.ConvertSidToStringSid(sid)
+        except Exception:
+            sid_s = "?"                                # an object ACE or anything odd: counts as a stranger
+        aces.append((int(ace_type), int(flags), int(mask) & 0xFFFFFFFF, sid_s))
+    return owner, aces
+
+
+def trust_problem(path: str) -> str | None:
+    """Why the file or folder `path` must not be trusted for a found install, or None when it is owned by this user,
+    Administrators, SYSTEM or TrustedInstaller AND nobody else is allowed to write, append, delete or re-permission
+    it. Inherit-only entries are ignored (they do not apply to `path`); a deny entry is not credited (stricter).
+    An entry for a SID no account on this PC has (LookupAccountSid: ERROR_NONE_MAPPED - typically a user of another
+    PC, carried over with copied or restored files) is ignored: nobody can log on with it here. An unreadable owner
+    or permission list is a problem. Never raises. Only for local fixed-drive paths."""
+    try:
+        if launcher_bat.unsafe_path_reason(path):
+            return f"not a local path: {path}"
+        me = _current_user_sid()
+        if me is None:
+            return "this user's account could not be read"
+        owner, aces = _security(path)
+        if owner != me and owner not in _TRUSTED_OWNERS:
+            return f"owned by another account ({owner}): {path}"
+        if aces is None:
+            return f"anyone may change it (no permission list): {path}"
+        for ace_type, flags, mask, sid in aces:
+            if ace_type not in _ALLOW_ACE_TYPES or flags & _INHERIT_ONLY_ACE or not mask & _WRITE_MASK:
+                continue
+            if sid != me and sid not in _TRUSTED_WRITERS and _account_exists(sid):
+                return f"another account ({sid}) may change it: {path}"
+        return None
+    except Exception as exc:
+        return f"its owner and permissions could not be read ({type(exc).__name__}): {path}"
+
+
+_ERROR_NONE_MAPPED = 1332
+_account_cache: dict[str, bool] = {}
+
+
+def _account_exists(sid: str) -> bool:
+    """False only when Windows says no account has this SID (ERROR_NONE_MAPPED); any other answer, or an error,
+    counts as an account (stricter). Cached. A seam for tests."""
+    if sid not in _account_cache:
+        try:
+            import win32security  # type: ignore[import-untyped, unused-ignore]
+            win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid(sid))
+            _account_cache[sid] = True
+        except Exception as exc:
+            _account_cache[sid] = getattr(exc, "winerror", None) != _ERROR_NONE_MAPPED
+    return _account_cache[sid]
+
+
+def python_install_problem(exe: str) -> str | None:
+    """None when `exe` sits where a real Python install puts it: pyvenv.cfg beside it or one folder up (a venv), or a
+    python3*.dll beside it (a full install). Otherwise the reason. Never raises."""
+    try:
+        here = os.path.dirname(os.path.abspath(exe))
+        if os.path.isfile(os.path.join(here, "pyvenv.cfg")) or \
+                os.path.isfile(os.path.join(os.path.dirname(here), "pyvenv.cfg")):
+            return None
+        if glob.glob(os.path.join(glob.escape(here), "python3*.dll")):
+            return None
+    except Exception as exc:
+        return f"the interpreter's folder could not be read ({type(exc).__name__}): {exe}"
+    return f"the interpreter does not look like a Python install (no pyvenv.cfg, no python3*.dll): {exe}"
+
+
+def launcher_trust_problem(info: launcher_bat.LauncherInfo) -> str | None:
+    """trust_problem() for everything a found launcher would run or read: the .bat, the install folder, serve\\,
+    server.py, the interpreter (which must also pass python_install_problem()), its folder and venv root, and the
+    --config file. The first problem, or None. Never raises."""
+    try:
+        exe = info.argv[0]
+        why = python_install_problem(exe)
+        if why:
+            return why
+        script = next(t for t in info.argv[1:] if launcher_bat._is_server_script(t))
+        here = os.path.dirname(exe)
+        paths = [info.bat_path, info.strata_dir, os.path.dirname(script), script, exe, here]
+        if os.path.isfile(os.path.join(os.path.dirname(here), "pyvenv.cfg")):
+            paths.append(os.path.dirname(here))         # Scripts\ -> the venv root
+        if info.config_path:
+            paths.append(info.config_path)
+        for p in paths:
+            why = trust_problem(p)
+            if why:
+                return why
+        return None
+    except Exception as exc:
+        return f"the launcher could not be checked ({type(exc).__name__})"
+
+
+def vet_launcher(path: str) -> launcher_bat.LauncherInfo:
+    """Everything the search requires of one found run-*.bat, as one call: parse_bat(safe=True), the files exist
+    (missing_files(safe=True)), and launcher_trust_problem(). Returns the LauncherInfo; raises LauncherError with
+    the reason. main.py calls this right before adopting a found launcher (after asking the user), because the
+    files may have changed since the search."""
+    info = launcher_bat.parse_bat(path, safe=True)
+    miss = launcher_bat.missing_files(info, safe=True)
+    if miss:
+        raise launcher_bat.LauncherError(miss)
+    why = launcher_trust_problem(info)
+    if why:
+        raise launcher_bat.LauncherError(f"{info.bat_name} is not used automatically: {why}")
+    return info
 
 
 # ------------------------------------------------------------------------------------------- roots
@@ -215,6 +388,28 @@ def _attrs(st, path: str) -> int:
     return getattr(st, "st_file_attributes", 0) or 0
 
 
+def _plain_dir(entry: os.DirEntry) -> bool:
+    """A real folder: not a symlink / junction / any reparse point, not cloud-only (cached scandir data + lstat)."""
+    try:
+        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+            return False
+        if hasattr(entry, "is_junction") and entry.is_junction():
+            return False
+        attrs = _attrs(entry.stat(follow_symlinks=False), entry.path)
+    except OSError:
+        return False
+    return not attrs & (_FILE_ATTRIBUTE_REPARSE_POINT | _CLOUD_ONLY)
+
+
+def _plain_file(path: str) -> bool:
+    """lstat only: a regular file that is not a reparse point and not cloud-only (never follows a link)."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return _stat.S_ISREG(st.st_mode) and not _attrs(st, path) & (_FILE_ATTRIBUTE_REPARSE_POINT | _CLOUD_ONLY)
+
+
 def _cloud_only(entry: os.DirEntry) -> bool:
     """True for an online-only (not downloaded) file/folder; uses the cached scandir data, no extra I/O."""
     try:
@@ -242,6 +437,10 @@ def _usable_launchers(dirpath: str, bat_names: list[str], out_of_time=None) -> l
             miss = launcher_bat.missing_files(info, safe=True)
             if miss:
                 log.debug("strata_finder: %s unusable: %s", path, miss)
+                continue
+            why = launcher_trust_problem(info)
+            if why:
+                log.info("strata_finder: %s not adopted: %s", path, why)
                 continue
             out.append((os.path.normpath(path), os.path.getmtime(path)))
         except launcher_bat.LauncherError as exc:
@@ -374,8 +573,8 @@ def _list_dir(path: str, depth: int, limit: int, visited: set[str], out_of_time,
                         continue
                 except OSError:
                     continue
-                if low == "serve":
-                    has_serve = True
+                if low == "serve" and _plain_dir(entry):
+                    has_serve = True                # a link / junction named serve is never followed
                 if depth < limit and not _skip_entry(entry):
                     subdirs.append(entry.path)
     except (PermissionError, OSError) as exc:
@@ -384,7 +583,7 @@ def _list_dir(path: str, depth: int, limit: int, visited: set[str], out_of_time,
     except Exception as exc:
         log.debug("strata_finder: error listing %s: %s", path, exc)
         return []
-    if has_serve and bats and not out_of_time() and os.path.isfile(os.path.join(path, "serve", "server.py")):
+    if has_serve and bats and not out_of_time() and _plain_file(os.path.join(path, "serve", "server.py")):
         usable = _usable_launchers(path, bats, out_of_time)
         if usable:
             k = _key(path)

@@ -61,6 +61,8 @@ def make_strata(parent: Path, name: str, models=("a",), with_python: bool = True
         (sdir / "serve" / "server.py").write_text("", encoding="utf-8")
     if with_python:
         (sdir / ".venv" / "Scripts" / "python.exe").write_text("", encoding="utf-8")
+        # a found install's interpreter must look like a real venv (strata_finder.python_install_problem)
+        (sdir / ".venv" / "pyvenv.cfg").write_text("home = C:\\Python314\n", encoding="utf-8")
     for n in models:
         (sdir / f"strata-{n}.json").write_text(json.dumps({"model_name": f"model-{n}"}), encoding="utf-8")
         (sdir / f"run-{n}.bat").write_text(bat_text(sdir, n), encoding="utf-8", newline="")
@@ -749,6 +751,158 @@ def test_abort_between_bats() -> None:
     check("without out_of_time every usable .bat is returned", len(all_res) == 4, f"{all_res}")
 
 
+def test_trust() -> None:
+    section("found installs: owner, permissions and a real-looking interpreter (another account's plant is refused)")
+    me = strata_finder._current_user_sid()
+    check("this user's SID is read", isinstance(me, str) and me.startswith("S-1-5-"), repr(me))
+    base = TMP / "trust"
+    good = make_strata(base, "Good")
+    bat = str(good / "run-a.bat")
+    check("a temp-folder install made by this user is trusted (real owner / permission check)",
+          strata_finder.trust_problem(str(good)) is None and strata_finder.trust_problem(bat) is None,
+          f"{strata_finder.trust_problem(str(good))} / {strata_finder.trust_problem(bat)}")
+    info = strata_finder.vet_launcher(bat)
+    check("vet_launcher() returns the LauncherInfo of a trusted launcher", info.bat_path == os.path.normpath(bat))
+    found = find_strata([str(base)], time_budget_s=10)
+    check("the trusted install is found, marked as found (not picked by the user)",
+          keys(found) == {k(good)} and all(f.auto_found for f in found), f"{sorted(keys(found))}")
+
+    # the real permission check: grant Everyone write on one file of our own temp install
+    victim = good / "serve" / "server.py"
+    try:
+        import ntsecuritycon
+        import win32security
+        sd = win32security.GetFileSecurity(str(victim), win32security.DACL_SECURITY_INFORMATION)
+        dacl = sd.GetSecurityDescriptorDacl()
+        dacl.AddAccessAllowedAce(win32security.ACL_REVISION, ntsecuritycon.FILE_GENERIC_WRITE,
+                                 win32security.CreateWellKnownSid(win32security.WinWorldSid, None))
+        sd.SetSecurityDescriptorDacl(1, dacl, 0)
+        win32security.SetFileSecurity(str(victim), win32security.DACL_SECURITY_INFORMATION, sd)
+        acl_ok = True
+    except Exception as exc:  # noqa: BLE001
+        print(f"  NOTE: could not change the test file's permissions ({exc}); real-ACL check skipped")
+        acl_ok = False
+    if acl_ok:
+        why = strata_finder.trust_problem(str(victim)) or ""
+        check("server.py writable by Everyone: refused, the reason names the account", "S-1-1-0" in why, why)
+        check("...and the install is no longer found", k(good) not in keys(find_strata([str(base)], time_budget_s=10)))
+        try:
+            strata_finder.vet_launcher(bat)
+            check("vet_launcher() refuses it", False, "no LauncherError")
+        except LauncherError as exc:
+            check("vet_launcher() refuses it with the reason", "not used automatically" in str(exc), str(exc))
+    shutil.rmtree(good, ignore_errors=True)
+
+    # owners and permission lists through the seam
+    stranger, users, auth = "S-1-5-21-1-2-3-1002", "S-1-5-32-545", "S-1-5-11"
+    orphan = "S-1-5-21-9-8-7-1000"
+    check("_account_exists: Everyone and Users exist; a made-up SID of no account does not",
+          strata_finder._account_exists("S-1-1-0") and strata_finder._account_exists(users)
+          and not strata_finder._account_exists(orphan))
+    sys_full = (0, 3, 0x1F01FF, "S-1-5-18")
+    cases = [
+        ("owned by another user", (stranger, [sys_full]), "owned by another account"),
+        ("no permission list (NULL DACL)", (me, None), "no permission list"),
+        ("Authenticated Users may modify (a folder under C:\\)", (me, [sys_full, (0, 3, 0x1301BF, auth)]), auth),
+        ("Users may append (add a subfolder)", (me, [(0, 0, 0x4, users)]), users),
+        ("another user may change permissions", (me, [(0, 0, 0x40000, stranger)]), stranger),
+        ("another user has GENERIC_ALL", (me, [(0, 0, 0x10000000, stranger)]), stranger),
+        ("another user may delete it", (me, [(0, 0, 0x10000, stranger)]), stranger),
+        ("a callback allow entry for another user", (me, [(9, 0, 0x2, stranger)]), stranger),
+    ]
+    fine = [
+        ("owned by this user, SYSTEM / Admins / owner rights full", (me, [sys_full, (0, 3, 0x1F01FF, "S-1-5-32-544"),
+                                                                       (0, 3, 0x1F01FF, "S-1-3-4")])),
+        ("owned by Administrators", ("S-1-5-32-544", [sys_full])),
+        ("owned by TrustedInstaller, Users read + execute", (strata_finder._SID_TRUSTED_INSTALLER,
+                                                            [(0, 0, 0x1200A9, users)])),
+        ("another account's write entry is inherit-only (does not apply here)", (me, [(0, 0x0B, 0x1301BF, auth)])),
+        ("a deny entry for another account", (me, [(1, 0, 0x1F01FF, stranger)])),
+        ("full control for a SID no account on this PC has (another PC's user, copied files)",
+         (me, [sys_full, (0, 0x10, 0x1F01FF, orphan)])),
+    ]
+    orig, orig_known = strata_finder._security, strata_finder._account_exists
+    strata_finder._account_exists = lambda sid: sid != orphan       # the stranger is a real account here
+    try:
+        for label, result, needle in cases:
+            strata_finder._security = lambda p, _r=result: _r
+            why = strata_finder.trust_problem(str(base))
+            check(f"refused: {label}", bool(why) and needle in why, repr(why))
+        for label, result in fine:
+            strata_finder._security = lambda p, _r=result: _r
+            check(f"trusted: {label}", strata_finder.trust_problem(str(base)) is None,
+                  repr(strata_finder.trust_problem(str(base))))
+
+        def unreadable(p):
+            raise OSError(5, "denied")
+        strata_finder._security = unreadable
+        check("owner / permissions unreadable: refused, no exception",
+              "could not be read" in (strata_finder.trust_problem(str(base)) or ""))
+
+        # one foreign-owned file anywhere in what the launcher runs or reads makes the install unusable
+        for part in ("run-a.bat", "", "serve", r"serve\server.py", r".venv\Scripts\python.exe", r".venv\Scripts",
+                     ".venv", "strata-a.json"):
+            sdir = make_strata(base, "Part" + part.replace("\\", "_").replace(".", "_"))
+            target = os.path.normcase(os.path.normpath(os.path.join(str(sdir), part)))
+
+            def planted(p, _t=target):
+                return (stranger if os.path.normcase(os.path.normpath(p)) == _t else me), [sys_full]
+            strata_finder._security = planted
+            got = keys(find_strata([str(sdir.parent)], time_budget_s=10))
+            check(f"another account owns {part or 'the install folder'}: install NOT found", k(sdir) not in got,
+                  f"{sorted(got)}")
+            shutil.rmtree(sdir, ignore_errors=True)
+    finally:
+        strata_finder._security, strata_finder._account_exists = orig, orig_known
+
+    # the interpreter must look like a real Python install
+    bare = make_strata(base, "BarePython")
+    (bare / ".venv" / "pyvenv.cfg").unlink()
+    py = str(bare / ".venv" / "Scripts" / "python.exe")
+    check("python.exe without pyvenv.cfg or python3*.dll: refused",
+          "does not look like a Python install" in (strata_finder.python_install_problem(py) or ""))
+    check("...and that install is NOT found", k(bare) not in keys(find_strata([str(base)], time_budget_s=10)))
+    (bare / ".venv" / "Scripts" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    check("pyvenv.cfg beside python.exe: accepted", strata_finder.python_install_problem(py) is None)
+    (bare / ".venv" / "Scripts" / "pyvenv.cfg").unlink()
+    (bare / ".venv" / "Scripts" / "python314.dll").write_bytes(b"")
+    check("python3*.dll beside python.exe (a full install): accepted",
+          strata_finder.python_install_problem(py) is None)
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def test_serve_link_not_followed() -> None:
+    section("a `serve` that is a junction is never followed (no lookup through it)")
+    base = TMP / "serve-link"
+    sdir = make_strata(base, "Strata")
+    real_serve = base / "elsewhere"
+    shutil.move(str(sdir / "serve"), str(real_serve))
+    try:
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(sdir / "serve"), str(real_serve)], capture_output=True,
+                           text=True, creationflags=CREATE_NO_WINDOW, timeout=20)
+        ok = r.returncode == 0 and (sdir / "serve").exists()
+    except Exception:
+        ok = False
+    if not ok:
+        print("  NOTE: mklink /J failed; serve-junction check skipped")
+        return
+    try:
+        with fs_recorder() as calls:
+            found = find_strata([str(base)], time_budget_s=10)
+        through = [(n, a) for n, a in calls if any(os.path.normcase(str(sdir / "serve" / "server.py"))
+                                                   == os.path.normcase(str(x)) for x in a)]
+        check("install whose serve is a junction NOT found", k(sdir) not in keys(found), f"{sorted(keys(found))}")
+        check("server.py behind the junction never looked up", not through, f"{through[:3]}")
+        check("_plain_file: a regular file yes, a folder no, a missing path no",
+              strata_finder._plain_file(str(real_serve / "server.py")) and not strata_finder._plain_file(str(base))
+              and not strata_finder._plain_file(str(base / "nope.py")))
+    finally:
+        try:
+            os.rmdir(sdir / "serve")             # removes the junction only, never its target
+        except OSError:
+            pass
+
+
 def smoke_real_pc() -> None:
     section("real-PC smoke (read-only): find_strata(default_roots(), time_budget_s=10)")
     t0 = time.monotonic()
@@ -777,7 +931,8 @@ def main() -> int:
                    test_time_budget_and_stop, test_sorting_and_best, test_never_raises, test_default_roots,
                    test_multi_root_fairness, test_roots_none_in_thread, test_default_roots_skip_network,
                    test_safe_mode_hostile_paths, test_safe_mode_config_rules, test_normal_mode_unchanged,
-                   test_cloud_only_skipped, test_abort_between_bats, smoke_real_pc):
+                   test_cloud_only_skipped, test_abort_between_bats, test_trust, test_serve_link_not_followed,
+                   smoke_real_pc):
             try:
                 fn()
             except Exception:
