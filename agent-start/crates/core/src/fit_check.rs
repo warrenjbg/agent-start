@@ -14,19 +14,28 @@ pub const MAX_STDOUT_BYTES: usize = 4096;
 pub const ALLOWED_TOOLS: [&str; 1] = ["llama-fit-params.exe"];
 const ENV_BLOCK: [&str; 7] = ["HF_", "_URL", "RPC", "LOG", "DOCKER", "API_KEY", "TOKEN"];
 
-/// The file-system half of the path rules: Python's `os.path.abspath` and `os.path.realpath`.
+/// The OS half of the rules: Python's `os.path.abspath` and `os.path.realpath`, the existence check, and the
+/// app's environment (`os.environ`), which the gate filters into the tool's.
 pub trait Paths {
     fn abspath(&self, p: &str) -> String;
     fn realpath(&self, p: &str) -> String;
     fn exists(&self, p: &str) -> bool;
+    fn env_vars(&self) -> Vec<(String, String)>;
 }
 
-/// What the caller runs when the gate says yes: list argv (program first), working folder, time limit.
+/// What the caller runs when the gate says yes: list argv (program first), working folder, time limit and the
+/// environment (already filtered by [`tool_env`]).
+///
+/// The runner's own duties, as fit_check.py does them: no shell (argv as a list); stdin closed (DEVNULL); stdout
+/// read, at most MAX_STDOUT_BYTES kept ([`read_output`]); stderr discarded; CREATE_NO_WINDOW; `cwd` as the working
+/// folder; `env` as the whole environment; and when `timeout_s` runs out, the child it started is killed and the
+/// result is None (subprocess.run does this). Any failure to start is None too; it never raises.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunPlan {
     pub argv: Vec<String>,
     pub cwd: String,
     pub timeout_s: f64,
+    pub env: Vec<(String, String)>,
 }
 
 /// The engine's pre-check, as `engines.base.FitCheck`.
@@ -48,6 +57,8 @@ pub fn gate(check: &FitCheck, engine_program: Option<&str>, fs: &dyn Paths) -> R
     if !isabs(program) {
         return Err("not an absolute path".into());
     }
+    // Python uses casefold(); to_lowercase is stricter: e.g. 'ſ' (long s) casefolds to 's' but stays 'ſ' here, so
+    // "llama-fit-paramſ.exe" is refused here and was let through to the existence check in Python
     if !program.to_lowercase().ends_with(".exe") {
         return Err("not an .exe".into());
     }
@@ -80,7 +91,9 @@ pub fn gate(check: &FitCheck, engine_program: Option<&str>, fs: &dyn Paths) -> R
     }
     let mut argv = vec![program.to_string()];
     argv.extend(check.args.iter().cloned());
-    Ok(RunPlan { argv, cwd: folder, timeout_s: t.min(MAX_TIMEOUT_S) })
+    let vars = fs.env_vars();
+    let env = tool_env(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    Ok(RunPlan { argv, cwd: folder, timeout_s: t.min(MAX_TIMEOUT_S), env })
 }
 
 /// The tool's environment: the app's own minus llama.cpp settings that would download, contact another machine or
@@ -113,6 +126,7 @@ pub(crate) mod testfs {
     pub struct FakeFs {
         pub links: Vec<(String, String)>,
         pub exists: bool,
+        pub env: Vec<(String, String)>,
     }
 
     impl Paths for FakeFs {
@@ -131,6 +145,9 @@ pub(crate) mod testfs {
                 }
             }
             n
+        }
+        fn env_vars(&self) -> Vec<(String, String)> {
+            self.env.clone()
         }
         fn exists(&self, _p: &str) -> bool {
             self.exists
@@ -158,7 +175,7 @@ mod tests {
     }
 
     fn fs() -> FakeFs {
-        FakeFs { links: vec![], exists: true }
+        FakeFs { links: vec![], exists: true, env: vec![] }
     }
 
     #[test]
@@ -172,6 +189,14 @@ mod tests {
         assert_eq!(plan.timeout_s, 20.0);
         assert_eq!(gate(&fc(&tool(), &[], 600.0), Some(&engine()), &fs()).unwrap().timeout_s, 60.0);
         assert_eq!(gate(&fc(&tool(), &[], 0.5), Some(&engine()), &fs()).unwrap().timeout_s, 0.5);
+        let env = vec![("PATH".to_string(), "x".to_string()), ("HF_TOKEN".into(), "secret".into()),
+                       ("LLAMA_ARG_MODEL_URL".into(), "u".into()), ("LLAMA_ARG_CTX_SIZE".into(), "8192".into())];
+        let with_env = FakeFs { links: vec![], exists: true, env };
+        let plan = gate(&fc(&tool(), &[], 20.0), Some(&engine()), &with_env).unwrap();
+        assert_eq!(plan.env, [("PATH".to_string(), "x".to_string()), ("LLAMA_ARG_CTX_SIZE".into(), "8192".into())]);
+        // casefold vs lower case: the long s is refused here (stricter than Python)
+        let long_s = format!(r"{ENG_DIR}\llama-fit-param{}.exe", '\u{17f}');
+        assert_eq!(gate(&fc(&long_s, &[], 20.0), Some(&engine()), &fs()), Err("not a known fit tool".into()));
     }
 
     #[test]
@@ -203,7 +228,7 @@ mod tests {
         for (c, eng) in cases {
             assert!(gate(&c, eng, &fs()).is_err(), "{c:?} {eng:?}");
         }
-        let no_file = FakeFs { links: vec![], exists: false };
+        let no_file = FakeFs { links: vec![], exists: false, env: vec![] };
         assert_eq!(gate(&fc(&tool(), &[], 20.0), Some(&e), &no_file), Err("no such file".into()));
         for prog in [
             format!(r"{}\Llama-Fit-Params.EXE", ENG_DIR.to_uppercase()),
@@ -217,10 +242,10 @@ mod tests {
 
     #[test]
     fn junctions() {
-        let link = FakeFs { links: vec![(r"C:\J".into(), ENG_DIR.into())], exists: true };
+        let link = FakeFs { links: vec![(r"C:\J".into(), ENG_DIR.into())], exists: true, env: vec![] };
         assert!(gate(&fc(r"C:\J\llama-fit-params.exe", &[], 20.0), Some(&engine()), &link).is_err());
         assert!(gate(&fc(r"C:\J\llama-fit-params.exe", &[], 20.0), Some(r"C:\J\llama-server.exe"), &link).is_ok());
-        let same = FakeFs { links: vec![(tool(), engine())], exists: true };
+        let same = FakeFs { links: vec![(tool(), engine())], exists: true, env: vec![] };
         assert!(gate(&fc(&tool(), &[], 20.0), Some(&engine()), &same).is_err());
     }
 
@@ -261,7 +286,7 @@ mod golden {
         for c in g["gate"].as_array().unwrap() {
             let links = c["links"].as_array().unwrap().iter()
                 .map(|l| (l[0].as_str().unwrap().to_string(), l[1].as_str().unwrap().to_string())).collect();
-            let fs = FakeFs { links, exists: c["exists"].as_bool().unwrap() };
+            let fs = FakeFs { links, exists: c["exists"].as_bool().unwrap(), env: vec![] };
             let check = FitCheck {
                 program: c["program"].as_str().unwrap().into(),
                 args: c["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect(),
