@@ -929,6 +929,47 @@ def test_resume():
     ok, e = expect_err("mismatch", hf.download, lst, f, d)
     check("corrupt kept prefix -> whole-file hash mismatch, part deleted", ok and entries(d) == set(), e)
 
+    # a complete part left by a crash between the last write and the rename: hashed and finished, no download
+    def complete_part(tag: str) -> str:
+        serve_file(f)
+        dd = newdir(tag)
+        final = os.path.join(os.path.realpath(dd), NAME)
+        real_rename = os.rename
+
+        def crash_rename(a, b):
+            if os.path.normcase(str(b)) == os.path.normcase(final):
+                raise OSError(5, "simulated crash before the rename")
+            return real_rename(a, b)
+        os.rename = crash_rename
+        try:
+            expect_err("disk", hf.download, lst, f, dd)
+        finally:
+            os.rename = real_rename
+        return dd
+    d = complete_part("complete")
+    check("complete part kept with its note; pending_part reports the full size",
+          entries(d) == {NAME + ".part", NAME + ".part.json"} and hf.pending_part(d, f, lst) == f.size,
+          f"{entries(d)} {hf.pending_part(d, f, lst)}")
+    cp = serve_file(f)
+    calls: list[tuple[int, int]] = []
+    ok, r = no_raise(hf.download, lst, f, d, progress=lambda a, b: calls.append((a, b)))
+    check("complete part with the right sha256: renamed into place, nothing requested from the CDN",
+          ok and sha_of(r) == SHA and entries(d) == {NAME} and not cdn_requests(cp), f"{r!r} {entries(d)}")
+    check("...progress ends at (size, size)", bool(calls) and calls[-1] == (f.size, f.size), repr(calls[-2:]))
+    d = complete_part("completebad")
+    part = os.path.join(d, NAME + ".part")
+    with open(part, "r+b") as fh:
+        fh.seek(5)
+        b = fh.read(1)
+        fh.seek(5)
+        fh.write(bytes([b[0] ^ 0xFF]))
+    cp = serve_file(f)
+    ok, r = no_raise(hf.download, lst, f, d)
+    reqs = cdn_requests(cp)
+    check("complete part with a wrong sha256: started over from zero (no Range), finished right",
+          ok and sha_of(r) == SHA and len(reqs) == 1 and "Range" not in reqs[0] and entries(d) == {NAME},
+          f"{r!r} {entries(d)} {reqs}")
+
     # cancel during the re-hash keeps the part
     d, n = make_part("rehashcancel", f, lst)
     stop = threading.Event()

@@ -868,9 +868,10 @@ def _sidecar_matches(side: str, listing: RepoListing, file: HfFile) -> bool:
 
 def _resumable(part: str, side: str, listing: RepoListing, file: HfFile) -> int:
     """Bytes of a kept <name>.part that may be resumed: its note names this file and commit and proves the part
-    is the one this app created. 0 otherwise."""
+    is the one this app created. 0 otherwise. A part of the full size (a crash between the last write and the
+    rename) counts too: it is hashed and, when it matches, renamed into place without a download."""
     n = _plain_size(part)
-    if n is None or not 0 < n < file.size or not _sidecar_matches(side, listing, file) \
+    if n is None or not 0 < n <= file.size or not _sidecar_matches(side, listing, file) \
             or not _proven(part, _read_sidecar(side)):
         return 0
     return n
@@ -1065,6 +1066,15 @@ class _Job:
             try:
                 hasher = self._rehash(offset)
             except _Restart:
+                self._restart()
+                offset, hasher = 0, hashlib.sha256()
+            if offset and offset == self.file.size:
+                digest = hasher.hexdigest()
+                if digest == self.file.sha256:   # complete and right (a crash before the rename): nothing to fetch
+                    log.info("hf download: the kept part is complete and its sha256 matches; finishing it")
+                    self._close()
+                    return offset, digest
+                log.info("hf download: the kept part is complete but its sha256 does not match; starting from zero")
                 self._restart()
                 offset, hasher = 0, hashlib.sha256()
         resp = None
