@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -290,6 +291,14 @@ def test_atomic_write() -> None:
     check(hb.flush() is False and hb.dirty, "unwritable location -> False, stays dirty")
 
 
+BAD_RE = re.compile(r"usage\.json\.[0-9]{8}-[0-9]{6}(?:-[0-9]{1,3})?\.bad")
+
+
+def bad_copies(path: Path) -> list[Path]:
+    """The set-aside copies next to path (any name ending in .bad), sorted by name."""
+    return sorted((p for p in path.parent.iterdir() if p.name.endswith(".bad")), key=lambda p: p.name)
+
+
 def _bad_case(content: bytes | str, label: str) -> None:
     path = fresh()
     if isinstance(content, str):
@@ -301,8 +310,9 @@ def _bad_case(content: bytes | str, label: str) -> None:
     except Exception as exc:  # noqa: BLE001
         check(False, f"{label}: raised {exc!r}")
         return
-    bad = path.with_name("usage.json.bad")
-    ok = (h.totals().total.requests == 0 and h.days() == [] and bad.exists() and bad.read_bytes() == content
+    bads = bad_copies(path)
+    ok = (h.totals().total.requests == 0 and h.days() == [] and len(bads) == 1 and bads[0].read_bytes() == content
+          and BAD_RE.fullmatch(bads[0].name) is not None
           and not path.exists() and any("unusable" in w for w in CAP.warnings()))
     check(ok, f"{label}: empty history, .bad kept, warning, no raise")
     h.record(sample("m", rq("a", NOW)))
@@ -346,20 +356,41 @@ def test_corrupt_files() -> None:
     _bad_case(doc(recent=[["a", "x"]]), "recent time as text")
     _bad_case(doc(recent=[["", 1.0]]), "recent empty key")
     _bad_case(doc(recent=[["a", 1.0, 2]]), "recent triple")
-    # a second corruption replaces the older .bad (one copy, not a pile)
+    # a second corruption no longer replaces the earlier copy: each gets its own timestamped name (changed on
+    # purpose: before, usage.json.bad was overwritten), and only the newest KEEP_BAD copies are kept, never a pile
     path = fresh()
     path.write_text("junk1")
     UsageHistory(path, clock=clock)
     path.write_text("junk2")
     UsageHistory(path, clock=clock)
-    check(path.with_name("usage.json.bad").read_text() == "junk2" and len(list(path.parent.iterdir())) == 1,
-          "one .bad copy (the newest)")
+    bads = bad_copies(path)
+    check(sorted(b.read_text() for b in bads) == ["junk1", "junk2"] and len(list(path.parent.iterdir())) == 2
+          and all(BAD_RE.fullmatch(b.name) for b in bads), f"two corruptions: two copies ({[b.name for b in bads]})")
+    path = fresh()
+    path.with_name("usage.json.bad").write_text("legacy")          # the name earlier versions used: the oldest
+    keep = path.with_name("usage.json.old-notes.bad")             # not this module's naming: never touched
+    keep.write_text("mine")
+    t = [NOW]
+    for i in range(1, 6):
+        path.write_text(f"junk{i}")
+        t[0] = NOW + i * 2.0
+        UsageHistory(path, clock=lambda: t[0])
+    ours = [b for b in bad_copies(path) if b != keep]
+    check(uh.KEEP_BAD == 3 and sorted(b.read_text() for b in ours) == ["junk3", "junk4", "junk5"],
+          f"five corruptions: the newest {uh.KEEP_BAD} copies kept, older ones and the legacy .bad removed "
+          f"({[b.name for b in ours]})")
+    check(keep.read_text() == "mine", "a .bad file of another naming is left alone")
+    path = fresh()
+    for i in range(1, 3):                                          # the same second: a -n suffix, nothing lost
+        path.write_text(f"same{i}")
+        UsageHistory(path, clock=clock)
+    check(sorted(b.read_text() for b in bad_copies(path)) == ["same1", "same2"], "same timestamp: both kept")
     # tolerated: missing counters read as 0, unknown keys ignored, BOM
     path = fresh()
     path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"version": 1, "days": {"2026-11-13": {"m": {"requests": 3}}},
                                                    "extra": 1}).encode())
     h = UsageHistory(path, clock=clock)
-    check(h.totals().total.requests == 3 and not path.with_name("usage.json.bad").exists(),
+    check(h.totals().total.requests == 3 and bad_copies(path) == [],
           "missing fields = 0, extra keys ignored, BOM ok")
 
 
@@ -516,7 +547,7 @@ def test_energy_old_file() -> None:
           and _near(u.decode_s, 1.5) and _near(u.served_s, 600.0), "old-format file: every old number kept")
     check(u.gpu_wh == 0.0 and u.gpu_busy_wh == 0.0 and u.gpu_tokens == 0 and not u.has_energy
           and u.tokens_per_wh is None, "old-format file: energy fields read as zero, no energy, no tok/Wh")
-    check(not h.dirty and not path.with_name("usage.json.bad").exists() and h.record(sample("m", rq("a", 1.0))) == 0,
+    check(not h.dirty and bad_copies(path) == [] and h.record(sample("m", rq("a", 1.0))) == 0,
           "old-format file: not set aside, not dirty, its saved keys still known")
     h.add_served("m", 1.0, now=local(2026, 11, 12, 13))
     check(h.flush() is True, "old-format file: saved after a change")
