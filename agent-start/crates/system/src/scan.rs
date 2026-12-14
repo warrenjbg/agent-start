@@ -79,6 +79,51 @@ pub fn scan_apps(
     Some((apps, procs))
 }
 
+/// The watchers' snapshot (game_watch.take_snapshot + the kernel table in one): every process's name, parent,
+/// create time, session and working sets, and its exe path. Read-only: a process is opened with query rights only,
+/// once per (pid, create time); later passes reuse the path. None when the table cannot be read.
+#[derive(Default)]
+pub struct WatchSnapshot {
+    exes: HashMap<(u32, u64), Option<String>>,
+}
+
+impl WatchSnapshot {
+    pub fn take(&mut self) -> Option<Vec<agent_start_core::game_watch::WProc>> {
+        let table = WinProcessTable.snapshot()?;
+        let mut live = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(table.len());
+        for p in table {
+            let exe = match p.create_time {
+                Some(ct) if p.pid != 0 && p.pid != 4 => {
+                    let key = (p.pid, ct.to_bits());
+                    live.insert(key);
+                    self.exes.entry(key).or_insert_with(|| win::exe_path(p.pid)).clone()
+                }
+                _ => None,
+            };
+            out.push(agent_start_core::game_watch::WProc {
+                pid: p.pid,
+                name: p.name,
+                exe,
+                create_time: p.create_time,
+                ppid: Some(p.ppid),
+                session_id: Some(p.session_id),
+                wset: p.wset,
+                wset_private: p.wset_private,
+                dead: false,
+            });
+        }
+        self.exes.retain(|k, _| live.contains(k)); // processes gone: forget their paths
+        Some(out)
+    }
+}
+
+/// One process's command line, read with query rights only (None = unreadable). Handed to the engine's identity
+/// rule only: never logged, never run.
+pub fn cmdline(pid: u32) -> Option<Vec<String>> {
+    win::exe_and_cmdline(pid).1
+}
+
 /// One process's exe and command line, read with query rights only (None = unreadable).
 pub fn exe_and_cmdline(pid: u32) -> (Option<String>, Option<Vec<String>>) {
     win::exe_and_cmdline(pid)
@@ -179,6 +224,24 @@ mod win {
     use windows::core::{BOOL, HSTRING, PWSTR};
 
     const PROCESS_COMMAND_LINE_INFORMATION: PROCESSINFOCLASS = PROCESSINFOCLASS(60);
+
+    /// The image path only (no command line), query rights only.
+    pub fn exe_path(pid: u32) -> Option<String> {
+        // SAFETY: query rights only; the handle is closed below.
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        // SAFETY: buf holds len u16s; len receives the written length.
+        let exe = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
+            .ok()
+            .map(|_| String::from_utf16_lossy(&buf[..len as usize]))
+            .filter(|s| !s.is_empty());
+        // SAFETY: the handle opened above.
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+        exe
+    }
 
     pub fn exe_and_cmdline(pid: u32) -> (Option<String>, Option<Vec<String>>) {
         // SAFETY: query rights only; the handle is closed below.
@@ -344,6 +407,9 @@ mod win {
 #[cfg(not(windows))]
 mod win {
     use super::*;
+    pub fn exe_path(_: u32) -> Option<String> {
+        None
+    }
     pub fn exe_and_cmdline(_: u32) -> (Option<String>, Option<Vec<String>>) {
         (None, None)
     }
@@ -386,5 +452,21 @@ mod tests {
         let (per, cap) = pdh.snapshot();
         println!("windows: {}, pdh per-process: {:?}, adapter: {cap:?}", enum_real_windows().len(),
                  per.map(|p| p.len()));
+    }
+
+    #[test]
+    fn watch_snapshot_reads_own_row_and_caches_paths() {
+        // read-only: this test process's own row; a second pass opens no process it has seen
+        let mut snap = WatchSnapshot::default();
+        let rows = snap.take().expect("table");
+        let me = rows.iter().find(|p| p.pid == std::process::id()).expect("own row");
+        let exe = std::env::current_exe().unwrap();
+        assert!(me.exe.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&exe.to_string_lossy())), "{me:?}");
+        assert!(me.create_time.is_some() && me.session_id.is_some() && me.wset >= me.wset_private, "{me:?}");
+        let cached = snap.exes.len();
+        assert!(cached > 0 && cached <= rows.len());
+        let again = snap.take().expect("table");
+        assert!(again.iter().any(|p| p.pid == std::process::id()));
+        assert!(cmdline(std::process::id()).is_some_and(|c| !c.is_empty()));
     }
 }

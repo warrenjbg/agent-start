@@ -100,6 +100,10 @@ impl Engine for LlamaCppEngine {
     fn name(&self) -> &'static str {
         "llama.cpp"
     }
+    /// llama-server cannot tell a tool call from an answer (it ends with the client's response): wait longer.
+    fn idle_grace_s(&self) -> Option<f64> {
+        Some(60.0)
+    }
     fn default_port(&self) -> u16 {
         DEFAULT_PORT
     }

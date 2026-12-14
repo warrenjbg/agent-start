@@ -18,6 +18,9 @@ use agent_start_core::metrics_store::{MAX_REQUESTS, MetricsSample, MetricsStore,
 use agent_start_core::server_manager::{EndpointManager, Phase, Status, StopResult};
 use agent_start_system::WinHost;
 use agent_start_system::engine_sys::{WinEngineSys, data_dir};
+use agent_start_core::watch_controller::{HostState, Src, WatchController, WatchHost};
+
+use crate::watchers::{WatchEv, Watchers, wall_now};
 
 /// What the workers report to the window.
 pub enum Ev {
@@ -50,6 +53,13 @@ const LIVE_POLL_S: f64 = 1.0;
 const CATCH_UP_GAP_S: f64 = 3.0;
 /// A poll that keeps failing is logged at WARNING at most this often.
 const WARN_EVERY_S: f64 = 60.0;
+/// A stop for a game / memory waits until the model has been idle this long (main.IDLE_GRACE_S)...
+const IDLE_GRACE_S: f64 = 6.0;
+/// ...and runs anyway after this many failed polls (a game may have pushed the engine into swap).
+const GAME_STOP_METRICS_FAILS: u32 = 5;
+/// Without polls (engines whose poller is not ported) a game stop the engine refused as busy is tried again this
+/// often, from the status ticks.
+const GAME_STOP_RETRY_S: f64 = 10.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Ui {
@@ -101,6 +111,22 @@ pub struct EngineCtl {
     skip_reopen_once: bool,
     /// the supervisor's "a model is loaded" (None = unknown)
     loaded: Option<bool>,
+    /// what happens about games / memory / "that app closed" (watch_controller), and its watcher threads' channel
+    watch: WatchController,
+    watch_rx: Option<Receiver<WatchEv>>,
+    /// changes with every start: an alert belongs to one serving session
+    start_token: u64,
+    /// a new start or an adopted engine: the controller's alerts of the last session are void
+    watch_reset: bool,
+    /// a stop for a game / memory, waiting for the model to be idle: (title, reason) and since when it is idle
+    game_stop: Option<(String, String)>,
+    game_idle_since: Option<Instant>,
+    /// the (title, reason) a running stop was made for (then watched for closing)
+    last_stop_game: Option<(String, String)>,
+    /// the metrics worker runs (only then can a game stop wait for the reply to finish)
+    polled: bool,
+    /// a toast button / the controller asked for the window
+    pub show_window_req: bool,
 }
 
 impl EngineCtl {
@@ -111,6 +137,7 @@ impl EngineCtl {
         let home = data_dir();
         let path = home.join("config.json");
         let mut cfg_copy = serde_json::Value::Null;
+        let t0 = Instant::now();
         let (mgr, setup_error, name) = match load(&path) {
             Ok(cfg) => {
                 cfg_copy = cfg.clone();
@@ -125,6 +152,16 @@ impl EngineCtl {
             }
             Err(e) => (None, Some(e), "Strata".to_string()),
         };
+        let saved = saved_state(&home.join("state.json"));
+        let mut watch = WatchController::new(&saved);
+        watch.cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut watch_rx = None;
+        if let Some(m) = &mgr {
+            let (wtx, wrx) = channel();
+            let w = Watchers::start(Arc::new(cfg_copy.clone()), m.clone(), wtx, t0);
+            watch.watchers = Some(Box::new(w));
+            watch_rx = Some(wrx);
+        }
         Self {
             mgr,
             setup_error,
@@ -149,9 +186,18 @@ impl EngineCtl {
             cfg: cfg_copy,
             idle_minutes: idle_choice(&home.join("state.json")),
             idle: IdleWatch::new(),
-            t0: Instant::now(),
+            t0,
             skip_reopen_once: false,
             loaded: None,
+            watch,
+            watch_rx,
+            start_token: 0,
+            watch_reset: false,
+            game_stop: None,
+            game_idle_since: None,
+            last_stop_game: None,
+            polled: false,
+            show_window_req: false,
         }
     }
 
@@ -159,6 +205,7 @@ impl EngineCtl {
     fn begin_turn_on(&mut self) {
         self.ui = Ui::Preparing;
         self.note = None;
+        self.new_start();
         let me = self.worker_view();
         std::thread::spawn(move || {
             let (apps, seen) = match me.scan() {
@@ -300,11 +347,12 @@ impl EngineCtl {
     /// The metrics worker: every LIVE_POLL_S, only while the supervisor confirms the engine on its port, one poll
     /// through the supervisor's engine_http (127.0.0.1:<port>; the engine's headers only to a port that identified
     /// itself). Each result goes to the window first; a failing poll is logged at WARNING at most once a minute.
-    pub fn start_metrics_worker(&self) {
+    pub fn start_metrics_worker(&mut self) {
         let Some(m) = self.mgr.clone() else { return };
         if m.engine().id() != "strata" {
             return; // the other engines' pollers are not ported yet
         }
+        self.polled = true;
         let (tx, epoch, verified) = (self.tx.clone(), self.epoch.clone(), self.verified.clone());
         std::thread::Builder::new()
             .name("engine-metrics".into())
@@ -461,7 +509,9 @@ impl EngineCtl {
                             self.metrics.clear_live();
                         }
                     }
-                    // then the idle auto-off (it acts only through the normal, safe Turn off)
+                    // then a stop waiting for a game / memory, and the idle auto-off (both only through the normal,
+                    // safe Turn off)
+                    self.check_game_stop();
                     self.idle_check(sample.as_ref());
                 }
                 Ev::StartFailed(e) => {
@@ -469,8 +519,15 @@ impl EngineCtl {
                     self.note = Some(e);
                 }
                 Ev::Stopped(r) => {
+                    let stop_game = self.last_stop_game.take();
+                    let cancel_game = self.watch.take_cancel_game();
                     if r.released || r.cancelled_start && r.ok {
+                        // stopped (or a load cancelled) for a game / an app: offer the turn-on once it closes
+                        let stopped_for = stop_game.as_ref().map(|g| g.0.as_str());
+                        let cause = if r.cancelled_start { cancel_game.as_deref() } else { stopped_for };
+                        self.watch.arm_resume(cause);
                         self.ui = Ui::Idle;
+                        self.loaded = None;
                         self.reopen();
                         self.ready_at = None;
                         self.metrics.clear_live(); // the bars stay as "last"; nothing live outlives the engine
@@ -478,11 +535,23 @@ impl EngineCtl {
                         self.engine_mb = 0.0;
                         let freed = r.ram_freed_mb / 1024.0;
                         self.note = (r.ram_freed_mb >= 100.0).then(|| format!("Freed {freed:.1} GB"));
+                    } else if r.error.as_deref() == Some("busy") && stop_game.is_some() {
+                        // a request arrived just as the game stop ran: wait for it again, no box over the game
+                        // (without polls: tried again from the status ticks)
+                        self.clear_stop_toast();
+                        self.skip_reopen_once = false;
+                        self.ui = Ui::Serving;
+                        self.game_stop = stop_game;
+                        self.game_idle_since = (!self.polled).then(Instant::now);
                     } else if r.error.as_deref() == Some("busy") {
+                        self.clear_stop_toast();
+                        self.skip_reopen_once = false;
                         self.ui = Ui::Serving;
                         self.busy_at = Some(Instant::now());
                         self.note = Some("A reply is running · click Turn off again to stop anyway".into());
                     } else {
+                        self.clear_stop_toast();
+                        self.skip_reopen_once = false;
                         self.ui = Ui::Serving;
                         self.note = r.error.or(Some("The engine did not stop".into()));
                     }
@@ -496,11 +565,15 @@ impl EngineCtl {
                         Phase::Active => {
                             if self.ui != Ui::Serving {
                                 self.new_run(); // found running (adopted): a run of its own
+                                self.new_start();
                             }
                             self.ui = Ui::Serving;
                             self.model = status.model_id;
                             self.loaded = status.loaded;
                             self.engine_mb = engine_mb.unwrap_or(0.0);
+                            if !self.polled {
+                                self.check_game_stop(); // no polls: a busy game stop is retried from here
+                            }
                         }
                         Phase::Idle => {
                             if self.ui == Ui::Serving {
@@ -517,7 +590,269 @@ impl EngineCtl {
                 }
             }
         }
+        self.drain_watch();
     }
+
+    /// What the watchers found, then arm / disarm them for the state now and deliver what was held back (main's
+    /// tick: arm_memory + deliver_queued every second).
+    fn drain_watch(&mut self) {
+        let evs: Vec<WatchEv> = self.watch_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for ev in evs {
+            self.with_watch(|w, h| match ev {
+                WatchEv::Game(g) => {
+                    let (title, ram) = (g.title.clone(), g.ram_mb);
+                    w.on_game_started(h, &title, ram, Some(Src::Game(g)));
+                }
+                WatchEv::Mem(r) => {
+                    let (title, ram, why) = (r.title.clone(), r.ram_mb, r.why());
+                    w.on_memory_app(h, &title, ram, &why, Some(Src::App(r)));
+                }
+                WatchEv::Closed(t, _secs) => w.on_resume_closed(h, &t),
+            });
+        }
+        if self.ui != Ui::Serving {
+            self.game_stop = None; // a game stop belongs to the serving run it was asked in
+        }
+        self.with_watch(|w, h| {
+            w.arm(h);
+            w.deliver_queued(h);
+        });
+    }
+
+    /// Run `f` with the controller and this app as its host (the controller is out of `self` meanwhile).
+    fn with_watch(&mut self, f: impl FnOnce(&mut WatchController, &mut EngineCtl)) {
+        let mut w = std::mem::replace(&mut self.watch, WatchController::new(&serde_json::Value::Null));
+        w.now_wall = wall_now();
+        f(&mut w, self);
+        self.watch = w;
+        if std::mem::take(&mut self.watch_reset) {
+            self.watch.new_session();
+        }
+    }
+
+    /// A start (ours, or an engine found running): a new serving session for the alerts.
+    fn new_start(&mut self) {
+        self.start_token += 1;
+        self.watch_reset = true;
+        self.game_stop = None;
+        self.loaded = None; // the last run's "loaded" says nothing about this one
+        // a start discards the apps kept closed by a game / idle stop (Python: the Reopen offer goes)
+        self.records.clear();
+    }
+
+    /// A stop that did not release the model leaves no toast wording behind for the user's own next Turn off.
+    fn clear_stop_toast(&self) {
+        if let Some(m) = &self.mgr {
+            m.clear_next_toast();
+        }
+    }
+
+    /// Every poll while a game / memory stop waits: run it once the model has been idle for IDLE_GRACE_S (or the
+    /// engine's longer grace), or at once when the polls keep failing (the game may have pushed it into swap).
+    fn check_game_stop(&mut self) {
+        if self.game_stop.is_none() || self.ui != Ui::Serving {
+            return;
+        }
+        if !self.polled {
+            // no idle signal: a stop refused as busy is tried again after GAME_STOP_RETRY_S
+            if self.game_idle_since.is_none_or(|t| t.elapsed().as_secs_f64() >= GAME_STOP_RETRY_S) {
+                self.run_game_stop();
+            }
+            return;
+        }
+        if self.metrics_fails > 0 {
+            if self.metrics_fails >= GAME_STOP_METRICS_FAILS {
+                self.run_game_stop();
+            }
+            return;
+        }
+        if self.metrics.activity().is_some() {
+            self.game_idle_since = None; // busy (again): keep waiting
+            return;
+        }
+        let grace = self.mgr.as_ref().map_or(IDLE_GRACE_S, |m| m.engine().idle_grace_s().unwrap_or(IDLE_GRACE_S));
+        match self.game_idle_since {
+            None => self.game_idle_since = Some(Instant::now()),
+            Some(t) if t.elapsed().as_secs_f64() >= grace => self.run_game_stop(),
+            Some(_) => {}
+        }
+    }
+
+    /// The game / memory stop itself: the normal Turn off (not forced). The game is not covered by apps started
+    /// again: the closed apps stay closed this time.
+    fn run_game_stop(&mut self) {
+        let Some((title, reason)) = self.game_stop.take() else { return };
+        self.game_idle_since = None;
+        let Some(m) = self.mgr.clone() else { return };
+        let name = self.name.clone();
+        let what = if reason == "memory" { "needed the memory" } else { "started" };
+        let tail = if !self.records.is_empty() && self.reopen_after {
+            format!(" The apps closed for {name} were not reopened.")
+        } else {
+            String::new()
+        };
+        let short = agent_start_core::watch_controller::short(&title, 40);
+        m.set_next_toast(&format!("{name} turned off"), &format!("{short} {what} · freed {{freed}} for it.{tail}"));
+        let tx = self.tx.clone();
+        let started = m.stop_endpoint(
+            Box::new(move |r| {
+                let _ = tx.send(Ev::Stopped(r));
+            }),
+            false,
+        );
+        if !started {
+            m.clear_next_toast();
+            self.note = Some(format!("{name} could not be turned off for {short}"));
+            return;
+        }
+        self.skip_reopen_once = true;
+        self.last_stop_game = Some((title, reason));
+        self.ui = Ui::Stopping;
+        self.note = Some(format!("{short} {what}: turning {name} off"));
+    }
+}
+
+/// The app as the watch controller sees it (UI thread only).
+impl WatchHost for EngineCtl {
+    fn now(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64()
+    }
+
+    fn toast(&mut self, title: &str, msg: &str, buttons: Vec<(String, String)>) {
+        let (title, msg) = (title.to_string(), msg.to_string());
+        std::thread::spawn(move || {
+            let b: Vec<(&str, &str)> = buttons.iter().map(|(l, u)| (l.as_str(), u.as_str())).collect();
+            agent_start_system::toasts::show(&title, &msg, "Agent Start", "", &b, "");
+        });
+    }
+
+    /// Toast buttons need agentstart:// to open THIS exe and the running app to receive it (Python: a second
+    /// launch sets a named event). Neither exists in this build (the installer registers the Python exe), so the
+    /// toasts carry no buttons and say "Open Agent Start"; the window's own Turn off / Turn on do the rest.
+    fn toast_buttons(&self) -> bool {
+        false
+    }
+
+    /// Settings are not editable in this build: the choices are read from state.json, never written.
+    fn save_state(&mut self, _key: &str, _value: serde_json::Value) {}
+
+    fn game_dirs(&self) -> Vec<String> {
+        agent_start_core::engines::cfg_list(&self.cfg, "game_dirs")
+    }
+
+    fn state(&self) -> HostState {
+        match self.ui {
+            Ui::Idle => HostState::Idle,
+            Ui::Preparing | Ui::Starting(_) => HostState::Starting,
+            Ui::Serving => HostState::Active,
+            Ui::Stopping => HostState::Other,
+        }
+    }
+
+    fn loaded(&self) -> Option<bool> {
+        self.loaded
+    }
+
+    fn start_phase_server(&self) -> bool {
+        matches!(self.ui, Ui::Starting(_))
+    }
+
+    fn start_token(&self) -> u64 {
+        self.start_token
+    }
+
+    fn exit_pending(&self) -> bool {
+        false
+    }
+
+    fn destroyed(&self) -> bool {
+        false
+    }
+
+    fn blocked(&self) -> bool {
+        self.sweep.is_some()
+    }
+
+    fn engine_name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn engine_configured(&self) -> bool {
+        self.mgr.is_some()
+    }
+
+    fn engine_mb(&self) -> Option<f64> {
+        (self.engine_mb > 0.0).then_some(self.engine_mb)
+    }
+
+    /// The apps the last sweep closed were kept (a game / idle stop): a start without the user would lose them.
+    fn reopen_waiting(&self) -> bool {
+        self.ui == Ui::Idle && !self.records.is_empty() && self.reopen_after
+    }
+
+    /// The safe Turn off for that game / app: the current reply finishes first, no dialog (the user is in the
+    /// game). Without polls there is no idle signal to wait for: it runs at once.
+    fn request_stop(&mut self, title: &str, reason: &str) {
+        if self.ui != Ui::Serving || self.game_stop.is_some() {
+            return;
+        }
+        self.game_stop = Some((title.to_string(), reason.to_string()));
+        self.game_idle_since = None;
+        if !self.polled || self.metrics_fails > 0 {
+            self.run_game_stop();
+            return;
+        }
+        let name = &self.name;
+        let what = if reason == "memory" { "needs the memory" } else { "started" };
+        let short = agent_start_core::watch_controller::short(title, 26);
+        self.note = Some(format!("{short} {what}: turning {name} off when the reply finishes"));
+    }
+
+    /// A game started while the engine was still loading: cancel the load (the normal stop of a start).
+    fn cancel_start(&mut self) -> bool {
+        let Some(m) = self.mgr.clone() else { return false };
+        if !matches!(self.ui, Ui::Starting(_)) {
+            return false;
+        }
+        let tx = self.tx.clone();
+        let started = m.stop_endpoint(
+            Box::new(move |r| {
+                let _ = tx.send(Ev::Stopped(r));
+            }),
+            false,
+        );
+        if started {
+            self.ui = Ui::Stopping;
+            self.skip_reopen_once = true; // the closed apps are not started again over the game
+        }
+        started
+    }
+
+    /// Turn on again after the game / app closed: without the sweep (skip_sweep) or the normal Turn on.
+    fn turn_on(&mut self, skip_sweep: bool) {
+        if self.ui != Ui::Idle || self.mgr.is_none() {
+            return;
+        }
+        if skip_sweep {
+            self.note = None;
+            self.new_start();
+            self.start_engine();
+        } else {
+            self.begin_turn_on();
+        }
+    }
+
+    fn show_window(&mut self) {
+        self.show_window_req = true;
+    }
+}
+
+/// state.json as JSON (the Python app's saved choices); Null when missing or unreadable.
+fn saved_state(path: &Path) -> serde_json::Value {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| agent_start_core::strata_tuning::parse_run_config(&b))
+        .map_or(serde_json::Value::Null, |v| v.to_serde())
 }
 
 impl EngineCtl {

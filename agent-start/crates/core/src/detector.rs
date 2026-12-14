@@ -195,6 +195,16 @@ pub fn game_install_key(exe: Option<&str>, game_dirs: &[String], cwd: &str) -> O
     None
 }
 
+/// The seeds and all their descendants under the create_time rule (mem_watch.engine_tree's ProcGraph walk).
+pub fn tree_of(procs: &BTreeMap<u32, ProcInfo>, seeds: &HashSet<u32>) -> HashSet<u32> {
+    let graph = ProcGraph::new(procs);
+    let mut tree = seeds.clone();
+    for &s in seeds {
+        tree.extend(graph.descendants(s));
+    }
+    tree
+}
+
 /// Validated parent/child relations over a process table (create_time rule).
 struct ProcGraph<'p> {
     procs: &'p BTreeMap<u32, ProcInfo>,

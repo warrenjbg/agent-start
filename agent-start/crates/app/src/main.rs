@@ -5,6 +5,7 @@
 #![windows_subsystem = "windows"]
 
 mod engine_ctl;
+mod watchers;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -291,7 +292,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mem = WinMemory;
     let ctl = Rc::new(RefCell::new(EngineCtl::new()));
     ctl.borrow().start_status_worker();
-    ctl.borrow().start_metrics_worker();
+    ctl.borrow_mut().start_metrics_worker();
     let engine_mb_shared = Arc::new(Mutex::new(0.0f64));
 
     // screenshot / review flags: open the app in a given look without clicking
@@ -416,6 +417,9 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let mut c = ctl.borrow_mut();
             c.drain();
+            if std::mem::take(&mut c.show_window_req) {
+                let _ = ui.show(); // the controller asked for the window (an old toast's button, a question)
+            }
             *engine_mb_shared.lock().unwrap() = c.engine_mb;
             let name = c.name.clone();
             let mut detail = String::new();

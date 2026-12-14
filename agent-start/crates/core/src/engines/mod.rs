@@ -301,6 +301,11 @@ pub trait Engine: Send + Sync {
     fn probe_proves_identity(&self) -> bool {
         true
     }
+    /// How long the model must be idle before a "when it's done" stop runs (None = the app's IDLE_GRACE_S). Engines
+    /// that cannot see an agent's tool calls wait longer.
+    fn idle_grace_s(&self) -> Option<f64> {
+        None
+    }
     fn can_unload(&self) -> bool {
         false
     }
