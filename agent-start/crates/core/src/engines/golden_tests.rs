@@ -157,6 +157,13 @@ fn golden_engines() {
         chk(got == r["out"], format!("plan {} -> {got} (want {})", r["cfg"], r["out"]));
         chk(se.is_configured(&r["cfg"]) == r["configured"].as_bool().unwrap(), format!("configured {}", r["cfg"]));
     }
+    for r in g["llama_plan"].as_array().unwrap() {
+        let got = match le.plan_launch(&r["cfg"], &h) {
+            Ok(p) => json!({"cmd": p.cmd, "cwd": p.cwd, "env": p.env.into_iter().collect::<HashMap<_, _>>()}),
+            Err(LaunchError(e)) => json!({"error": e}),
+        };
+        chk(got == r["out"], format!("llama plan {} -> {got} (want {})", r["cfg"], r["out"]));
+    }
     for r in g["labels"].as_array().unwrap() {
         let got = llama_cpp::model_label(r["id"].as_str().unwrap());
         chk(got == r["label"].as_str().unwrap(), format!("label {}", r["id"]));

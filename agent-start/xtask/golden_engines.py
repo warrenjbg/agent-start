@@ -23,8 +23,9 @@ S = r"C:\AI\Strata"
 PY = S + r"\.venv\Scripts\python.exe"
 SERVE = S + r"\serve\server.py"
 FILES = {PY, r"C:\Py\python.exe", r"C:\AI\Strata\run-x.bat", r"C:\llama\llama-server.exe", r"C:\x\pythonw.exe",
-         r"C:\x\py.exe", r"C:\x\python3.14.exe"}
-DIRS = {S, S + r"\serve", r"C:\AI", r"C:\x", r"C:\llama"}
+         r"C:\x\py.exe", r"C:\x\python3.14.exe", r"C:\llama\a.gguf", r"C:\m\x.gguf", r"C:\llama\models\rel.gguf",
+         r"C:\llama\start.bat", r"C:\llama\llama-server.exe.bak"}
+DIRS = {S, S + r"\serve", r"C:\AI", r"C:\x", r"C:\llama", r"C:\llama\models", r"C:\m"}
 
 STRATA_DIRS = ["", S, S + "\\", "c:/ai/strata", "C:\\", "c:", r"C:\Users\me", r"C:\Users", r"C:\Users\me\Downloads",
                r"C:\Users\me\Strata", r"C:\Program Files\Strata", r"\\nas\share", r"\\nas\share\Strata", "relative",
@@ -221,6 +222,56 @@ def _generate(cwd):
             out = {"error": str(e)}
         plan_rows.append({"cfg": cfg, "out": out, "configured": se.is_configured(cfg)})
 
+    # llama.cpp's plan_launch (engines/llama_cpp.py): the command as typed, or the message that says what to fix
+    L = r"C:\llama\llama-server.exe"
+    A = r"C:\llama\a.gguf"
+    largs = [
+        ["-m", A, "--port", "9931"], ["-m", "a.gguf", "--port", "9931"], ["-m", r"models\rel.gguf", "--port", "9931"],
+        ["-m", '"' + A + '"', "--port", "9931"], ["--model", r"C:\m\x.gguf", "--port", "9931", "-c", "8192"],
+        ["-hf", "org/x", "--port", "9931"], ["--hf_repo", "org/x", "--port", "9931"], ["-dr", "x", "--port", "9931"],
+        ["-m", A], ["-m", A, "--port=9931"], ["-m", A, "--port", "9931", "--port", "9932"], ["-m", A, "--port"],
+        ["-m", A, "--port", "abc"], ["-m", A, "--port", "0"], ["-m", A, "--port", "65536"],
+        ["-m", A, "--port", " 9931 "], ["-m", A, "--port", "09931"], ["-m", A, "--port", "8080"],
+        ["--port", "9931"], ["--port", "9931", "--models-dir", r"C:\m"], ["--port", "9931", "-m"],
+        ["--port", "9931", "-m", " "], ["-m", r"C:\llama\missing.gguf", "--port", "9931"],
+        ["-m", A, "--port", "9931", "-m", r"C:\m\x.gguf"], ["-m", A, "--port", "9931", "--model"],
+        ["-m", A, "--port", "9931", "--host", "192.168.1.5"], ["-m", A, "--port", "9931", "--host", "0.0.0.0"],
+        ["-m", A, "--port", "9931", "--host", "127.0.0.1,192.168.1.5"], ["-m", A, "--port", "9931", "--host", "LOCALHOST"],
+        ["-m", A, "--port", "9931", "--host", " , "], ["-m", A, "--port", "9931", "--host"],
+        ["-m", A, "--port", "9931", "--host", "/tmp/llama.sock"], ["-m", A, "--port", "9931", "--api-prefix", "/v2"],
+        ["-m", A, "--port", "9931", "--api_prefix", "/v2"], ["-m", A, "--Port", "9931"], ["-m", A, "--port", 9931],
+        ["-hf", "org/x", "-m", r"C:\llama\missing.gguf", "--port", "9931"], [],
+    ]
+    lports = [None, 9931, 8080, "9931", 9931.7, True, 0, "x"]
+    lcwds = [None, r"C:\llama\models", r"C:\gone", r"C:\m", ""]
+    good = [L, '"' + L + '"', " " + L + " "]
+    bad = ["", " ", "llama-server.exe", r"C:\gone\llama-server.exe", PY, r"C:\llama\start.bat",
+           r"C:\llama\llama-server.exe.bak", r"C:\llama\LLAMA-SERVER.EXE", "C:llama-server.exe", r"\llama\llama-server.exe"]
+    llama_plan = []
+
+    def lplan(cfg):
+        try:
+            pl = le.plan_launch(cfg)
+            out = {"cmd": pl.cmd, "cwd": pl.cwd, "env": pl.env}
+        except base.LaunchError as exc:
+            out = {"error": str(exc)}
+        llama_plan.append({"cfg": cfg, "out": out})
+    for prog, args, port, lcwd in itertools.product(good, largs, lports, lcwds):
+        cfg = {"launch_cmd": [prog, *args]}
+        if port is not None:
+            cfg["port"] = port
+        if lcwd is not None:
+            cfg["launch_cwd"] = lcwd
+        lplan(cfg)
+    for prog, args, port in itertools.product(bad, largs[:2], (None, 9931)):
+        cfg = {"launch_cmd": [prog, *args]}
+        if port is not None:
+            cfg["port"] = port
+        lplan(cfg)
+    for cfg in ({}, {"launch_cmd": []}, {"launch_cmd": L}, {"launch_cmd": None}, {"launch_cmd": [None, "-m", A]},
+                {"launch_cmd": [5]}):
+        lplan(cfg)
+
     labels = [{"id": m, "label": lc.model_label(m)} for m in
               ("", "x", r"C:\m\Qwen.gguf", "C:/m/Q.GGUF", "org/model", ".gguf", "  a.gguf ", "m.gguf.bak")]
     headers = [{"cfg": i, "h": le.request_headers(c)} for i, c in enumerate(LLAMA_CFGS)]
@@ -255,4 +306,4 @@ def _generate(cwd):
             "dirs": sorted(DIRS), "wide": wide, "cmds": cmd_rows,
             "procs": proc_rows, "claims": claim_rows, "verify": verify_rows, "llama_cfgs": LLAMA_CFGS,
             "llama": llama_rows, "launcher": launcher_rows, "probe": probe_rows, "plan": plan_rows,
-            "labels": labels, "headers": headers, "graphs": graphs}
+            "labels": labels, "headers": headers, "graphs": graphs, "llama_plan": llama_plan}

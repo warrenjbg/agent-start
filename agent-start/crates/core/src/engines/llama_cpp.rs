@@ -1,6 +1,6 @@
-//! llama.cpp's llama-server as an engine: the identity half of `engines/llama_cpp.py` (the stop path and the sweep
-//! protection). Its launch planning (port and model options, the GPU fit check) is not ported yet: plan_launch
-//! refuses, so the Rust build never starts a llama-server.
+//! llama.cpp's llama-server as an engine (`engines/llama_cpp.py`): the identity half (the stop path and the sweep
+//! protection) and plan_launch, which checks the command as typed and starts it unchanged. The GPU fit pre-check
+//! (llama-fit-params) is not ported: a start runs without it.
 //!
 //! Other apps ship their own llama-server.exe and it answers /health the same way: the probe only says "a
 //! llama-server is ready", never "the user's own one" (probe_proves_identity = false). A stop or an adopt needs the
@@ -20,6 +20,8 @@ pub const SERVER_HEADER: &str = "llama.cpp";
 pub const DEFAULT_PORT: u16 = 9931;
 const HELPER_EXES: [&str; 1] = ["llama-connect.exe"];
 const MODEL_FLAGS: [&str; 7] = ["-m", "--model", "-hf", "-hfr", "--hf-repo", "-dr", "--docker-repo"];
+/// --host values that the app's 127.0.0.1 reaches
+const REACHES_LOOPBACK: [&str; 3] = ["127.0.0.1", "localhost", "0.0.0.0"];
 
 /// An argv token as llama.cpp's parser sees it: in a `--` option, '_' means '-'.
 fn flag(tok: &str) -> String {
@@ -165,8 +167,86 @@ impl Engine for LlamaCppEngine {
         ServiceState { answered: true, is_engine: false, loaded: None, model: None }
     }
 
-    fn plan_launch(&self, _cfg: &Value, _h: &dyn Host) -> Result<LaunchPlan, LaunchError> {
-        Err(LaunchError("Starting llama.cpp is not in this build yet · use the Python app for llama.cpp".into()))
+    /// The command as the user typed it (Settings), checked: the program is an existing llama-server.exe given with
+    /// its full path, one plain `--port N` matching config.json's port, a model (-m file that exists, or -hf / -dr),
+    /// a --host that includes loopback, no --api-prefix. Nothing is added or changed; the message says what to fix.
+    fn plan_launch(&self, cfg: &Value, h: &dyn Host) -> Result<LaunchPlan, LaunchError> {
+        let err = |m: String| Err(LaunchError(m));
+        let cmd = super::cfg_list(cfg, "launch_cmd");
+        if cmd.is_empty() || py_strip(&cmd[0]).is_empty() {
+            return err("No llama-server chosen yet · open Settings (gear) and choose llama-server.exe".into());
+        }
+        let prog = strip_quotes(py_strip(&cmd[0])).to_string();
+        if base(&prog) != SERVER_EXE {
+            let b = ntpath::basename(&prog);
+            return err(format!("The program must be llama-server.exe, not {}", if b.is_empty() { &prog } else { &b }));
+        }
+        if !ntpath::isabs(&prog) {
+            return err("Choose llama-server.exe with its full path (Browse…)".into());
+        }
+        if !h.is_file(&prog) {
+            return err(format!("llama-server.exe not found: {prog}"));
+        }
+        let args = &cmd[1..];
+        let mut cwd = super::cfg_str(cfg, "launch_cwd");
+        if cwd.is_empty() || !h.is_dir(&cwd) {
+            cwd = ntpath::dirname(&prog);
+        }
+
+        if args.iter().any(|a| flag(a).starts_with("--port=")) {
+            return err("Write the port as --port 9931 · llama-server does not accept --port=9931".into());
+        }
+        let ports = values(args, &["--port"]);
+        if ports.is_empty() {
+            return err(format!("Add --port {DEFAULT_PORT} to the arguments · Agent Start needs a fixed port"));
+        }
+        if ports.len() > 1 {
+            return err("--port is given more than once · keep one".into());
+        }
+        let Some(port) = port_value(ports[0]) else {
+            return err("--port needs a number from 1 to 65535 after it".into());
+        };
+        if let Some(want) = cfg_port(cfg)
+            && want != port
+        {
+            return err(format!(
+                "--port {port} does not match the port in config.json ({want}) · save the command again in Settings"
+            ));
+        }
+
+        if !has_model(args) {
+            if !values(args, &MODEL_FLAGS).is_empty() {
+                return err("-m needs a model file after it".into());
+            }
+            return err("Add a model: -m <file.gguf> or -hf <user>/<model> · router mode (no model) is not supported"
+                .into());
+        }
+        for v in values(args, &["-m", "--model"]) {
+            let Some(v) = v.filter(|v| !py_strip(v).is_empty()) else {
+                return err("-m needs a model file after it".into());
+            };
+            let path = strip_quotes(py_strip(v));
+            let full = if ntpath::isabs(path) { path.to_string() } else { ntpath::join(&cwd, path) };
+            if !h.is_file(&full) {
+                return err(format!("Model file not found: {path}"));
+            }
+        }
+
+        for v in values(args, &["--host"]) {
+            let reaches = v.unwrap_or("").split(',').map(|x| super::casefold(py_strip(x))).any(|x| {
+                !x.is_empty() && REACHES_LOOPBACK.contains(&x.as_str())
+            });
+            if !reaches {
+                return err("Agent Start reaches the server on 127.0.0.1 · use --host 127.0.0.1 or leave --host out"
+                    .into());
+            }
+        }
+        if !values(args, &["--api-prefix"]).is_empty() {
+            return err("Remove --api-prefix · Agent Start checks the server at /health".into());
+        }
+        let mut out = vec![prog];
+        out.extend(args.iter().cloned());
+        Ok(LaunchPlan { cmd: out, cwd, env: Vec::new() })
     }
 
     fn protects_process(&self, cmdline: Option<&[String]>, exe: Option<&str>, cfg: &Value, h: &dyn Host) -> bool {
