@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import threading
 import time
 import webbrowser
 from tkinter import filedialog
@@ -49,6 +50,8 @@ GROUP_AFTER_OFF = "After Turn off"
 GROUP_APP = "Agent Start"
 REOPEN_LABEL = "Reopen the apps that were closed"
 PROTECTED_LABEL = "Protected apps"
+NOT_GAME_LABEL = "Not a game"
+NOT_GAME_HINT = "Programs that never count as a game, even in a game folder (mod managers, editors, launchers)."
 HISTORY_LABEL = "Usage history"
 DOWNLOAD_LABEL = "Download a model…"
 # Behaviour rows: the app's switch keys -> the label shown (the callbacks and values are the app's, unchanged)
@@ -116,6 +119,133 @@ class LinkRow(ctk.CTkFrame):
         self._glyph_label.configure(text_color=T.TEXT_2 if self.enabled else T.TEXT_3)
         if not self.enabled:
             self._hover(False)
+
+
+def _save_game_exclude(names: list[str]) -> None:
+    """Worker: write the "not a game" list to config.json in one locked load -> change -> save step."""
+    try:
+        config_store.update(lambda disk: disk.__setitem__("game_exclude", list(names)))
+    except Exception:  # noqa: BLE001 - the live config already has it; the next save of the list retries
+        log.exception("saving the 'not a game' list failed")
+
+
+class NotGameDialog(ctk.CTkToplevel):
+    """The "Not a game" list (Settings · Behaviour): programs that never count as a game, even in a game folder.
+    Each add / remove applies at once through on_change(names); names go through game_watch.exclude_add /
+    exclude_remove (file name only, case-insensitive, '.exe' optional, never twice)."""
+
+    WIDTH = 320
+    HEIGHT = 330
+
+    def __init__(self, master, names: list[str], on_change: Callable[[list[str]], None]) -> None:
+        super().__init__(master, fg_color=T.BG)
+        style_dialog(self)
+        self._armed_at = time.monotonic() + ARM_S
+        self._names = [str(n) for n in names if isinstance(n, str) and n.strip()]
+        self._on_change = on_change
+        self._closed = False
+        self.title(NOT_GAME_LABEL)
+        self.resizable(False, False)
+        center_over(self, master, self.WIDTH, self.HEIGHT)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda _e: self.close())
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+        small, body = T.font(T.FS_CAPTION), T.font(T.FS_BODY)
+        ctk.CTkLabel(self, text=NOT_GAME_LABEL, anchor="w", font=T.font(14, "semibold")).grid(
+            row=0, column=0, sticky="ew", padx=16, pady=(14, 0))
+        ctk.CTkLabel(self, text=NOT_GAME_HINT, anchor="w", justify="left", wraplength=self.WIDTH - 32,
+                     text_color=T.TEXT_MUTED, font=small).grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 8))
+        self._list = ctk.CTkScrollableFrame(self, fg_color=T.SURFACE, corner_radius=T.R_CONTROL)
+        self._list.grid(row=2, column=0, sticky="nsew", padx=16)
+        self._list.grid_columnconfigure(0, weight=1)
+        add_row = ctk.CTkFrame(self, fg_color="transparent")
+        add_row.grid(row=3, column=0, sticky="ew", padx=16, pady=(8, 0))
+        add_row.grid_columnconfigure(0, weight=1)
+        self._entry = ctk.CTkEntry(add_row, placeholder_text="tool.exe", height=28, font=body, **T.ENTRY)
+        self._entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._entry.bind("<Return>", lambda _e: self.add_name())
+        self._add_btn = ctk.CTkButton(add_row, text="Add", width=56, height=28, font=body, command=self.add_name,
+                                      **T.button("secondary"))
+        self._add_btn.grid(row=0, column=1)
+        self._msg = ctk.CTkLabel(self, text="", anchor="w", text_color=T.TEXT_MUTED, font=small, height=16)
+        self._msg.grid(row=4, column=0, sticky="ew", padx=16, pady=(2, 0))
+        self._close_btn = ctk.CTkButton(self, text="Close", height=30, font=body, command=self.close,
+                                        **T.button("secondary"))
+        self._close_btn.grid(row=5, column=0, sticky="ew", padx=16, pady=(4, 16))
+        self._rows: list[ctk.CTkFrame] = []
+        self._fill()
+        apply_modal(self, master)
+
+    @property
+    def names(self) -> list[str]:
+        return list(self._names)
+
+    def _fill(self) -> None:
+        for f in self._rows:
+            f.destroy()
+        self._rows = []
+        if not self._names:
+            f = ctk.CTkFrame(self._list, fg_color="transparent")
+            f.grid(row=0, column=0, sticky="ew")
+            ctk.CTkLabel(f, text="Nothing listed", text_color=T.TEXT_MUTED, font=T.font(T.FS_BODY),
+                         anchor="w", height=28).grid(row=0, column=0, sticky="w", padx=8)
+            self._rows.append(f)
+            return
+        for i, name in enumerate(self._names):
+            f = ctk.CTkFrame(self._list, fg_color="transparent")
+            f.grid(row=i, column=0, sticky="ew")
+            f.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(f, text=name, font=T.font(T.FS_BODY), text_color=T.TEXT, anchor="w", height=28).grid(
+                row=0, column=0, sticky="w", padx=(8, 0))
+            ctk.CTkButton(f, text="Remove", width=64, height=24, font=T.font(T.FS_CAPTION),
+                          command=lambda n=name: self.remove_name(n), **T.button("ghost")).grid(
+                row=0, column=1, sticky="e", padx=(6, 4), pady=2)
+            self._rows.append(f)
+
+    def _changed(self, new: list[str], note: str) -> None:
+        self._names = list(new)
+        self._fill()
+        self._msg.configure(text=note, text_color=T.TEXT_MUTED)
+        try:
+            self._on_change(list(new))
+        except Exception:  # noqa: BLE001
+            log.exception("'not a game' on_change failed")
+
+    def add_name(self) -> bool:
+        """Add the typed program; True when the list changed."""
+        import game_watch
+        raw = self._entry.get().strip()
+        new = game_watch.exclude_add({"game_exclude": self._names}, raw)["game_exclude"]
+        if not raw or len(new) == len(self._names):
+            self._msg.configure(text="Type a program name, e.g. tool.exe" if not raw
+                                else f"{raw} is already in the list", text_color=T.RED_TEXT)
+            return False
+        self._entry.delete(0, "end")
+        self._changed(new, f"{new[-1]} never counts as a game now")
+        return True
+
+    def remove_name(self, name: str) -> bool:
+        import game_watch
+        new = game_watch.exclude_remove({"game_exclude": self._names}, name)["game_exclude"]
+        if len(new) == len(self._names):
+            return False
+        self._changed(new, f"{name} can count as a game again")
+        return True
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        wait = self._armed_at - time.monotonic()
+        if wait > 0:                                     # never close in the first moment (Tk crash, see busy_dialog)
+            later(self, int(wait * 1000) + 20, self.close)
+            return
+        self._closed = True
+        release_modal(self)
+        try:
+            self.destroy()
+        except Exception:  # noqa: BLE001
+            log.exception("NotGameDialog destroy failed")
 
 
 class SettingsDialog(ctk.CTkToplevel):
@@ -563,6 +693,7 @@ class SettingsDialog(ctk.CTkToplevel):
             else:
                 own.append(sw)
         self._reopen_var = ctk.BooleanVar(value=bool(reopen_after))
+        self._not_game_btn: LinkRow | None = None
         r = 0
         if other_apps:
             self._heading(tab, GROUP_OTHER_APPS, r, first=True)
@@ -570,6 +701,11 @@ class SettingsDialog(ctk.CTkToplevel):
             for sw in other_apps:
                 self._built_rows[str(sw["key"])] = self._setting_row(tab, r, sw)
                 r += 1
+                if str(sw["key"]) == "games":           # the "not a game" list belongs to that row
+                    self._not_game_btn = LinkRow(tab, NOT_GAME_LABEL, self.open_not_game, self._body,
+                                                 self._glyph_font)
+                    self._not_game_btn.grid(row=r, column=0, sticky="ew", pady=(0, 4))
+                    r += 1
         self._heading(tab, GROUP_AFTER_OFF, r, first=r == 0)
         r += 1
         # Reopen the apps closed for the engine after Turn off (also offered in the start dialog). Applies at once.
@@ -1511,6 +1647,32 @@ class SettingsDialog(ctk.CTkToplevel):
             log.debug("grab_release failed", exc_info=True)
         self._child = WhitelistModal(self._app, self._detector, on_saved=self._whitelist_saved)
         self._child.bind("<Destroy>", self._on_child_destroy, add="+")
+
+    def open_not_game(self) -> None:
+        """The "Not a game" list, as a child like the protected-apps list (it takes the grab)."""
+        if self._saving:
+            return
+        if self._child is not None and self._child_alive():
+            self._child.lift()
+            self._child.focus_force()
+            return
+        try:
+            self.grab_release()
+        except Exception:  # noqa: BLE001
+            log.debug("grab_release failed", exc_info=True)
+        names = self._cfg.get("game_exclude") if isinstance(self._cfg, dict) else None
+        self._child = NotGameDialog(self._app, list(names) if isinstance(names, (list, tuple)) else [],
+                                    self._set_game_exclude)
+        self._child.bind("<Destroy>", self._on_child_destroy, add="+")
+
+    def _set_game_exclude(self, names: list[str]) -> None:
+        """The "not a game" list changed: into the live config (the game watcher reads it on its next pass) and,
+        on a worker, into config.json."""
+        names = [str(n) for n in names]
+        for cfg in (self._cfg, getattr(self._app, "cfg", None)):
+            if isinstance(cfg, dict):
+                cfg["game_exclude"] = list(names)
+        threading.Thread(target=_save_game_exclude, args=(names,), name="settings-not-a-game", daemon=True).start()
 
     def open_history(self) -> None:
         """The usage history window, as a child like the protected-apps list (it takes the grab)."""

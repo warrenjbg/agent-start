@@ -252,6 +252,33 @@ def test_strata_tabs() -> None:
             child._cancel_btn.invoke()
             check(pump_until(app, lambda: d._child is None, 3), "the list closes back to Settings")
         pump(app, 0.3)
+        # ---- Not a game (Behaviour): the list edits the live config and config.json at once
+        check(d._not_game_btn is not None and H.settings_tab_of(d, d._not_game_btn) == "Behaviour",
+              "Behaviour: a 'Not a game' row under 'A game starts'")
+        live_before = list(app.cfg.get("game_exclude") or [])
+        with Saves() as saved:
+            check(H.click_settings_button(d, SD.NOT_GAME_LABEL) and isinstance(d._child, SD.NotGameDialog),
+                  "Not a game opens its list")
+            ng = d._child
+            if isinstance(ng, SD.NotGameDialog):
+                pump(app, 0.5)
+                check(ng.names == live_before, f"the list shows the configured names ({ng.names})")
+                ng._entry.insert(0, r"D:\Games\Mods\Vortex.EXE")
+                check(ng.add_name() and app.cfg["game_exclude"] == live_before + ["Vortex.EXE"],
+                      f"Add keeps the file name and applies to the live config ({app.cfg.get('game_exclude')})")
+                ng._entry.insert(0, "vortex")
+                check(not ng.add_name() and "already" in ng._msg.cget("text"),
+                      f"the same program in another spelling is not added twice ({ng._msg.cget('text')!r})")
+                U.shot(ng, "settings_not_a_game")
+                check(pump_until(app, lambda: bool(saved.config)
+                                 and saved.config[-1].get("game_exclude") == live_before + ["Vortex.EXE"], 3),
+                      f"config.json gets the list ({saved.config[-1:] and saved.config[-1].get('game_exclude')})")
+                check(ng.remove_name("vortex.exe") and app.cfg["game_exclude"] == live_before
+                      and pump_until(app, lambda: saved.config[-1].get("game_exclude") == live_before, 3),
+                      "Remove takes it out again, live and on disk")
+                ng.close()
+                check(pump_until(app, lambda: d._child is None, 3), "the list closes back to Settings")
+        pump(app, 0.3)
         if d._history_btn is not None:
             H.show_settings_tab(d, "About")
             pump(app, 0.1)
