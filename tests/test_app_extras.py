@@ -1342,7 +1342,7 @@ def test_engine_without_launcher_files(tmp: Path) -> None:
         pump(app, 0.1)
         check(str(d._save_btn.cget("state")) == "normal" and d._msg.cget("text") == "", "a launch the engine accepts can be saved")
         U.shot(d, "extras_settings_command")
-        config_store.save_config = lambda cfg: saved.append(dict(cfg))
+        config_store.save_config = lambda cfg, *a, **k: saved.append(dict(cfg))   # update() passes the path too
         H.click_settings_button(d, "Save")
         check(pump_until(app, lambda: saved and app.dialog is None, 4), "Save writes the config and closes")
         want = [str(exe), "-m", "C:\\My Models\\a.gguf", "--port", "9931"]
