@@ -524,9 +524,9 @@ def test_update_offer() -> None:
 
 # ------------------------------------------------------------------------------------------------ first start
 def test_first_start_auto(tmp: Path) -> None:
-    """One Strata install with ONE launcher: the user is asked first (folder, .bat, interpreter), the launcher is
-    checked again (vet_launcher) on a worker, then set up (nothing is started). Review finding: it was adopted
-    without asking."""
+    """One Strata install with ONE launcher: the engine checks it (vet_launcher, on a worker), the user is asked
+    (folder, .bat, interpreter), it is checked again on a worker, then set up (nothing is started). Review finding:
+    it was adopted without asking. Every vet_launcher call is off the Tk thread (it reads permission lists)."""
     import dataclasses
     import threading
     port = U._free_port()
@@ -569,27 +569,42 @@ def test_first_start_auto(tmp: Path) -> None:
         msg = asked[0][0] if asked else ""
         check(str(sdir) in msg and "run-a.bat" in msg and str(sdir / ".venv" / "Scripts" / "python.exe") in msg
               and asked[0][1] == "MainThread", f"the question names the folder, the .bat and the interpreter ({msg!r})")
-        check(pump_until(app, lambda: app._setup_shown, 4) and not saved and not vetted
-              and not app.engine.is_configured(app.cfg), "No: nothing checked or saved, the set-up card shows")
+        check(pump_until(app, lambda: app._setup_shown, 4) and not saved and len(vetted) == 1
+              and vetted[0][1] != "MainThread" and not app.engine.is_configured(app.cfg),
+              f"No: only the search-time check ran (on a worker), nothing saved, the set-up card shows ({vetted})")
         close(app)
         # Yes: checked again on a worker, then saved
         answer["yes"] = True
         app, det, ep = first_start()
         check(pump_until(app, lambda: bool(saved), 4), "Yes: saved")
         pump(app, 0.4)
-        check(len(vetted) == 1 and os.path.normcase(vetted[0][0]) == os.path.normcase(bat)
-              and vetted[0][1] != "MainThread", f"vet_launcher ran again, on a worker, before the save ({vetted})")
+        check(len(vetted) == 2 and all(os.path.normcase(p) == os.path.normcase(bat) for p, _t in vetted)
+              and all(t != "MainThread" for _p, t in vetted),
+              f"vet_launcher ran when found and again after the Yes, both on workers ({vetted})")
         check(bool(saved) and saved[-1].get("port") == port and os.path.normcase(str(saved[-1].get("launcher_bat")))
               == os.path.normcase(bat), f"the launcher's own settings ({saved[-1:]})")
         check(app.engine.is_configured(app.cfg) and "Found Strata" in status(app) and app.state_name == "IDLE"
               and not ep.start_calls, f"configured, said so, nothing started ({status(app)!r})")
         close(app)
-        # Yes, but the check now refuses it: the reason is shown, nothing saved
+        # refused when found: no question, nothing saved, the set-up card
         reason = "run-a.bat is not used automatically: another account can change python.exe"
         vet_result["fn"] = lambda p: (_ for _ in ()).throw(launcher_bat.LauncherError(reason))
         app, det, ep = first_start()
-        check(pump_until(app, lambda: bool(vetted), 4) and pump_until(app, lambda: "not set up" in status(app), 4),
-              f"a refused launcher: says so ({status(app)!r})")
+        check(pump_until(app, lambda: app._setup_shown, 4) and bool(vetted) and not asked and not saved,
+              f"refused when found: not offered, the set-up card shows ({asked}, {saved})")
+        close(app)
+        # Yes, but the check after the answer refuses it (the files changed): the reason is shown, nothing saved
+        calls = {"n": 0}
+
+        def second_refuses(p: str):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                raise launcher_bat.LauncherError(reason)
+            return launcher_bat.parse_bat(p)
+        vet_result["fn"] = second_refuses
+        app, det, ep = first_start()
+        check(pump_until(app, lambda: len(vetted) == 2, 4) and pump_until(app, lambda: "not set up" in status(app), 4),
+              f"a launcher refused after the Yes: says so ({status(app)!r})")
         pump(app, 0.4)
         check(not saved and not app.engine.is_configured(app.cfg) and "another account" in status(app),
               f"...with the reason, nothing saved ({status(app)!r})")

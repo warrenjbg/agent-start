@@ -1864,24 +1864,36 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             self._set_note(f"No {self.engine.name} found\n{self.engine.setup_hint}")
         elif self._found_strata is not None and self.state_name == IDLE and self._pending_launcher is None \
                 and not self._dialog_open():
-            info = None
-            try:
-                info = self.engine.auto_launch(list(found), self.cfg)
-                if info is not None:             # the same check a choice made in Settings gets
-                    trial = dict(self.cfg)
-                    self.engine.apply_launcher(trial, info)
-                    self.engine.plan_launch(trial)
-            except Exception as exc:  # noqa: BLE001 - LaunchError included: leave it to the user
-                log.info("found %s but could not set it up automatically: %s", self.engine.name, exc)
+            eng, cfg, found = self.engine, dict(self.cfg), list(found)
+
+            def work() -> None:                  # auto_launch reads (Strata: vets) the files: not on the Tk thread
                 info = None
-            if info is not None and getattr(found[0], "auto_found", False):
-                self._ask_adopt_found(info)      # found by the search, not picked by the user: ask first
-                return
-            if info is not None:
-                log.info("one clear choice: setting up %s with %s", self.engine.name, info.summary())
-                self.save_launcher(info, lambda err, info=info: self._auto_configured(info, err))
-                return
+                try:
+                    info = eng.auto_launch(found, cfg)
+                    if info is not None:         # the same check a choice made in Settings gets
+                        trial = dict(cfg)
+                        eng.apply_launcher(trial, info)
+                        eng.plan_launch(trial)
+                except Exception as exc:  # noqa: BLE001 - LaunchError included: leave it to the user
+                    log.info("found %s but could not set it up automatically: %s", eng.name, exc)
+                    info = None
+                self.post(self._auto_launch_ready, eng, found, info)
+
+            self._run_worker("hc-auto-launch", work)
+            return
         self._request_preview()
+
+    def _auto_launch_ready(self, eng: Any, found: list, info: Any) -> None:
+        if self._destroyed:
+            return
+        if info is None or eng is not self.engine or self.state_name != IDLE or self._pending_launcher is not None \
+                or self._dialog_open() or self.engine.is_configured(self.cfg):
+            self._request_preview()              # nothing clear, or something changed meanwhile: the user picks
+        elif getattr(found[0], "auto_found", False):
+            self._ask_adopt_found(info)          # found by the search, not picked by the user: ask first
+        else:
+            log.info("one clear choice: setting up %s with %s", self.engine.name, info.summary())
+            self.save_launcher(info, lambda err, info=info: self._auto_configured(info, err))
 
     def _ask_adopt_found(self, info: Any) -> None:
         """A launcher the search found (Found.auto_found): ask (folder, .bat, interpreter), vet again, then save."""
