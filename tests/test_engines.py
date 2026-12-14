@@ -556,6 +556,68 @@ def t_loopback_only() -> None:
           "_http never attaches the engine's headers for a host that is not 127.0.0.1")
 
 
+def t_child_env() -> None:
+    """The engine the app starts does not inherit the installed build's own Tcl/Tk and PyInstaller variables
+    (nothing is started here: Popen is replaced by a recorder that refuses)."""
+    import threading
+
+    import reopen
+    tmp = Path(tempfile.mkdtemp(prefix="agentstart-env-"))
+    prog = tmp / "server.exe"
+    prog.write_bytes(b"")
+
+    class Launchable(FakeLlama):
+        def plan_launch(self, cfg):
+            return LaunchPlan(cmd=[str(prog), "--port", str(PORT)], cwd=str(tmp), env={"ENGINE_VAR": "1"})
+
+    seen: list[dict] = []
+
+    def fake_popen(cmd, **kw):
+        seen.append(dict(kw.get("env") or {}))
+        raise OSError("recorder: nothing is started")
+
+    extra = {"TCL_LIBRARY": r"C:\bundle\_tcl_data", "TK_LIBRARY": r"C:\bundle\_tk_data", "_MEIPASS2": r"C:\bundle",
+             "_PYI_APPLICATION_HOME_DIR": r"C:\bundle", "_PYI_PARENT_PROCESS_LEVEL": "1",
+             "__PYVENV_LAUNCHER__": r"C:\venv\Scripts\python.exe", "KEEP_ME": "yes"}
+    saved_env = {k: os.environ.get(k) for k in extra}
+    real_popen, had_frozen, real_frozen = sm.subprocess.Popen, hasattr(sys, "frozen"), getattr(sys, "frozen", None)
+    try:
+        os.environ.update(extra)
+        sm.subprocess.Popen = fake_popen  # type: ignore[assignment]
+        for frozen in (True, False):
+            if frozen:
+                sys.frozen = True  # type: ignore[attr-defined]
+            elif hasattr(sys, "frozen"):
+                del sys.frozen  # type: ignore[attr-defined]
+            seen.clear()
+            m = EndpointManager({"port": PORT}, notify=False, engine=Launchable(), log_dir=tmp / "logs")
+            m.is_running = lambda: False  # type: ignore[method-assign]
+            out = m._do_start(threading.Event())
+            env = seen[0] if seen else {}
+            gone = [k for k in ("TCL_LIBRARY", "TK_LIBRARY", "_MEIPASS2", "_PYI_APPLICATION_HOME_DIR",
+                                "_PYI_PARENT_PROCESS_LEVEL") if k in env]
+            check(out is not None and out[0] == "error" and len(seen) == 1, f"frozen={frozen}: the launch was recorded")
+            if frozen:
+                check(not gone, f"installed build: Tcl/Tk and PyInstaller variables are not passed on ({gone})")
+            else:
+                check(len(gone) == 5, f"from source: nothing of the user's own environment is removed ({gone})")
+            check(env.get("KEEP_ME") == "yes" and env.get("ENGINE_VAR") == "1" and "__PYVENV_LAUNCHER__" not in env,
+                  f"frozen={frozen}: the rest stays, the engine's own variables are added, the venv marker is not")
+    finally:
+        sm.subprocess.Popen = real_popen  # type: ignore[assignment]
+        if had_frozen:
+            sys.frozen = real_frozen  # type: ignore[attr-defined]
+        elif hasattr(sys, "frozen"):
+            del sys.frozen  # type: ignore[attr-defined]
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    env = reopen.child_env({"tcl_library": "x", "_pyi_x": "y", "Path": "p"}, frozen=True)
+    check(env == {"Path": "p"}, f"names are matched case-insensitively ({env})")
+
+
 def t_review_fixes() -> None:
     """Independent review: the key never goes to a port that did not identify itself; engines without unload can
     still say "busy"; the registry finds engine modules by itself."""
@@ -733,7 +795,7 @@ def t_base_defaults() -> None:
 
 def main() -> int:
     for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
-              t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_review_fixes, t_command_launch,
+              t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_child_env, t_review_fixes, t_command_launch,
               t_base_defaults):
         try:
             t()

@@ -49,6 +49,7 @@ from engines.base import explicit_port as _explicit_port  # noqa: F401
 from engines.base import norm_name as _norm_name
 from engines.base import path_under as _path_under  # noqa: F401
 from engines.strata import is_strata_cmd as _is_strata_cmd  # noqa: F401  (tests pin the strict Strata rule)
+from reopen import child_env
 
 log = logging.getLogger("agent_start")
 
@@ -756,7 +757,7 @@ class EndpointManager:
             # whatever the engine planned: never hand a .bat/.cmd/script to CreateProcess (it runs via cmd.exe)
             return "error", f"launch command is not an existing .exe: {cmd[0] if cmd else '(empty)'}"
         log_path = self._new_log_path()
-        env = dict(os.environ)
+        env = child_env()                  # ours minus the venv / PyInstaller variables (see reopen.child_env)
         env.update({str(k): str(v) for k, v in (plan.env or {}).items()})
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         with self._lock:

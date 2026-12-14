@@ -42,6 +42,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -70,6 +71,9 @@ CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _AUMID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]*_[A-Za-z0-9]+![A-Za-z0-9][A-Za-z0-9._\-]*\Z")
 # environment the venv redirector injects into us; must not leak into relaunched apps
 _STRIP_ENV = ("__PYVENV_LAUNCHER__",)
+# ...and what the installed (PyInstaller) build adds for itself (see child_env)
+_FROZEN_STRIP_ENV = ("TCL_LIBRARY", "TK_LIBRARY")
+_FROZEN_STRIP_PREFIXES = ("_PYI_", "_MEIPASS")
 # The seal key for recorded arguments: random per run, in memory only (never logged, never written to disk).
 _ARGV_KEY = secrets.token_bytes(32)
 
@@ -319,11 +323,22 @@ def _resolves_to_exe(arg0: str, rec: LaunchRecord) -> bool:
     return any(_same_file(c, rec.exe) for c in cands)
 
 
-def _child_env() -> dict[str, str]:
-    env = dict(os.environ)
-    for k in _STRIP_ENV:
-        env.pop(k, None)
+def child_env(base: Mapping[str, str] | None = None, frozen: bool | None = None) -> dict[str, str]:
+    """The environment for a program this app starts (a reopened app, the engine): ours, minus what only makes
+    sense inside this app. Always __PYVENV_LAUNCHER__ (the venv redirector's). In the installed (PyInstaller) build
+    also TCL_LIBRARY / TK_LIBRARY (they point into our own unpacked bundle: another Tcl/Tk program would load our
+    copy) and the bootloader's _PYI_* / _MEIPASS* (a PyInstaller-built child would take them for its own)."""
+    env = dict(os.environ if base is None else base)
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    for k in list(env):
+        u = k.upper()
+        if u in _STRIP_ENV or (frozen and (u in _FROZEN_STRIP_ENV or u.startswith(_FROZEN_STRIP_PREFIXES))):
+            env.pop(k, None)
     return env
+
+
+_child_env = child_env                             # the name the reopen tests use
 
 
 _RELAUNCHED: set[tuple[int, float]] = set()
