@@ -17,11 +17,13 @@ import os
 import random
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
 import time
 import traceback
+import types
 import urllib.parse
 from pathlib import Path
 
@@ -212,6 +214,12 @@ def cdn_requests(cdn_path: str) -> list[dict]:
 
 def sha_of(p: str) -> str:
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def identity(p: str) -> dict:
+    """The identity the app records for a part it created (file index, volume, creation time), from lstat."""
+    st = os.lstat(p)
+    return {"ino": st.st_ino, "dev": st.st_dev, "birth_ns": getattr(st, "st_birthtime_ns", st.st_ctime_ns)}
 
 
 # ----------------------------------------------------------------------------------------- parse_repo
@@ -590,6 +598,39 @@ def test_download_basic():
         check(f"dest_dir {unc!r} refused", ok, e)
     check("a file as dest_dir -> disk", expect_err("disk", hf.download, lst, f, os.path.join(d, NAME))[0])
 
+    # a folder on the way that is a symlink to a share (as lstat reports it; a suite cannot always make one): the
+    # link is read as a string and the download refused before realpath could contact that server
+    dl = newdir("vialink")
+    real_lstat, real_rl, real_rp = hf._lstat, hf._readlink, os.path.realpath
+    rp_seen: list[str] = []
+
+    def fake_lstat(p):
+        if os.path.normcase(str(p)) == os.path.normcase(dl):
+            return types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_reparse_tag=0xA000000C)
+        return real_lstat(p)
+
+    def watch_rp(p, *a, **kw):
+        rp_seen.append(str(p))
+        return real_rp(p, *a, **kw)
+    hf._lstat, hf._readlink, os.path.realpath = fake_lstat, (lambda p: "\\\\server\\share\\models"), watch_rp
+    try:
+        ok, e = expect_err("refused", hf.download, lst, f, os.path.join(dl, "sub"))
+        check("models folder reached through a symlink to a share -> refused", ok, e)
+        check("...realpath never ran on it", not any(os.path.normcase(dl) in os.path.normcase(s) for s in rp_seen),
+              repr(rp_seen))
+        hf._readlink = lambda p: "\\\\?\\UNC\\server\\share\\models"
+        check("\\\\?\\UNC\\ link target refused too", expect_err("refused", hf.download, lst, f, dl)[0])
+        hf._readlink = lambda p: d                      # a link to a local folder is fine
+        check("path_stays_local: a link to a local folder is kept", hf.path_stays_local(os.path.join(dl, "x")))
+        hf._readlink = lambda p: dl                      # a link to itself: a loop ends, refused
+        check("path_stays_local: a link loop is refused", not hf.path_stays_local(os.path.join(dl, "x")))
+    finally:
+        hf._lstat, hf._readlink, os.path.realpath = real_lstat, real_rl, real_rp
+    check("seams restored", hf._lstat is os.lstat and hf._readlink is os.readlink and os.path.realpath is real_rp)
+    check("path_stays_local: a plain local folder", hf.path_stays_local(d) and hf.path_stays_local(missing))
+    check("path_stays_local: UNC, relative, empty, junk refused", not any(
+        hf.path_stays_local(x) for x in ("\\\\server\\share\\m", "rel\\m", "", None)))
+
     saved = hf.free_space
     hf.free_space = lambda _d: 10
     try:
@@ -704,9 +745,15 @@ def test_download_data():
     check("pending_part reports the kept bytes", hf.pending_part(d, f, lst) == 120_000)
     check("pending_part for another commit is 0", hf.pending_part(d, f, make_listing(f, COMMIT2)) == 0)
     side = json.loads(Path(part + ".json").read_text(encoding="utf-8"))
+    st = os.lstat(part)
     check("sidecar holds the app mark, repo, commit, path, size, sha256",
-          side == {"app": "agent-start", "repo": REPO, "commit": COMMIT, "path": NAME, "size": f.size,
-                   "sha256": SHA}, repr(side))
+          {k: v for k, v in side.items() if k != "part"}
+          == {"app": "agent-start", "repo": REPO, "commit": COMMIT, "path": NAME, "size": f.size,
+              "sha256": SHA}, repr(side))
+    check("...and the part's identity: file index, volume, creation time (as lstat reports them)",
+          side.get("part") == {"ino": st.st_ino, "dev": st.st_dev,
+                               "birth_ns": getattr(st, "st_birthtime_ns", st.st_ctime_ns)}
+          and st.st_ino != 0, repr(side.get("part")))
     only_allowed("short", d)
     ok, _ = no_raise(hf.discard_part, d, f)
     check("discard_part removes part + sidecar", ok and entries(d) == set(), repr(entries(d)))
@@ -732,6 +779,66 @@ def test_download_data():
     stop2.set()
     check("stop already set -> cancelled, part untouched",
           expect_err("cancelled", hf.download, lst, f, d, stop_evt=stop2)[0] and os.path.getsize(part) == n)
+
+    # Cancel while the read waits on a stalled connection: it ends within about a second, not after the stall
+    # timeout (30 s) or the server's next chunk (8 s here)
+    serve_file(f, chunk=8192, chunk_sleep=8)
+    d3 = newdir("stalled")
+    stop3 = threading.Event()
+    out: dict = {}
+
+    def run_stalled():
+        try:
+            out["r"] = hf.download(lst, f, d3, stop_evt=stop3, timeout=30)
+        except HfError as exc:
+            out["e"] = exc
+    th = threading.Thread(target=run_stalled, daemon=True)
+    th.start()
+    part3 = os.path.join(d3, NAME + ".part")
+    t_end = time.monotonic() + 10
+    while time.monotonic() < t_end and not (os.path.exists(part3) and os.path.getsize(part3) >= 8192):
+        time.sleep(0.05)
+    check("stalled: the first chunk arrived", os.path.exists(part3) and os.path.getsize(part3) >= 8192)
+    time.sleep(0.6)                                   # the reader is now blocked waiting for the next chunk
+    t0 = time.monotonic()
+    stop3.set()
+    th.join(6)
+    el = time.monotonic() - t0
+    check("stalled: Cancel ends the blocked read within ~1 s, as 'cancelled'",
+          not th.is_alive() and el < 2.0 and getattr(out.get("e"), "kind", "") == "cancelled",
+          f"{el:.2f}s {out!r}")
+    check("stalled: the part and its note are kept for a resume",
+          entries(d3) == {NAME + ".part", NAME + ".part.json"} and hf.pending_part(d3, f, lst) > 0, repr(entries(d3)))
+
+    # the stall limit still holds while waiting in slices: no byte for `timeout` s -> network error, part kept
+    serve_file(f, chunk=8192, chunk_sleep=8)
+    d4 = newdir("stall")
+    t0 = time.monotonic()
+    ok, e = expect_err("network", hf.download, lst, f, d4, stop_evt=threading.Event(), timeout=1.0)
+    el = time.monotonic() - t0
+    check("stall: no byte for the stall timeout ends the download (network, 'stopped answering'), part kept",
+          ok and "stopped answering" in e and el < 4.0 and NAME + ".part" in entries(d4), f"{e} {el:.2f}s")
+
+    gib = 1024 ** 3
+    check("deadline_for grows with the size: base for 0, ~6.6 h for 1 GiB, ~23 h for 30 GiB",
+          hf.deadline_for(0) == hf.DEADLINE_BASE_S == 6 * 3600
+          and abs(hf.deadline_for(gib) - (6 * 3600 + gib / (512 * 1024))) < 1e-6
+          and 22 * 3600 < hf.deadline_for(30 * gib) < 24 * 3600
+          and hf.deadline_for(100 * gib) > hf.deadline_for(30 * gib), repr(hf.deadline_for(30 * gib) / 3600))
+    seen_d: list[float] = []
+    real_fn = hf._deadline_fn
+
+    def rec_deadline(deadline, message):
+        seen_d.append(deadline - time.monotonic())
+        return real_fn(deadline, message)
+    hf._deadline_fn = rec_deadline
+    try:
+        serve_file(f)
+        no_raise(hf.download, lst, f, newdir("deadline-default"))
+    finally:
+        hf._deadline_fn = real_fn
+    check("download without deadline_s uses deadline_for(size)",
+          len(seen_d) == 1 and abs(seen_d[0] - hf.deadline_for(f.size)) < 5, repr(seen_d))
 
     serve_file(f, chunk=8192, chunk_sleep=0.05)
     d2 = newdir("deadline")
@@ -797,6 +904,27 @@ def test_resume():
     ok, r = no_raise(hf.download, lst, f, d)
     check("416 on resume -> restart from zero, ok", ok and sha_of(r) == SHA and len(cdn_requests(cp)) == 2, repr(r))
 
+    # a resume that falls back to zero needs room for the whole file again: checked, refused when it is short
+    saved_free = hf.free_space
+    try:
+        for case, opts in (("server ignores Range (200)", {"range": False}), ("416", {"range_status": 416}),
+                           ("wrong Content-Range", {"range_shift": 1})):
+            d, n = make_part("respace", f, lst)
+            cp = serve_file(f, **opts)
+            hf.free_space = lambda _d, n=n: hf.SPACE_MARGIN_BYTES + (f.size - n) + 10   # the rest fits, all not
+            ok, e = expect_err("disk", hf.download, lst, f, d)
+            check(f"{case}, room only for the rest: refused for free space when starting over",
+                  ok and "free space" in e and not os.path.exists(os.path.join(d, NAME)), e)
+            check(f"{case}: nothing was streamed from zero",
+                  all("Range" in h for h in cdn_requests(cp)), repr([h.get("Range") for h in cdn_requests(cp)]))
+            hf.free_space = saved_free
+            serve_file(f)
+            ok, r = no_raise(hf.download, lst, f, d)
+            check(f"{case}: with room again the next download clears the emptied part and finishes",
+                  ok and sha_of(r) == SHA and entries(d) == {NAME}, f"{r!r} {entries(d)}")
+    finally:
+        hf.free_space = saved_free
+
     # sidecar for a different commit: discarded, no Range
     d, n = make_part("commit", f, lst)
     lst2 = make_listing(f, COMMIT2)
@@ -809,11 +937,12 @@ def test_resume():
     only_allowed("commit", d)
 
     # this app's own part that cannot be resumed (larger than the file): discarded, fresh download
+    # (the note is written as the app writes it: with the part's identity, recorded after the part exists)
     d = newdir("odd")
     part = os.path.join(d, NAME + ".part")
     Path(part).write_bytes(PAYLOAD + b"xx")
     side = {"app": "agent-start", "repo": REPO, "commit": COMMIT, "path": NAME, "size": f.size, "sha256": SHA}
-    Path(part + ".json").write_text(json.dumps(side), encoding="utf-8")
+    Path(part + ".json").write_text(json.dumps({**side, "part": identity(part)}), encoding="utf-8")
     check("too large: pending_part 0", hf.pending_part(d, f, lst) == 0)
     cp = serve_file(f)
     ok, r = no_raise(hf.download, lst, f, d)
@@ -825,12 +954,25 @@ def test_resume():
     # note alone): never deleted, never written to; the download and discard_part refuse and nothing is requested
     foreign = PAYLOAD[:50_000]
     old_note = json.dumps({"repo": REPO, "commit": COMMIT, "path": NAME, "size": f.size, "sha256": SHA})
+    no_ident = json.dumps(side)                                    # the app's note as older versions wrote it
+    wrong_ident = json.dumps({**side, "part": {"ino": 1, "dev": 1, "birth_ns": 1}})
+    bad_ident = json.dumps({**side, "part": {"ino": 0, "dev": 1, "birth_ns": None}})
     for case, note in (("no sidecar", None), ("junk sidecar", "{junk"), ("sidecar without the app mark", old_note),
-                       ("sidecar of another app", json.dumps({"app": "other"})), ("sidecar is a list", "[1]")):
+                       ("sidecar of another app", json.dumps({"app": "other"})), ("sidecar is a list", "[1]"),
+                       ("the app's sidecar without the part's identity (not proven)", no_ident),
+                       ("the app's sidecar naming another file's identity", wrong_ident),
+                       ("the app's sidecar with an unusable identity", bad_ident),
+                       ("the app's sidecar, the part was replaced by another program", "replaced")):
         d = newdir("foreign")
         part = os.path.join(d, NAME + ".part")
         Path(part).write_bytes(foreign)
-        if note is not None:
+        if note == "replaced":                     # the note proved an earlier file; this one has a new index
+            Path(part + ".json").write_text(json.dumps({**side, "part": identity(part)}), encoding="utf-8")
+            os.remove(part)
+            Path(part).write_bytes(foreign)
+            check("(the new file of the same name has another identity)",
+                  identity(part) != json.loads(Path(part + ".json").read_text(encoding="utf-8"))["part"])
+        elif note is not None:
             Path(part + ".json").write_text(note, encoding="utf-8")
         before = {n: Path(d, n).read_bytes() for n in entries(d)}
         check(f"{case}: pending_part 0", hf.pending_part(d, f, lst) == 0)
@@ -868,12 +1010,145 @@ def test_resume():
     ok, e = expect_err("mismatch", hf.download, lst, f, d)
     check("corrupt kept prefix -> whole-file hash mismatch, part deleted", ok and entries(d) == set(), e)
 
+    # a complete part left by a crash between the last write and the rename: hashed and finished, no download
+    def complete_part(tag: str) -> str:
+        serve_file(f)
+        dd = newdir(tag)
+        final = os.path.join(os.path.realpath(dd), NAME)
+        real_rename = os.rename
+
+        def crash_rename(a, b):
+            if os.path.normcase(str(b)) == os.path.normcase(final):
+                raise OSError(5, "simulated crash before the rename")
+            return real_rename(a, b)
+        os.rename = crash_rename
+        try:
+            expect_err("disk", hf.download, lst, f, dd)
+        finally:
+            os.rename = real_rename
+        return dd
+    d = complete_part("complete")
+    check("complete part kept with its note; pending_part reports the full size",
+          entries(d) == {NAME + ".part", NAME + ".part.json"} and hf.pending_part(d, f, lst) == f.size,
+          f"{entries(d)} {hf.pending_part(d, f, lst)}")
+    cp = serve_file(f)
+    calls: list[tuple[int, int]] = []
+    ok, r = no_raise(hf.download, lst, f, d, progress=lambda a, b: calls.append((a, b)))
+    check("complete part with the right sha256: renamed into place, nothing requested from the CDN",
+          ok and sha_of(r) == SHA and entries(d) == {NAME} and not cdn_requests(cp), f"{r!r} {entries(d)}")
+    check("...progress ends at (size, size)", bool(calls) and calls[-1] == (f.size, f.size), repr(calls[-2:]))
+    d = complete_part("completebad")
+    part = os.path.join(d, NAME + ".part")
+    with open(part, "r+b") as fh:
+        fh.seek(5)
+        b = fh.read(1)
+        fh.seek(5)
+        fh.write(bytes([b[0] ^ 0xFF]))
+    cp = serve_file(f)
+    ok, r = no_raise(hf.download, lst, f, d)
+    reqs = cdn_requests(cp)
+    check("complete part with a wrong sha256: started over from zero (no Range), finished right",
+          ok and sha_of(r) == SHA and len(reqs) == 1 and "Range" not in reqs[0] and entries(d) == {NAME},
+          f"{r!r} {entries(d)} {reqs}")
+
     # cancel during the re-hash keeps the part
     d, n = make_part("rehashcancel", f, lst)
     stop = threading.Event()
     stop.set()
     ok, e = expect_err("cancelled", hf.download, lst, f, d, stop_evt=stop)
     check("cancel before/while re-hashing keeps part", ok and hf.pending_part(d, f, lst) == n, e)
+
+
+def test_same_local_name():
+    section("same local name from different repo folders (Q4/model.gguf, Q8/model.gguf)")
+    q4, q8 = make_file("Q4/model.gguf"), make_file("Q8/model.gguf")
+    other = make_file("Q8/Other.gguf")
+    ok, e = expect_err("refused", hf.check_batch, [q4, other, q8])
+    check("check_batch refuses two files saved under one name, naming both", ok and "Q4/model.gguf" in e
+          and "Q8/model.gguf" in e, e)
+    ok, e = expect_err("refused", hf.check_batch, [q4, make_file("Q8/MODEL.gguf")])
+    check("...letter case does not make two names (one file on Windows)", ok, e)
+    check("check_batch passes distinct names (and an empty batch)", no_raise(hf.check_batch, [q4, other])[0]
+          and no_raise(hf.check_batch, [])[0])
+    check("check_batch refuses a non-file", expect_err("refused", hf.check_batch, [q4, "x.gguf"])[0])
+    lst = RepoListing(REPO, COMMIT, (q4, q8, other))
+    # a kept part of Q4/model.gguf, made the real way (slow download, cancelled)
+    serve_file(q4, chunk=8192, chunk_sleep=0.01)
+    d = newdir("samename")
+    stop = threading.Event()
+    try:
+        hf.download(lst, q4, d, progress=lambda a, b: stop.set() if a >= 60_000 else None, stop_evt=stop)
+    except HfError:
+        pass
+    n = hf.pending_part(d, q4, lst)
+    check("(Q4's part is kept)", n > 0, str(n))
+    before = {x: Path(d, x).read_bytes() for x in entries(d)}
+    cp = serve_file(q8)
+    ok, e = expect_err("exists", hf.download, lst, q8, d)
+    check("downloading Q8/model.gguf next to Q4's kept part: refused, names the other file, nothing requested",
+          ok and "Q4/model.gguf" in e and not cdn_requests(cp), e)
+    check("Q8 has no pending part of its own", hf.pending_part(d, q8, lst) == 0)
+    ok, e = expect_err("exists", hf.discard_part, d, q8)
+    check("discard_part for Q8 does not delete Q4's progress", ok, e)
+    other_repo = RepoListing("other/Repo", COMMIT, (q4,))
+    ok, e = expect_err("exists", hf.discard_part, d, q4, other_repo)
+    check("discard_part with another repo's listing does not delete it either", ok, e)
+    ok, e = expect_err("exists", hf.download, other_repo, q4, d)
+    check("downloading the same path from another repo: refused too", ok, e)
+    check("every file byte for byte as it was", {x: Path(d, x).read_bytes() for x in entries(d)} == before)
+    serve_file(q4)
+    ok, r = no_raise(hf.download, lst, q4, d)
+    check("Q4 itself resumes and finishes", ok and sha_of(r) == SHA, repr(r))
+    ok, _ = no_raise(hf.discard_part, d, q4, lst)
+    check("discard_part with its own listing and nothing kept: nothing happens", ok)
+
+
+def test_sidecar_write():
+    section("download notes: written to a temp file, fsync'ed, then renamed (never half-written)")
+    d = newdir("note")
+    side = os.path.join(d, NAME + ".part.json")
+    synced: list[int] = []
+    real_fsync = os.fsync
+
+    def rec_fsync(fd):
+        synced.append(fd)
+        return real_fsync(fd)
+    os.fsync = rec_fsync
+    try:
+        ok, _ = no_raise(hf._write_sidecar, side, {"app": "agent-start", "x": 1}, exclusive=True)
+    finally:
+        os.fsync = real_fsync
+    check("exclusive write: the note is there with its content, fsync'ed, no temp file left",
+          ok and json.loads(Path(side).read_text(encoding="utf-8")) == {"app": "agent-start", "x": 1}
+          and bool(synced) and entries(d) == {NAME + ".part.json"}, repr(entries(d)))
+    try:
+        hf._write_sidecar(side, {"app": "agent-start", "x": 2}, exclusive=True)
+        raised = False
+    except FileExistsError:
+        raised = True
+    check("exclusive write over an existing note: FileExistsError, the note unchanged, no temp file left",
+          raised and json.loads(Path(side).read_text(encoding="utf-8"))["x"] == 1
+          and entries(d) == {NAME + ".part.json"}, repr(entries(d)))
+    ok, _ = no_raise(hf._write_sidecar, side, {"app": "agent-start", "x": 3}, exclusive=False)
+    check("replacing write: the note is replaced, no temp file left",
+          ok and json.loads(Path(side).read_text(encoding="utf-8"))["x"] == 3 and entries(d) == {NAME + ".part.json"})
+    real_replace = os.replace
+
+    def broken_replace(a, b):
+        raise PermissionError(13, "simulated")
+    os.replace = broken_replace
+    try:
+        try:
+            hf._write_sidecar(side, {"app": "agent-start", "x": 4}, exclusive=False)
+            raised = False
+        except PermissionError:
+            raised = True
+    finally:
+        os.replace = real_replace
+    check("a failing rename: the error is raised, the old note kept, the temp file removed",
+          raised and json.loads(Path(side).read_text(encoding="utf-8"))["x"] == 3
+          and entries(d) == {NAME + ".part.json"}, repr(entries(d)))
+    check("the temp name is clearly the app's (ends in .agentstart-tmp)", hf.SIDECAR_TMP_SUFFIX == ".agentstart-tmp")
 
 
 def test_busy():
@@ -930,7 +1205,7 @@ def main() -> int:
         hf._RESOLVE_BASE = HUB_BASE
         hf._ALLOW_LOCAL_HTTP_FOR_TESTS = True
         for fn in (test_list_files, test_download_basic, test_download_policy, test_download_data, test_resume,
-                   test_busy):
+                   test_same_local_name, test_sidecar_write, test_busy):
             try:
                 hf._ALLOW_LOCAL_HTTP_FOR_TESTS = True
                 fn()

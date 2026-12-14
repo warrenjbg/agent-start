@@ -29,7 +29,8 @@ count the re-read requests again. `begin_session()` (a new server run: keys may 
 
 Threading: one state lock; record/add_served/add_energy/flush/days/totals may be called from any thread.
 record/add_served/add_energy only mark the history dirty; the caller flushes from a worker thread. Never raises on
-a bad file or a failed write.
+a bad file or a failed write. A file that cannot be used is moved aside as usage.json.<YYYYMMDD-HHMMSS>.bad (the
+newest KEEP_BAD such copies are kept; older ones, which this module made, are removed).
 """
 from __future__ import annotations
 
@@ -38,6 +39,8 @@ import json
 import logging
 import math
 import os
+import re
+import stat
 import tempfile
 import threading
 import time
@@ -56,6 +59,7 @@ UNKNOWN_MODEL = "(unknown)"
 DEFAULT_RETENTION_DAYS = 400
 MAX_SEEN = 5000              # request identities kept in memory per serving session
 RECENT_PERSIST = 1000        # ... of which the newest are saved (Strata keeps <= 500 requests: one catch-up fits)
+KEEP_BAD = 3                 # unusable copies of the file kept aside (the newest)
 
 INT_FIELDS = ("requests", "prompt_tokens", "generated_tokens", "decode_tokens", "gpu_tokens")
 FLOAT_FIELDS = ("decode_s", "served_s", "gpu_wh", "gpu_busy_wh")
@@ -359,6 +363,25 @@ def default_path() -> Path:
     return Path(config_store.DATA_DIR) / FILE_NAME
 
 
+# exactly the names _write's tempfile.mkstemp(prefix=".usage-", suffix=".tmp") makes
+TEMP_RE = re.compile(r"\.usage-[a-z0-9_]{8}\.tmp")
+
+
+def clean_temp_files(folder: str | os.PathLike[str] | None = None, *, max_age_s: float | None = None,
+                     now: float | None = None) -> int:
+    """Remove this module's own leftover temp files (.usage-XXXXXXXX.tmp, a crash between writing and the rename)
+    that are older than an hour, from the folder of the usage file (default: the app's data folder). Never
+    raises; returns how many were removed."""
+    import config_store            # lazy, as in default_path()
+    try:
+        where = Path(folder) if folder is not None else default_path().parent
+        age = config_store.TEMP_MAX_AGE_S if max_age_s is None else max_age_s
+        return config_store.remove_stale_temps(where, TEMP_RE, max_age_s=age, now=now)
+    except Exception:  # noqa: BLE001 - a clean-up never stops the app
+        log.debug("usage history: temp clean-up failed", exc_info=True)
+        return 0
+
+
 class UsageHistory:
     def __init__(self, path: str | os.PathLike[str] | None = None, clock: Callable[[], float] = time.time,
                  retention_days: int = DEFAULT_RETENTION_DAYS, max_seen: int = MAX_SEEN,
@@ -375,6 +398,8 @@ class UsageHistory:
         self._dirty = False
         self._unread = False                 # the file exists but could not be read: never overwrite it blindly
         self._write_failing = False
+        if path is None:                     # the app's own store in its data folder: start-up clean-up
+            clean_temp_files(self.path.parent)
         self._load()
 
     # ------------------------------------------------------------------ file
@@ -396,13 +421,60 @@ class UsageHistory:
         return parse_doc(doc)
 
     def _set_aside(self, why: Exception) -> None:
-        bad = self.path.with_name(self.path.name + ".bad")
+        """Move the unusable file to <name>.<YYYYMMDD-HHMMSS>.bad (never over an earlier copy), then keep only the
+        newest KEEP_BAD copies."""
         try:
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self._clock()))
+        except (OverflowError, OSError, ValueError, TypeError):
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+        base = f"{self.path.name}.{stamp}"
+        bad = self.path.with_name(base + ".bad")
+        n = 1
+        while os.path.lexists(bad) and n < 1000:
+            bad = self.path.with_name(f"{base}-{n}.bad")
+            n += 1
+        try:
+            if os.path.lexists(bad):
+                raise FileExistsError(f"{bad.name} already exists")
             os.replace(self.path, bad)
             log.warning("usage history: %s is unusable (%s); moved to %s, starting empty", self.path, why, bad.name)
         except OSError as exc:
             log.warning("usage history: %s is unusable (%s) and could not be moved aside (%s); starting empty",
                         self.path, why, exc)
+            return
+        self._prune_bad()
+
+    def _bad_copies(self) -> list[tuple[tuple[str, int], Path]]:
+        """This module's set-aside copies next to the file, oldest first: <name>.<stamp>[-n].bad, and the
+        <name>.bad of earlier versions (the oldest)."""
+        name_re = re.compile(re.escape(self.path.name) + r"\.([0-9]{8}-[0-9]{6})(?:-([0-9]{1,3}))?\.bad")
+        out: list[tuple[tuple[str, int], Path]] = []
+        try:
+            names = os.listdir(self.path.parent)
+        except OSError:
+            return out
+        for nm in names:
+            if nm == self.path.name + ".bad":
+                out.append((("", 0), self.path.with_name(nm)))
+                continue
+            m = name_re.fullmatch(nm)
+            if m:
+                out.append(((m.group(1), int(m.group(2) or 0)), self.path.with_name(nm)))
+        out.sort(key=lambda x: x[0])
+        return out
+
+    def _prune_bad(self) -> None:
+        """Remove the oldest set-aside copies beyond KEEP_BAD (plain files of this module's naming only)."""
+        copies = self._bad_copies()
+        for _key, p in copies[:max(0, len(copies) - KEEP_BAD)]:
+            try:
+                st = os.lstat(p)
+                if not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+                    continue
+                os.remove(p)
+                log.info("usage history: removed an older unusable copy %s", p.name)
+            except OSError:
+                log.debug("usage history: could not remove %s", p.name, exc_info=True)
 
     def _load(self) -> None:
         try:

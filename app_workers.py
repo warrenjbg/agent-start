@@ -69,9 +69,14 @@ def _save_backend_worker(old_id: str, engine_id: str, post: Callable, done: Call
     The running engine's launch settings are parked under its name and the new engine's own come back
     (engine_profiles). Posts done(engine_id, ok)."""
     ok = False
+
+    def change(disk: dict) -> None:              # inside config_store's lock: nobody saves in between
+        new = engine_profiles.switch(disk, old_id, engine_id, config_store.DEFAULTS)
+        disk.clear()
+        disk.update(new)
+
     try:
-        disk = config_store.load_config()
-        config_store.save_config(engine_profiles.switch(disk, old_id, engine_id, config_store.DEFAULTS))
+        config_store.update(change)
         ok = True
     except Exception:  # noqa: BLE001
         log.exception("saving the engine choice failed")
@@ -81,14 +86,22 @@ def _save_backend_worker(old_id: str, engine_id: str, post: Callable, done: Call
 def _park_foreign_config() -> None:
     """Start-up: launch settings that belong to another engine (the engine was changed by 1.11, which did not keep
     them apart, or by hand) are parked under that engine, so they come back when the user switches to it."""
-    try:
-        cfg = config_store.load_config()
+    def parked(cfg: dict) -> dict | None:
         all_engines = [engines.get_engine({"backend": i}) for i in engines.available()]
-        fixed = engine_profiles.park_foreign(cfg, engines.get_engine(cfg), all_engines, config_store.DEFAULTS)
+        return engine_profiles.park_foreign(cfg, engines.get_engine(cfg), all_engines, config_store.DEFAULTS)
+
+    def change(disk: dict) -> None:              # inside config_store's lock: decided again on what is saved
+        fixed = parked(disk)
         if fixed is not None:
-            config_store.save_config(fixed)
-            log.info("launch settings of another engine were found and kept for it (%s)",
-                     ", ".join(sorted(fixed.get(engine_profiles.PROFILES_KEY) or {})))
+            disk.clear()
+            disk.update(fixed)
+
+    try:
+        if parked(config_store.load_config()) is None:     # the usual case: nothing to do, nothing written
+            return
+        saved = config_store.update(change)
+        log.info("launch settings of another engine were found and kept for it (%s)",
+                 ", ".join(sorted(saved.get(engine_profiles.PROFILES_KEY) or {})))
     except Exception:  # noqa: BLE001
         log.exception("could not sort the launch settings by engine")
 

@@ -4,11 +4,14 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -49,12 +52,53 @@ def migrate_legacy_data(legacy: Path | None = None, target: Path | None = None) 
 
 def ensure_data_dir() -> None:
     """Create DATA_DIR (moving the pre-v1.5 data over once) and, on first run of an installed build, seed
-    config.json from the bundled default."""
+    config.json from the bundled default. Temp files save_config left behind (a crash between writing and the
+    rename) are removed once they are an hour old."""
     migrate_legacy_data()
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     if not CONFIG_PATH.exists() and BUNDLED_CONFIG.exists():
         shutil.copyfile(BUNDLED_CONFIG, CONFIG_PATH)
+    clean_temp_files()
+
+
+TEMP_MAX_AGE_S = 3600.0
+# exactly the names save_config's tempfile.mkstemp(prefix=".config-", suffix=".json") makes
+CONFIG_TEMP_RE = re.compile(r"\.config-[a-z0-9_]{8}\.json")
+
+
+def remove_stale_temps(folder: Path | str, name_re: re.Pattern[str], *, max_age_s: float = TEMP_MAX_AGE_S,
+                       now: float | None = None) -> int:
+    """Remove the files directly in folder whose whole name matches name_re (a temp name this app makes) and that
+    were last written more than max_age_s ago. Plain files only: never a link, a folder or a reparse point; no
+    subfolder is read. Best effort, never raises; returns how many were removed."""
+    removed = 0
+    t = time.time() if now is None else now
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return 0
+    for nm in names:
+        if not name_re.fullmatch(nm):
+            continue
+        p = os.path.join(folder, nm)
+        try:
+            st = os.lstat(p)
+            if not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+                continue
+            if t - st.st_mtime < max_age_s:
+                continue                 # may belong to a save that is running right now
+            os.remove(p)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def clean_temp_files(folder: Path | str | None = None, *, max_age_s: float = TEMP_MAX_AGE_S,
+                     now: float | None = None) -> int:
+    """Start-up: remove save_config's own leftover temp files (.config-XXXXXXXX.json) from the data folder."""
+    return remove_stale_temps(DATA_DIR if folder is None else folder, CONFIG_TEMP_RE, max_age_s=max_age_s, now=now)
 
 
 def load_state() -> dict:
@@ -148,6 +192,17 @@ def save_config(cfg: dict, path: Path | str | None = None) -> None:
             except OSError:
                 pass
             raise
+
+
+def update(fn: Callable[[dict], None], *, path: Path | str | None = None) -> dict:
+    """One locked read-modify-write of config.json: load it (merged over DEFAULTS), let fn(cfg) change that dict in
+    place, save it, and return the saved dict. Two threads that each change a different key cannot drop each
+    other's change. An exception from fn (or from loading) propagates and nothing is written."""
+    with _lock:
+        cfg = load_config(path)
+        fn(cfg)
+        save_config(cfg, path)
+        return cfg
 
 
 def server_root(endpoint_url: str) -> str:

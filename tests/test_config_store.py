@@ -51,6 +51,67 @@ def main() -> int:
           "no old folder -> nothing happens")
     check(cs.migrate_legacy_data(None, tmp / "x") is False, "no legacy dir -> nothing happens")
 
+    # update(): one locked read-modify-write; two threads changing different keys keep both changes
+    import threading
+    cfg_path = tmp / "upd" / "config.json"
+    cs.save_config({"a": 0, "b": 0}, cfg_path)
+    out = cs.update(lambda c: c.__setitem__("x", 1), path=cfg_path)
+    disk = json.loads(cfg_path.read_text(encoding="utf-8"))
+    check(out["x"] == 1 and disk["x"] == 1 and disk["a"] == 0 and out == disk,
+          "update: fn changes the loaded dict, it is saved and returned")
+    check(cs.update.__code__.co_varnames[0] == "fn", "update(fn, ...) keeps the agreed signature")
+
+    def bump(key: str) -> None:
+        for _ in range(50):
+            cs.update(lambda c: c.__setitem__(key, c[key] + 1), path=cfg_path)
+    ts = [threading.Thread(target=bump, args=(k,)) for k in ("a", "b")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(30)
+    disk = json.loads(cfg_path.read_text(encoding="utf-8"))
+    check(disk["a"] == 50 and disk["b"] == 50, f"update: no lost update between two threads ({disk['a']}, {disk['b']})")
+
+    def boom(c: dict) -> None:
+        c["x"] = 99
+        raise RuntimeError("no")
+    try:
+        cs.update(boom, path=cfg_path)
+        raised = False
+    except RuntimeError:
+        raised = True
+    check(raised and json.loads(cfg_path.read_text(encoding="utf-8"))["x"] == 1,
+          "update: an exception in fn propagates and nothing is written")
+
+    # leftover temp files of save_config: only its own naming, only older than an hour, only plain files
+    import time
+    tdir = tmp / "temps"
+    tdir.mkdir()
+    old_t = time.time() - 2 * 3600
+    stale = tdir / ".config-ab12cd_9.json"
+    young = tdir / ".config-zz99yy88.json"
+    others = [tdir / ".config-short.json", tdir / "config.json", tdir / ".config-ab12cd_9.json.bak",
+              tdir / ".usage-ab12cd_9.tmp", tdir / "config-ab12cd_9.json"]
+    for p in (stale, young, *others):
+        p.write_text("{}", encoding="utf-8")
+    for p in (stale, *others):
+        os.utime(p, (old_t, old_t))
+    (tdir / ".config-dir12345.json").mkdir()
+    n = cs.clean_temp_files(tdir)
+    check(n == 1 and not stale.exists(), f"temp clean-up removes the stale .config-XXXXXXXX.json ({n})")
+    check(young.exists() and all(p.exists() for p in others) and (tdir / ".config-dir12345.json").is_dir(),
+          "temp clean-up leaves a fresh temp, other names and a folder alone")
+    cs.save_config({"k": 1}, tdir / "x.json")
+    check(not [p for p in tdir.iterdir() if p.name.startswith(".config-") and p.is_file()
+               and p.name not in (young.name, ".config-short.json", ".config-ab12cd_9.json.bak")],
+          "save_config leaves no temp file behind")
+    left = Path(cs.DATA_DIR) / ".config-q1w2e3r4.json"
+    Path(cs.DATA_DIR).mkdir(parents=True, exist_ok=True)
+    left.write_text("{}", encoding="utf-8")
+    os.utime(left, (old_t, old_t))
+    cs.ensure_data_dir()
+    check(not left.exists(), "ensure_data_dir (start-up) cleans the data folder's stale config temps")
+
     d = json.loads((ROOT / "config.default.json").read_text(encoding="utf-8"))
     check(d.get("strata_dir") == "" and d.get("launch_cmd") == [] and d.get("launcher_bat") == "",
           "shipped default config has no machine paths")

@@ -11,11 +11,14 @@ Recycle Bin) and only after every check below passed, immediately before its one
      and is a plain regular file reached by its own path: not a symlink, not a junction or any
      other reparse point, and its realpath is the path itself                                 else "link"
   4. its size and modification time are the ones the user was shown                          else "changed"
-  5. no running llama-server.exe was started with it                                         else "serving"
-  6. Windows lets it go: in use by a program -> "in_use", any other error -> "failed"
+  5. it is not marked read-only (FILE_ATTRIBUTE_READONLY)                                    else "read_only"
+  6. no running llama-server.exe was started with it (command line or LLAMA_ARG_* environment), none
+     serves the folder holding it (--models-dir) and none fetches its model by itself (-hf)    else "serving"
+  7. Windows lets it go: in use by a program -> "in_use", any other error -> "failed"
 
 Every refusal raises ModelFileError (kind + one sentence for the user) and leaves every file as it was. Nothing in
-this module renames, writes, recurses or expands a pattern; one call removes one file.
+this module renames, writes, recurses or expands a pattern; one call removes one file. delete() returns the bytes
+that removal freed: 0 when the file has other hard links (its data stays on the drive under those names).
 """
 from __future__ import annotations
 
@@ -31,12 +34,23 @@ import psutil
 
 log = logging.getLogger("agent_start")
 
-KINDS = frozenset({"not_gguf", "outside", "link", "missing", "changed", "serving", "in_use", "failed"})
+KINDS = frozenset({"not_gguf", "outside", "link", "missing", "changed", "read_only", "serving", "in_use",
+                   "failed"})
 SERVER_EXE = "llama-server.exe"
 # llama-server options whose value is a model file (short and long names); any other argument that ends in .gguf
 # (--model-draft, --lora, ...) is taken too.
 _PATH_FLAGS = frozenset({"-m", "--model", "-mm", "--mmproj", "-md", "--model-draft"})
+_DIR_FLAGS = frozenset({"--models-dir"})                  # router mode: serves any model in that folder
+# options that make llama-server download the model itself (-hf, -hff, -hfd, -hfv, --hf-repo, ... , a URL)
+_FETCH_FLAGS = frozenset({"-mu", "--model-url", "-dr", "--docker-repo"})
+_HF_SHORT_RE = re.compile(r"-hf[a-z]*")
+_ENV_FILES = ("LLAMA_ARG_MODEL", "LLAMA_ARG_MMPROJ", "LLAMA_ARG_MODEL_DRAFT")
+_ENV_DIRS = ("LLAMA_ARG_MODELS_DIR",)
+_ENV_FETCH_PREFIX = "LLAMA_ARG_HF"                        # LLAMA_ARG_HF_REPO, _HF_FILE, LLAMA_ARG_HFD_REPO, ...
+_ENV_FETCH = frozenset({"LLAMA_ARG_MODEL_URL", "LLAMA_ARG_DOCKER_REPO"})
+ANY_FILE = "*"            # in a serving set: a server fetches its model itself, every file counts as in use
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_FILE_ATTRIBUTE_READONLY = 0x1
 _IN_USE_WINERRORS = frozenset({5, 32, 1224})  # access denied, sharing violation, mapped into a program's memory
 _SEP_RE = re.compile(r"[\\/]+")
 _BAD_SEGMENTS = frozenset({".", "..", "?"})   # '..' spellings and the \\?\ and \\.\ device prefixes
@@ -47,6 +61,8 @@ _MESSAGES = {
     "link": "{name} is a link to another place, not a plain file, so Agent Start did not delete it.",
     "missing": "{name} is no longer in the models folder.",
     "changed": "{name} has changed since the list was made, so it was not deleted; refresh the list and try again.",
+    "read_only": "{name} is marked read-only, so Agent Start did not delete it; clear Read-only in its Properties "
+                 "first if you want it gone.",
     "serving": "{name} is the model an engine is running right now; turn the engine off first, then delete it.",
     "in_use": "{name} is in use by another program; close that program, then try again.",
     "failed": "{name} could not be deleted ({detail}).",
@@ -132,33 +148,72 @@ def list_folder(folder: str) -> tuple[ModelFile, ...]:
 
 # ------------------------------------------------------------------------------------------------- serving
 
-def _model_args(cmdline: list[str]) -> list[str]:
-    """The arguments of one command line that name a model file: the value after -m / --model / --mmproj (and
-    their short forms), the value of --flag=PATH, and any other argument ending in .gguf."""
+def _is_fetch_flag(flag: str) -> bool:
+    """A llama-server option that makes it fetch a model by itself (Hugging Face repo or file, a URL, a registry):
+    the file it serves lands in a cache folder this module cannot know."""
+    return flag in _FETCH_FLAGS or flag.startswith("--hf-") or bool(_HF_SHORT_RE.fullmatch(flag))
+
+
+def _scan_args(cmdline: list[str]) -> tuple[list[str], list[str], bool]:
+    """(model files, model folders, fetches) of one command line. Files: the value after -m / --model / --mmproj
+    (and their short forms), the value of --flag=PATH, and any other argument ending in .gguf. Folders: the value
+    of --models-dir. fetches: -hf and the other options that download a model by themselves."""
     args = [str(a).strip().strip('"') for a in cmdline[1:]]
-    found: list[str] = []
+    files: list[str] = []
+    dirs: list[str] = []
+    fetches = False
     i = 0
     while i < len(args):
         a = args[i]
-        if a in _PATH_FLAGS:
-            if i + 1 < len(args):
-                found.append(args[i + 1])
+        if a in _PATH_FLAGS or a in _DIR_FLAGS or _is_fetch_flag(a):
+            if a in _PATH_FLAGS and i + 1 < len(args):
+                files.append(args[i + 1])
+            elif a in _DIR_FLAGS and i + 1 < len(args):
+                dirs.append(args[i + 1])
+            elif _is_fetch_flag(a):
+                fetches = True
             i += 2
             continue
         flag, eq, value = a.partition("=")
-        if eq and flag.startswith("-") and (flag in _PATH_FLAGS or _is_gguf(value)):
-            found.append(value)
+        if eq and flag in _DIR_FLAGS:
+            dirs.append(value)
+        elif eq and _is_fetch_flag(flag):
+            fetches = True
+        elif eq and flag.startswith("-") and (flag in _PATH_FLAGS or _is_gguf(value)):
+            files.append(value)
         elif _is_gguf(a):
-            found.append(a)
+            files.append(a)
         i += 1
-    return [f for f in found if f]
+    return [f for f in files if f], [d for d in dirs if d], fetches
+
+
+def _scan_env(env: dict[str, str]) -> tuple[list[str], list[str], bool]:
+    """(model files, model folders, fetches) named by llama-server's LLAMA_ARG_* environment variables (it reads
+    them like the matching options)."""
+    files = [env[k] for k in _ENV_FILES if env.get(k)]
+    dirs = [env[k] for k in _ENV_DIRS if env.get(k)]
+    fetches = any(v and (k.startswith(_ENV_FETCH_PREFIX) or k in _ENV_FETCH) for k, v in env.items())
+    return files, dirs, fetches
+
+
+def _folder_key(path: str) -> str:
+    """A serving-set entry for 'every file in this folder (and below)': normcase(realpath()) plus a separator."""
+    return os.path.normcase(os.path.realpath(path)).rstrip("\\/") + os.sep
 
 
 def serving_paths(process_iter: Callable[[], Iterable[Any]] | None = None) -> frozenset[str]:
-    """normcase(realpath()) of every model file a running llama-server.exe was started with, whoever started it.
-    Read-only process scan; a relative path is resolved against that process's working folder when it can be read
-    (otherwise it is skipped). Never raises: a process that cannot be read or has gone is skipped.
-    process_iter is the test seam (default psutil.process_iter)."""
+    """What every running llama-server.exe may be serving, whoever started it, as a set for is_served():
+      * normcase(realpath()) of each model file named by its command line or by LLAMA_ARG_MODEL / _MMPROJ /
+        _MODEL_DRAFT in its environment;
+      * normcase(realpath()) + os.sep of each folder named by --models-dir or LLAMA_ARG_MODELS_DIR: every file in
+        it (and below) counts as in use while that server runs;
+      * ANY_FILE ('*') when it fetches a model by itself (-hf and the like, LLAMA_ARG_HF_*): the cache folder is not
+        known, so every file counts as in use.
+    Read-only process scan. A relative path is resolved against that process's working folder when it can be read
+    (otherwise it is skipped). An environment that cannot be read (AccessDenied) is unknown and adds nothing; the
+    removal itself is the backstop (Windows refuses to delete a file a program has mapped: error 1224). Never
+    raises: a process that cannot be read or has gone is skipped. process_iter is the test seam (default
+    psutil.process_iter)."""
     out: set[str] = set()
     try:
         procs = (process_iter or psutil.process_iter)()
@@ -166,9 +221,18 @@ def serving_paths(process_iter: Callable[[], Iterable[Any]] | None = None) -> fr
             try:
                 if str(p.name()).lower() != SERVER_EXE:
                     continue
+                files, dirs, fetches = _scan_args(list(p.cmdline()))
+                try:
+                    env = {str(k).upper(): str(v) for k, v in dict(p.environ()).items()}
+                except Exception:  # noqa: BLE001 - psutil.AccessDenied and the like: unknown, nothing added
+                    env = {}
+                e_files, e_dirs, e_fetches = _scan_env(env)
+                files, dirs, fetches = files + e_files, dirs + e_dirs, fetches or e_fetches
+                if fetches:
+                    out.add(ANY_FILE)
                 cwd: str | None = None
                 cwd_read = False
-                for raw in _model_args(list(p.cmdline())):
+                for raw, is_dir in [(f, False) for f in files] + [(d, True) for d in dirs]:
                     if not os.path.isabs(raw):
                         if not cwd_read:
                             cwd_read = True
@@ -179,12 +243,29 @@ def serving_paths(process_iter: Callable[[], Iterable[Any]] | None = None) -> fr
                         if cwd is None:
                             continue
                         raw = os.path.join(cwd, raw)
-                    out.add(os.path.normcase(os.path.realpath(raw)))
+                    out.add(_folder_key(raw) if is_dir else os.path.normcase(os.path.realpath(raw)))
             except Exception:  # noqa: BLE001 - psutil.Error (AccessDenied, gone), odd values: skip this process
                 log.debug("model_files: skipped a process in the serving scan", exc_info=True)
     except Exception:  # noqa: BLE001
         log.debug("model_files: serving scan failed", exc_info=True)
     return frozenset(out)
+
+
+def is_served(path: str, keys: Iterable[str]) -> bool:
+    """Is path in use according to a serving set (serving_paths() format, already normcase'd): ANY_FILE, the file
+    itself, or a folder entry (ending in a separator) that holds it. path is compared as given and as realpath."""
+    ks = keys if isinstance(keys, (set, frozenset)) else set(keys)
+    if ANY_FILE in ks:
+        return True
+    cands = {os.path.normcase(path)}
+    try:
+        cands.add(os.path.normcase(os.path.realpath(path)))
+    except (OSError, ValueError):
+        pass
+    if cands & ks:
+        return True
+    folders = [k for k in ks if k.endswith(("\\", "/"))]
+    return any(c.startswith(f) for c in cands for f in folders)
 
 
 # ------------------------------------------------------------------------------------------------- delete
@@ -211,8 +292,14 @@ def _serving_keys(serving: Iterable[str] | str | None) -> set[str]:
     keys: set[str] = set()
     for s in serving:
         p = os.fsdecode(os.fspath(s))
+        if p == ANY_FILE:
+            keys.add(ANY_FILE)
+            continue
         try:
-            keys.add(os.path.normcase(os.path.realpath(p)))
+            if p.endswith(("\\", "/")):                   # a folder entry: every file in it
+                keys.add(_folder_key(p))
+            else:
+                keys.add(os.path.normcase(os.path.realpath(p)))
         except (OSError, ValueError):
             keys.add(os.path.normcase(p))
     return keys
@@ -268,20 +355,29 @@ def delete(file: ModelFile, folder: str, serving: Iterable[str] = frozenset(), *
     if st.st_size != file.size or st.st_mtime_ns != file.mtime_ns:
         raise _refuse("changed", name)
 
-    # 5. no engine serves it
+    # 5. not marked read-only (Windows would refuse with access denied, which reads like "in use")
+    if getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_READONLY:
+        raise _refuse("read_only", name)
+
+    # 6. no engine serves it
     try:
         keys = _serving_keys(serving)
     except Exception:  # noqa: BLE001 - an unreadable list cannot prove the file is free
         raise _refuse("serving", name) from None
-    if os.path.normcase(os.path.realpath(path)) in keys:
+    if is_served(path, keys):
         raise _refuse("serving", name)
 
-    # 6. the one removal
+    # 7. the one removal
     try:
         remove(path)
     except OSError as e:
         if isinstance(e, PermissionError) or getattr(e, "winerror", None) in _IN_USE_WINERRORS:
             raise _refuse("in_use", name) from None
         raise _refuse("failed", name, e.strerror or type(e).__name__) from None
+    links = getattr(st, "st_nlink", 1)
+    if isinstance(links, int) and links > 1:          # other names keep the data: nothing was freed
+        log.info("model_files: deleted %s (%d bytes, %d other hard links keep the data: 0 bytes freed)", name,
+                 st.st_size, links - 1)
+        return 0
     log.info("model_files: deleted %s (%d bytes)", name, st.st_size)
     return int(st.st_size)

@@ -373,12 +373,32 @@ def test_hard_link() -> None:
     m = pick(M, "hard.gguf")
     before = {k: v for k, v in snapshot().items() if os.path.normcase(k) != os.path.normcase(str(h))}
     n = mf.delete(m, str(M), remove=os.remove)
-    check("deleting one name of a hard link returns its size", n == len(data), repr(n))
+    # changed on purpose: it used to return the size, but the other names keep the data, so nothing was freed
+    check("deleting one name of a hard link reports 0 bytes freed", n == 0, repr(n))
     check("that name is gone", not os.path.lexists(h))
     check("the other names keep the bytes", other.read_bytes() == data and twin.read_bytes() == data)
     after = snapshot()
     check("nothing else changed (names, kinds, bytes)", {k: v[:2] for k, v in after.items()}
           == {k: v[:2] for k, v in before.items()})
+    os.remove(other)
+    m2 = pick(M, "hard-twin.gguf")
+    check("the last name of the data frees its size", mf.delete(m2, str(M), remove=os.remove) == len(data))
+
+
+def test_read_only() -> None:
+    section("refusal: read_only")
+    p = write(M / "Frozen.gguf", b"F" * 55)
+    os.chmod(p, stat.S_IREAD)                         # sets FILE_ATTRIBUTE_READONLY on Windows
+    try:
+        check("(the file carries the read-only attribute)", bool(os.lstat(p).st_file_attributes & 0x1))
+        m = pick(M, "Frozen.gguf")
+        expect_refusal("a read-only file", "read_only", m, str(M))
+        expect_refusal("a read-only file, real os.remove: refused up front, not reported as in use", "read_only", m,
+                       str(M), remove=os.remove)
+        check("the read-only file survived with its bytes", p.read_bytes() == b"F" * 55)
+    finally:
+        os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
+    os.remove(p)
 
 
 def test_changed() -> None:
@@ -401,9 +421,16 @@ def test_changed() -> None:
 
 class FakeProc:
     def __init__(self, name: str, cmd: list, cwd: str | None = None, *, deny_cmdline: bool = False,
-                 deny_cwd: bool = False, gone: bool = False) -> None:
+                 deny_cwd: bool = False, gone: bool = False, env: dict | None = None,
+                 deny_env: bool = False) -> None:
         self._name, self._cmd, self._cwd = name, cmd, cwd
         self.deny_cmdline, self.deny_cwd, self.gone = deny_cmdline, deny_cwd, gone
+        self._env, self.deny_env = env or {}, deny_env
+
+    def environ(self) -> dict:
+        if self.deny_env:
+            raise psutil.AccessDenied(4242)
+        return {str(k): str(v) for k, v in self._env.items()}
 
     def name(self) -> str:
         if self.gone:
@@ -437,6 +464,26 @@ def test_serving() -> None:
     sp = mf.serving_paths(lambda: [FakeProc("llama-server.exe", [exe, "-m", str(p), "--port", "18080"])])
     expect_refusal("serving from serving_paths()", "serving", m, str(M), sp)
     expect_refusal("an unreadable serving list", "serving", m, str(M), [object()])
+    env = mf.serving_paths(lambda: [FakeProc("llama-server.exe", [exe, "--port", "18080"],
+                                             env={"llama_arg_model": str(p)})])
+    expect_refusal("served through LLAMA_ARG_MODEL in the server's environment", "serving", m, str(M), env)
+    mdir = mf.serving_paths(lambda: [FakeProc("llama-server.exe", [exe, "--models-dir", str(M).lower()])])
+    expect_refusal("in the folder a --models-dir server serves", "serving", m, str(M), mdir)
+    hf = mf.serving_paths(lambda: [FakeProc("llama-server.exe", [exe, "-hf", "org/repo:Q4_K_M"])])
+    expect_refusal("a -hf server runs (its cache folder is unknown): every file in use", "serving", m, str(M), hf)
+    expect_refusal("a folder entry given by hand (trailing separator)", "serving", m, str(M), {str(M) + "\\"})
+    other_dir = mf.serving_paths(lambda: [FakeProc("llama-server.exe", [exe, "--models-dir", str(TMP / "Srv")])])
+    rec = Rec()
+    write(M / "Free-Model.gguf", b"f" * 8)
+    mf.delete(pick(M, "Free-Model.gguf"), str(M), other_dir, remove=rec)
+    check("a --models-dir server on ANOTHER folder does not block this one", rec.calls == [str(M / "Free-Model.gguf")]
+          or [os.path.normcase(c) for c in rec.calls] == [os.path.normcase(str(M / "Free-Model.gguf"))],
+          repr(rec.calls))
+    os.remove(M / "Free-Model.gguf")
+    sib = str(M) + "-old"                            # a sibling folder whose name starts like the models folder
+    check("a folder entry covers its own files, not a sibling folder's",
+          not mf.is_served(os.path.join(sib, "x.gguf"), {mf._folder_key(str(M))})
+          and mf.is_served(os.path.join(str(M), "x.gguf"), {mf._folder_key(str(M))}))
 
 
 def test_in_use_and_failed() -> None:
@@ -538,6 +585,41 @@ def test_serving_paths() -> None:
           not {norm(S / "denied.gguf"), norm(S / "vanished.gguf"), norm(S / "other.gguf"), norm(S / "x.gguf")} & got)
     check("no processes: empty", mf.serving_paths(lambda: []) == frozenset())
 
+    # the environment, --models-dir and the options that fetch a model by themselves
+    procs2 = [
+        FakeProc("llama-server.exe", [exe, "--port", "1"], env={"LLAMA_ARG_MODEL": S / "env.gguf",
+                                                                 "llama_arg_mmproj": S / "env-mm.gguf",
+                                                                 "PATH": "C:\\x"}),
+        FakeProc("llama-server.exe", [exe], cwd=str(S / "work"), env={"LLAMA_ARG_MODEL": "rel-env.gguf"}),
+        FakeProc("llama-server.exe", [exe, "--models-dir", S / "Dir1"]),
+        FakeProc("llama-server.exe", [exe, f"--models-dir={S / 'Dir2'}"]),
+        FakeProc("llama-server.exe", [exe], env={"LLAMA_ARG_MODELS_DIR": S / "Dir3"}),
+        FakeProc("llama-server.exe", [exe, "-m", S / "denied-env.gguf"], deny_env=True),
+        FakeProc("python.exe", ["python.exe"], env={"LLAMA_ARG_MODEL": S / "not-a-server.gguf"}),
+    ]
+    got2 = mf.serving_paths(lambda: procs2)
+    want2 = {norm(S / "env.gguf"), norm(S / "env-mm.gguf"), norm(S / "work" / "rel-env.gguf"),
+             norm(S / "Dir1") + os.sep, norm(S / "Dir2") + os.sep, norm(S / "Dir3") + os.sep,
+             norm(S / "denied-env.gguf")}
+    check("LLAMA_ARG_MODEL / _MMPROJ (any case), a relative env path with its cwd, --models-dir (both forms) and "
+          "LLAMA_ARG_MODELS_DIR as folder entries; AccessDenied on the environment keeps the command line",
+          got2 == want2, f"missing {sorted(want2 - got2)} extra {sorted(got2 - want2)}")
+    check("no '*' without a fetching option", mf.ANY_FILE not in got2)
+    for label, proc in (("-hf", FakeProc("llama-server.exe", [exe, "-hf", "org/r:Q4"])),
+                        ("--hf-repo=", FakeProc("llama-server.exe", [exe, "--hf-repo=org/r"])),
+                        ("-hff", FakeProc("llama-server.exe", [exe, "-hfr", "org/r", "-hff", "m.gguf"])),
+                        ("--model-url", FakeProc("llama-server.exe", [exe, "--model-url", "https://x/m.gguf"])),
+                        ("LLAMA_ARG_HF_REPO", FakeProc("llama-server.exe", [exe], env={"LLAMA_ARG_HF_REPO": "o/r"}))):
+        got3 = mf.serving_paths(lambda proc=proc: [proc])
+        check(f"{label}: every file counts as in use ('*')", mf.ANY_FILE in got3, repr(got3))
+    check("an empty LLAMA_ARG_HF_REPO fetches nothing",
+          mf.serving_paths(lambda: [FakeProc("llama-server.exe", [exe], env={"LLAMA_ARG_HF_REPO": ""})])
+          == frozenset())
+    check("is_served: '*' covers any file, a folder entry its files, a file entry only itself",
+          mf.is_served("C:\\a\\b.gguf", {mf.ANY_FILE}) and mf.is_served(str(S / "Dir1" / "x.gguf"), got2)
+          and mf.is_served(str(S / "Dir1" / "sub" / "y.gguf"), got2) and mf.is_served(str(S / "env.gguf"), got2)
+          and not mf.is_served(str(S / "other.gguf"), got2) and not mf.is_served(str(S / "Dir10" / "x.gguf"), got2))
+
     def broken():
         raise psutil.AccessDenied(1)
     check("process_iter itself fails: empty, no exception", mf.serving_paths(broken) == frozenset())
@@ -569,7 +651,7 @@ def main() -> int:
     try:
         setup_models()
         for fn in (test_list_folder, test_not_gguf, test_outside, test_missing, test_link, test_hard_link,
-                   test_changed, test_serving, test_in_use_and_failed, test_success, test_serving_paths,
+                   test_changed, test_read_only, test_serving, test_in_use_and_failed, test_success, test_serving_paths,
                    test_source):
             try:
                 fn()

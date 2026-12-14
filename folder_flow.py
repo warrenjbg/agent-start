@@ -38,10 +38,13 @@ IN_USE_NOTE = "· in use by llama.cpp"
 QUESTION = "Delete {name} ({size}) for good? This cannot be undone."
 DELETING = "Deleting {name}…"
 DELETED = "Deleted {name} ({size})."
+DELETED_LINKED = "Deleted {name}; other hard links keep its data, so no space was freed."
 UNEXPECTED = "Deleting failed unexpectedly; see the log."
 READ_FAILED = "Reading the folder failed unexpectedly; see the log."
 HINT_EMPTY = "No .gguf files in this folder."
 HINT_READING = "Reading the folder…"
+
+ANY_FILE = "*"            # model_files.ANY_FILE: the serving set says every file is in use (a test keeps them equal)
 
 # ModelFileError kind -> message colour (everything not named here is an error)
 _KIND_TONE = {"serving": "warn", "in_use": "warn"}
@@ -174,12 +177,20 @@ class FolderFlow:
 
     @staticmethod
     def _served(path: str, keys: frozenset[str]) -> bool:
-        if os.path.normcase(path) in keys:
+        """The serving set's format (model_files.serving_paths / is_served): '*' = every file (a server fetches its
+        model itself, -hf), an entry ending in a separator = every file in that folder (--models-dir), anything
+        else = that one file. Matched as given and as realpath."""
+        if ANY_FILE in keys:
             return True
+        cands = {os.path.normcase(path)}
         try:
-            return os.path.normcase(os.path.realpath(path)) in keys
+            cands.add(os.path.normcase(os.path.realpath(path)))
         except (OSError, ValueError):
-            return False
+            pass
+        if cands & keys:
+            return True
+        folders = [k for k in keys if k.endswith(("\\", "/"))]
+        return any(c.startswith(f) for c in cands for f in folders)
 
     def _read(self, dest: str) -> tuple[tuple[ModelFile, ...], frozenset[str]]:
         """Worker: the folder's .gguf files, and the paths of those a running llama-server was started with."""
@@ -296,9 +307,11 @@ class FolderFlow:
         def work() -> None:
             err: ModelFileError | None = None
             unexpected = False
+            freed: int | None = None
             try:
                 serving = files.serving_paths()
-                files.delete(file, dest, serving)
+                got = files.delete(file, dest, serving)
+                freed = got if isinstance(got, int) and not isinstance(got, bool) else None
             except ModelFileError as e:
                 err = e
             except Exception:  # noqa: BLE001
@@ -310,7 +323,7 @@ class FolderFlow:
             except Exception:  # noqa: BLE001
                 log.exception("folder view: reading the models folder failed unexpectedly")
                 listed = None
-            self._post(self._delete_answer, seq, dest, file, err, unexpected, listed)
+            self._post(self._delete_answer, seq, dest, file, err, unexpected, listed, freed)
 
         if not self._spawn(work):
             self.phase = "idle"
@@ -321,7 +334,9 @@ class FolderFlow:
         return True
 
     def _delete_answer(self, seq: int, dest: str, file: ModelFile, err: ModelFileError | None, unexpected: bool,
-                       listed: tuple[tuple[ModelFile, ...], frozenset[str]] | None) -> None:
+                       listed: tuple[tuple[ModelFile, ...], frozenset[str]] | None,
+                       freed: int | None = None) -> None:
+        """freed: the bytes model_files.delete reported freeing (0: other hard links keep the data)."""
         if not self._current(seq):
             log.debug("folder view: late delete answer dropped")
             return
@@ -334,7 +349,9 @@ class FolderFlow:
         elif ok:
             self.rows = tuple(r for r in self.rows if r.file is not file)
             self.chosen = None
-        if ok:
+        if ok and freed == 0 and file.size > 0:
+            self._say(DELETED_LINKED.format(name=file.name), "info")
+        elif ok:
             self._say(DELETED.format(name=file.name, size=fmt_size(file.size)), "info")
         elif err is not None:
             self._say(err.message, _KIND_TONE.get(err.kind, "error"))

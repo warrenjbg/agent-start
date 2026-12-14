@@ -18,8 +18,18 @@ the disk); parse_repo(), url_allowed(), pending_part(), free_space() and space_o
     present) must equal the listed size / sha256.
   * Files are written only inside dest_dir (an existing folder on a local fixed drive) as <name>.part plus a small
     <name>.part.json sidecar, hashed while streaming, and renamed to <name> only after size and sha256 match the
-    listing. An existing <name> is never overwritten. One download at a time per process. An overall deadline and
-    a stop event are honoured between chunks.
+    listing. An existing <name> is never overwritten. One download at a time per process. A stall timeout (no
+    byte for `timeout` s) and an overall deadline that grows with the file size (deadline_for) end a download; a
+    stop event cancels it between chunks, and within about CANCEL_POLL_S while a read waits on a stalled line.
+  * Ownership: other programs (browsers) also name unfinished downloads NAME.part, so a <name>.part is this app's
+    only when its sidecar carries the app mark AND the part's identity (file index, volume, creation time) that
+    was recorded right after the app created it, and the file there now has that identity. Only such a part is
+    resumed, emptied or deleted; anything else by that name (a sidecar without the identity included) is left
+    alone and the download refused ('exists').
+  * Local names: a file is saved under its basename, so Q4/model.gguf and Q8/model.gguf collide. check_batch()
+    refuses a batch with two such files; a kept part of this app's that belongs to ANOTHER file of the same name
+    (another folder or repo) is that download's progress: neither resumed into nor deleted for this one
+    ('exists'). A kept part of the same file at another commit is stale and replaced as before.
   * Resume: a kept .part whose sidecar matches (repo, commit, path, size, sha256) is re-hashed, then the rest is
     requested with Range after a fresh resolve; only a 206 whose Content-Range starts exactly at the offset and
     names the full size is accepted. The whole file is hashed before it is accepted.
@@ -35,7 +45,9 @@ import logging
 import math
 import os
 import re
+import select
 import shutil
+import socket
 import ssl
 import stat
 import threading
@@ -44,7 +56,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,9 +73,14 @@ LIST_DEADLINE_S = 60.0                    # overall cap for one listing (connect
 NET_CHUNK = 256 * 1024
 HASH_CHUNK = 1024 * 1024
 PROGRESS_INTERVAL_S = 0.1                 # progress callback at most ~10 times a second
+CANCEL_POLL_S = 0.25                      # Cancel ends a read blocked on a stalled connection within about this
+# The overall cap of one download (the stall timeout - no byte for `timeout` seconds - is separate): a base plus the
+# time the file takes at a slow but usable rate, so a big file on a slow line is not cut off. 30 GiB: about 23 h.
+DEADLINE_BASE_S = 6 * 3600.0
+DEADLINE_MIN_RATE_BPS = 512 * 1024        # 4 Mbit/s
 MAX_INPUT_CHARS = 2048                    # parse_repo input
 MAX_PATH_CHARS = 512                      # repo-relative file path
-MAX_NAME_CHARS = 200                      # one path segment (leaves room for '.part.json' under 255)
+MAX_NAME_CHARS = 200                      # one path segment (room for '.part.json' + the note's temp suffix)
 MAX_SIDECAR_BYTES = 4096
 MAX_SIBLINGS = 50000
 SIDECAR_APP = "agent-start"               # marks <name>.part.json (and so <name>.part) as made by this app
@@ -238,6 +255,36 @@ def _set_sock_timeout(resp: Any, t: float) -> None:
         resp.fp.raw._sock.settimeout(max(0.05, t))
     except Exception:  # noqa: BLE001
         pass
+
+
+def _raw_sock(resp: Any) -> Any:
+    try:
+        sock = resp.fp.raw._sock
+    except Exception:  # noqa: BLE001
+        return None
+    return sock if isinstance(sock, socket.socket) else None
+
+
+def _data_waiting(resp: Any, sock: Any) -> bool:
+    """Can the next read return at once? True when TLS holds decrypted bytes, or when the response's buffer holds
+    bytes or one NON-blocking read finds some (peek with the socket's timeout at 0: a 'would block' is not a
+    timeout, so the socket stays usable - socket.SocketIO refuses every read after a real timeout). False when
+    nothing is there yet."""
+    if isinstance(sock, ssl.SSLSocket) and sock.pending():
+        return True
+    old = sock.gettimeout()
+    try:
+        sock.settimeout(0.0)
+        return bool(resp.fp.peek(1))
+    except (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
+        return False
+    except OSError:
+        return True                              # let the real read report it
+    finally:
+        try:
+            sock.settimeout(old)
+        except OSError:
+            pass
 
 
 def _read_some(resp: Any, n: int) -> bytes:
@@ -629,10 +676,56 @@ def _check_inputs(listing: object, file: object) -> tuple[RepoListing, HfFile]:
     return listing, f
 
 
+_IO_REPARSE_TAG_SYMLINK = 0xA000000C
+_MAX_LINK_DEPTH = 8
+_SEP_RE = re.compile(r"[\\/]+")
+# Test seams only (a suite cannot always make a symlink). The app never changes them.
+_lstat = os.lstat
+_readlink = os.readlink
+
+
+def path_stays_local(path: str, _depth: int = 0) -> bool:
+    """True when path, and every folder on the way to it, stays on a local fixed drive of this PC. Walking from the
+    drive root, each part is lstat'ed (a link is not followed by that); a symlink is read as a string
+    (os.readlink: its target is not opened) and that target is checked the same way, at most _MAX_LINK_DEPTH links
+    deep, before anything walks through it. So a later realpath() cannot reach a network share through a link.
+    Junctions (mount points) can only name local volumes. A part that does not exist ends the walk (nothing
+    beyond it can be followed). Never raises."""
+    if _depth > _MAX_LINK_DEPTH or not isinstance(path, str) or not path or not os.path.isabs(path):
+        return False
+    try:
+        p = os.path.abspath(path)                    # string only on Windows: nothing on disk is read
+        if not is_local_fixed_path(p):
+            return False
+        drive, rest = os.path.splitdrive(p)
+        cur = drive + os.sep
+        for seg in (s for s in _SEP_RE.split(rest) if s):
+            cur = os.path.join(cur, seg)
+            try:
+                st = _lstat(cur)
+            except FileNotFoundError:
+                return True
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == _IO_REPARSE_TAG_SYMLINK:
+                t = str(_readlink(cur))
+                if t.startswith("\\\\?\\") and t[4:5].isalpha() and t[5:6] == ":":
+                    t = t[4:]                         # \\?\C:\x -> C:\x (a local long-path prefix)
+                if not os.path.isabs(t):
+                    t = os.path.join(os.path.dirname(cur), t)
+                if not path_stays_local(os.path.normpath(t), _depth + 1):
+                    return False
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _targets(dest_dir: object, file: HfFile) -> tuple[str, str, str, str]:
-    """(dest_real, final, part, sidecar) - all directly inside dest_dir after realpath."""
+    """(dest_real, final, part, sidecar) - all directly inside dest_dir after realpath. Every link on the way is
+    checked as a string first (path_stays_local), so realpath never reaches a network share."""
     if not isinstance(dest_dir, str) or not dest_dir or not is_local_fixed_path(dest_dir):
         raise HfError("refused", "Models can only be saved to a folder on a local drive of this PC.")
+    if not path_stays_local(dest_dir):
+        raise HfError("refused", "Models can only be saved to a folder on a local drive of this PC (the folder "
+                                 "is reached through a link to another place).")
     try:
         dest_real = os.path.realpath(dest_dir)
     except (OSError, ValueError):
@@ -647,7 +740,8 @@ def _targets(dest_dir: object, file: HfFile) -> tuple[str, str, str, str]:
     want = os.path.normcase(dest_real)
     for p in (final, part, side):
         try:
-            inside = os.path.normcase(os.path.dirname(os.path.realpath(p))) == want
+            inside = (path_stays_local(p)
+                      and os.path.normcase(os.path.dirname(os.path.realpath(p))) == want)
         except (OSError, ValueError):
             inside = False
         if not inside:
@@ -680,64 +774,187 @@ def _unlink(p: str) -> None:
         log.debug("hf: could not remove %s", os.path.basename(p), exc_info=True)
 
 
-def _discard(part: str, side: str) -> None:
-    _unlink(part)
-    _unlink(side)
-
-
 def _sidecar_expected(listing: RepoListing, file: HfFile) -> dict[str, object]:
     return {"app": SIDECAR_APP, "repo": listing.repo_id, "commit": listing.commit, "path": file.path,
             "size": file.size, "sha256": file.sha256}
 
 
-def _ours(side: str) -> bool:
-    """True when <name>.part.json is a note this app wrote. Only then may <name>.part be deleted or replaced:
-    other programs (browsers) also name their unfinished downloads NAME.part."""
+SIDECAR_TMP_SUFFIX = ".agentstart-tmp"
+
+
+def _write_sidecar(side: str, data: dict[str, object], *, exclusive: bool) -> None:
+    """Write <name>.part.json so that a crash never leaves a half-written note: the JSON goes to a temp file next to
+    it (<name>.part.json.<pid>-<random>.agentstart-tmp, created with O_EXCL: never anyone else's file), is
+    fsync'ed, then takes the note's name in one step. exclusive: the note must not exist yet (os.rename, which on
+    Windows never replaces a file: FileExistsError when it is there - the same lock O_EXCL gave); otherwise it is
+    replaced (os.replace). The temp file is removed when anything fails. Raises OSError."""
+    body = json.dumps(data).encode("utf-8")
+    tmp = f"{side}.{os.getpid()}-{os.urandom(4).hex()}{SIDECAR_TMP_SUFFIX}"
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0))
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        try:
+            mv = memoryview(body)
+            while mv:
+                mv = mv[os.write(fd, mv):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if exclusive:
+            os.rename(tmp, side)
+        else:
+            os.replace(tmp, side)
+    except BaseException:
+        try:
+            os.remove(tmp)                       # our own temp file, made by the O_EXCL open above
+        except OSError:
+            pass
+        raise
+
+
+def _identity(st: Any) -> dict[str, int | None]:
+    """Who a file is, from os.lstat: its file index (st_ino), its volume (st_dev) and its creation time. A file that
+    another program deletes and makes again under the same name gets a new index (NTFS also keeps the old creation
+    time for a quick re-create - "tunnelling" - so the index is what tells them apart)."""
+    birth = getattr(st, "st_birthtime_ns", None)
+    if birth is None and os.name == "nt":
+        birth = getattr(st, "st_ctime_ns", None)          # Python 3.11 on Windows: st_ctime is the creation time
+    return {"ino": int(st.st_ino), "dev": int(st.st_dev), "birth_ns": int(birth) if birth is not None else None}
+
+
+def _part_identity(part: str) -> dict[str, int | None] | None:
+    """_identity of <name>.part when it is a plain file with a usable index; None otherwise (absent, a link,
+    unreadable, or a drive that reports no file index)."""
+    try:
+        st = os.lstat(part)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) \
+            or getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+        return None
+    ident = _identity(st)
+    return ident if ident["ino"] else None
+
+
+def _read_sidecar(side: str) -> dict[str, Any] | None:
+    """The note <name>.part.json as a dict when it is a small plain file of this app's (the app mark); else None."""
     try:
         n = _plain_size(side)
         if n is None or n > MAX_SIDECAR_BYTES:
-            return False
+            return None
         with open(side, "rb") as fh:
             d = json.loads(fh.read(MAX_SIDECAR_BYTES + 1).decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError, RecursionError, HfError):
+        return None
+    return d if isinstance(d, dict) and d.get("app") == SIDECAR_APP else None
+
+
+def _proven(part: str, note: dict[str, Any] | None) -> bool:
+    """Is <name>.part the very file this app created? The note must carry the identity the app recorded right
+    after creating it, and the file there now must have that identity. A note without one (written before the
+    identity was recorded, or by an older version) proves nothing."""
+    if note is None:
         return False
-    return isinstance(d, dict) and d.get("app") == SIDECAR_APP
+    want = note.get("part")
+    if not isinstance(want, dict) or set(want) != {"ino", "dev", "birth_ns"} or not _is_int(want.get("ino")) \
+            or not want["ino"] or not _is_int(want.get("dev")) \
+            or not (want.get("birth_ns") is None or _is_int(want.get("birth_ns"))):
+        return False
+    return _part_identity(part) == want
+
+
+def _not_ours(name: str) -> HfError:
+    return HfError("exists", f"{name} is already in the models folder and Agent Start cannot confirm it made it "
+                             "(another program's download?). It was left alone; move or delete it first.")
+
+
+def _discard_ours(part: str, side: str) -> None:
+    """Delete this app's <name>.part (only when its note proves it, _proven) and then the note. A part that is not
+    proven keeps its note too, so it stays 'not ours' and is never touched later."""
+    note = _read_sidecar(side)
+    if note is None:
+        return
+    if os.path.lexists(part):
+        if not _proven(part, note):
+            return
+        _unlink(part)
+        if os.path.lexists(part):
+            return
+    _unlink(side)
 
 
 def _clear_stale(part: str, side: str) -> None:
-    """Make room for a fresh <name>.part: an old part of this app's is deleted; anything else by that name is left
-    alone and the download refused (HfError 'exists')."""
-    if not os.path.lexists(part) and not os.path.lexists(side):
+    """Make room for a fresh <name>.part: an old part of this app's (proven by its note) is deleted, and a note of
+    this app's without a part; anything else by that name is left alone and the download refused (HfError
+    'exists')."""
+    part_there, side_there = os.path.lexists(part), os.path.lexists(side)
+    if not part_there and not side_there:
         return
-    if not _ours(side):
-        which = part if os.path.lexists(part) else side
-        raise HfError("exists", f"{os.path.basename(which)} is already in the models folder and was not made by "
-                                "Agent Start (another program's download?). It was left alone; move or delete "
-                                "it first.")
-    _discard(part, side)
+    note = _read_sidecar(side)
+    if part_there and not _proven(part, note):
+        raise _not_ours(os.path.basename(part))
+    if not part_there and note is None:
+        raise _not_ours(os.path.basename(side))
+    _discard_ours(part, side)
     if os.path.lexists(part) or os.path.lexists(side):
         raise HfError("disk", "An old partial download could not be deleted.")
 
 
 def _sidecar_matches(side: str, listing: RepoListing, file: HfFile) -> bool:
-    try:
-        n = _plain_size(side)
-        if n is None or n > MAX_SIDECAR_BYTES:
-            return False
-        with open(side, "rb") as fh:
-            d = json.loads(fh.read(MAX_SIDECAR_BYTES + 1).decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError, HfError):
+    """The note is this app's and names exactly this file at this commit (its recorded identity aside)."""
+    note = _read_sidecar(side)
+    if note is None or not _is_int(note.get("size")):
         return False
-    if not isinstance(d, dict) or not _is_int(d.get("size")):
-        return False
-    return d == _sidecar_expected(listing, file)
+    return {k: v for k, v in note.items() if k != "part"} == _sidecar_expected(listing, file)
 
 
 def _resumable(part: str, side: str, listing: RepoListing, file: HfFile) -> int:
+    """Bytes of a kept <name>.part that may be resumed: its note names this file and commit and proves the part
+    is the one this app created. 0 otherwise. A part of the full size (a crash between the last write and the
+    rename) counts too: it is hashed and, when it matches, renamed into place without a download."""
     n = _plain_size(part)
-    if n is None or not 0 < n < file.size or not _sidecar_matches(side, listing, file):
+    if n is None or not 0 < n <= file.size or not _sidecar_matches(side, listing, file) \
+            or not _proven(part, _read_sidecar(side)):
         return 0
     return n
+
+
+def _local_key(name: str) -> str:
+    """Two names that are one file in a Windows folder (letter case does not count)."""
+    return os.path.normcase(unicodedata.normalize("NFC", name)).casefold()
+
+
+def check_batch(files: Iterable[HfFile]) -> None:
+    """Refuse a batch in which two files would be saved under the same local name (Q4/model.gguf and
+    Q8/model.gguf both become model.gguf): HfError('refused') naming both. Call before the first download of a
+    batch; cheap, no disk or network."""
+    seen: dict[str, HfFile] = {}
+    for f in files:
+        f = _check_file(f)
+        k = _local_key(f.name)
+        if k in seen and seen[k].path != f.path:
+            raise HfError("refused", f"Two of the chosen files would both be saved as {f.name} ({seen[k].path} and "
+                                     f"{f.path}), and a models folder holds only one file by that name. Choose one "
+                                     "of them.")
+        seen.setdefault(k, f)
+
+
+def _other_job(note: dict[str, Any] | None, file: HfFile, listing: RepoListing | None) -> HfError | None:
+    """HfError('exists') when this app's kept <name>.part belongs to a DIFFERENT file (another repo folder or
+    another repo with the same file name): it is that download's progress, not stale, so it is neither resumed
+    into nor deleted for this one. None when the note is about this file (any commit) or there is none."""
+    if note is None:
+        return None
+    repo, path = note.get("repo"), note.get("path")
+    same_path = isinstance(path, str) and path == file.path
+    same_repo = listing is None or (isinstance(repo, str) and repo.casefold() == listing.repo_id.casefold())
+    if same_path and same_repo:
+        return None
+    what = (f"{path} from {repo}" if isinstance(repo, str) and _valid_repo_id(repo) and _valid_gguf_path(path)
+            else "another file")
+    return HfError("exists", f"{file.name}.part in the models folder is the kept partial download of {what}, not "
+                             f"of {file.path}. Finish or discard that download first; Agent Start never mixes two "
+                             "files.")
 
 
 def pending_part(dest_dir: str, file: HfFile, listing: RepoListing) -> int:
@@ -750,15 +967,21 @@ def pending_part(dest_dir: str, file: HfFile, listing: RepoListing) -> int:
         return 0
 
 
-def discard_part(dest_dir: str, file: HfFile) -> None:
+def discard_part(dest_dir: str, file: HfFile, listing: RepoListing | None = None) -> None:
     """Remove this app's <name>.part and <name>.part.json from dest_dir (regular files only; nothing when there
     is none). Raises HfError('busy') while a download runs, HfError('exists') for a NAME.part this app did not
-    make (left alone), HfError('refused'/'disk') for an unusable folder."""
+    make (left alone) or one that is the kept download of another file (another repo folder; with listing, also
+    another repo), HfError('refused'/'disk') for an unusable folder."""
     f = _check_file(file)
+    if listing is not None and not isinstance(listing, RepoListing):
+        raise HfError("refused", "Invalid file selection. Refresh the list and try again.")
     if not _download_lock.acquire(blocking=False):
         raise HfError("busy")
     try:
         _, _, part, side = _targets(dest_dir, f)
+        other = _other_job(_read_sidecar(side), f, listing)
+        if other is not None:
+            raise other
         _clear_stale(part, side)
     finally:
         _download_lock.release()
@@ -794,10 +1017,12 @@ def _disk_error(what: str, e: OSError) -> HfError:
 
 def download(listing: RepoListing, file: HfFile, dest_dir: str, *,
              progress: Callable[[int, int], None] | None = None, stop_evt: threading.Event | None = None,
-             timeout: float = 30.0, deadline_s: float = 6 * 3600.0) -> str:
+             timeout: float = 30.0, deadline_s: float | None = None) -> str:
     """Download `file` of `listing` (pinned to listing.commit) into dest_dir and return the final path.
     Blocking: call from a worker thread. progress(done_bytes, total_bytes) is called from that thread at most ~10
-    times a second (also while a kept .part is re-hashed). Setting stop_evt cancels between chunks. Raises HfError;
+    times a second (also while a kept .part is re-hashed). Setting stop_evt cancels: between chunks, and within
+    about CANCEL_POLL_S while a read waits on a stalled connection. timeout: the stall limit (no byte for that
+    long). deadline_s: the overall limit; None (the default) = deadline_for(file.size). Raises HfError;
     on 'cancelled', 'timeout' and network errors the .part and its sidecar are kept for a resume, on a size or
     sha256 mismatch they are deleted."""
     if not _download_lock.acquire(blocking=False):
@@ -814,45 +1039,51 @@ def download(listing: RepoListing, file: HfFile, dest_dir: str, *,
         _download_lock.release()
 
 
+def deadline_for(size: int) -> float:
+    """The default overall time limit of one download, in seconds: DEADLINE_BASE_S plus the file's time at
+    DEADLINE_MIN_RATE_BPS (a slow but usable line), so it grows with the file (1 GiB: about 6.6 h, 30 GiB: about
+    23 h). A cancelled or timed-out download keeps its part, so a later start resumes."""
+    return DEADLINE_BASE_S + max(0, int(size)) / DEADLINE_MIN_RATE_BPS
+
+
 def _download(listing: RepoListing, file: HfFile, dest_dir: str, progress: Callable[[int, int], None] | None,
-              stop_evt: threading.Event | None, timeout: float, deadline_s: float) -> str:
+              stop_evt: threading.Event | None, timeout: float, deadline_s: float | None) -> str:
     listing, file = _check_inputs(listing, file)
     t = _timeout_value(timeout)
-    d = _timeout_value(deadline_s)
+    d = _timeout_value(deadline_for(file.size) if deadline_s is None else deadline_s)
     left = _deadline_fn(time.monotonic() + d, "The download took too long and was stopped." + _KEPT)
     dest_real, final, part, side = _targets(dest_dir, file)
     if os.path.lexists(final):
         raise HfError("exists", f"{file.name} already exists in the models folder. Agent Start never overwrites "
                                 "a file; delete or rename it first.")
     _stop_check(stop_evt)
+    other = _other_job(_read_sidecar(side), file, listing)    # same local name, another file's kept progress
+    if other is not None:
+        raise other
     offset = _resumable(part, side, listing, file)
     if offset == 0:
         _clear_stale(part, side)
-    if not space_ok(dest_real, file.size - offset):
-        free = free_space(dest_real)
-        if free is None:
-            raise HfError("disk", "Could not check the free space on the models drive.")
-        need = file.size - offset + SPACE_MARGIN_BYTES
-        raise HfError("disk", f"Not enough free space for this model. It needs {_gib(need)} free (including a "
-                              f"1 GB margin), the drive has {_gib(free)}.")
+    _need_space(dest_real, file.size - offset)
     owner, name = listing.repo_id.split("/")
     url = (f"{_RESOLVE_BASE}/{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(name, safe='')}"
            f"/resolve/{listing.commit}/{_quote_path(file.path)}")
     log.info("hf download: %s/%s @ %s -> %s (%d bytes, resume at %d)", listing.repo_id, file.path,
              listing.commit[:12], dest_real, file.size, offset)
-    job = _Job(listing, file, part, side, url, t, left, stop_evt, _Progress(progress, file.size))
+    job = _Job(listing, file, part, side, url, t, left, stop_evt, _Progress(progress, file.size), dest_real)
     done, digest = job.run(offset)
     if done != file.size:
-        _discard(part, side)
+        _discard_ours(part, side)
         raise HfError("mismatch", "The downloaded file has the wrong size and was deleted. Try again.")
     if digest != file.sha256:
-        _discard(part, side)
+        _discard_ours(part, side)
         log.warning("hf download: sha256 mismatch for %s", file.name)
         raise HfError("mismatch", "The downloaded file did not match the checksum published on Hugging Face and "
                                   "was deleted. Try again.")
     if os.path.lexists(final):
         raise HfError("exists", f"{file.name} appeared in the models folder during the download; it was not "
                                 "overwritten.")
+    if not _proven(part, _read_sidecar(side)):     # still the very file this app wrote and hashed
+        raise _not_ours(os.path.basename(part))
     try:
         os.rename(part, final)       # never replaces an existing file on Windows
     except FileExistsError:
@@ -870,13 +1101,26 @@ def _gib(n: int | None) -> str:
     return "?" if n is None else f"{n / 1024 ** 3:.1f} GB"
 
 
+def _need_space(dest: str, nbytes: int) -> None:
+    """HfError('disk') unless dest's drive has room for nbytes plus SPACE_MARGIN_BYTES."""
+    if space_ok(dest, nbytes):
+        return
+    free = free_space(dest)
+    if free is None:
+        raise HfError("disk", "Could not check the free space on the models drive.")
+    need = nbytes + SPACE_MARGIN_BYTES
+    raise HfError("disk", f"Not enough free space for this model. It needs {_gib(need)} free (including a "
+                          f"1 GB margin), the drive has {_gib(free)}.")
+
+
 class _Job:
     """One download attempt sequence (resume, or from zero). run() returns (bytes, sha256 hex)."""
 
     def __init__(self, listing: RepoListing, file: HfFile, part: str, side: str, url: str, timeout: float,
-                 left: Callable[[], float], stop_evt: threading.Event | None, rep: _Progress) -> None:
+                 left: Callable[[], float], stop_evt: threading.Event | None, rep: _Progress, dest: str) -> None:
         self.listing, self.file, self.part, self.side, self.url = listing, file, part, side, url
         self.timeout, self.left, self.stop_evt, self.rep = timeout, left, stop_evt, rep
+        self.dest = dest
         self.fd: int | None = None
 
     def _close(self) -> None:
@@ -888,17 +1132,27 @@ class _Job:
                 log.debug("hf: close failed", exc_info=True)
 
     def _restart(self) -> None:
-        self._close()
-        _discard(self.part, self.side)
-        if _plain_size(self.part) is not None:
-            raise HfError("disk", "An old partial download could not be deleted.")
+        """Start the kept part over from zero: it is emptied through the handle this job holds (the same proven
+        file, its note stays valid), never deleted and made again by name. The free-space check made for the
+        resume covered only the missing bytes, so it is made again for the whole file (HfError 'disk')."""
+        if self.fd is None:
+            _discard_ours(self.part, self.side)
+            if _plain_size(self.part) is not None:
+                raise HfError("disk", "An old partial download could not be deleted.")
+        else:
+            try:
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                os.ftruncate(self.fd, 0)
+            except OSError as e:
+                raise _disk_error("start the partial download over", e) from None
+        _need_space(self.dest, self.file.size)
 
     def run(self, offset: int) -> tuple[int, str]:
         try:
             return self._run(offset)
         except _BadData:
             self._close()
-            _discard(self.part, self.side)
+            _discard_ours(self.part, self.side)
             raise
         finally:
             self._close()
@@ -911,9 +1165,23 @@ class _Job:
                 self.fd = os.open(self.part, os.O_RDWR | flags)
             except OSError as e:
                 raise _disk_error("open the partial download", e) from None
+            # open now (Windows lets nobody delete it while it is): proven again, so the file checked before the
+            # open is the file written to
+            if not _proven(self.part, _read_sidecar(self.side)):
+                self._close()
+                raise _not_ours(os.path.basename(self.part))
             try:
                 hasher = self._rehash(offset)
             except _Restart:
+                self._restart()
+                offset, hasher = 0, hashlib.sha256()
+            if offset and offset == self.file.size:
+                digest = hasher.hexdigest()
+                if digest == self.file.sha256:   # complete and right (a crash before the rename): nothing to fetch
+                    log.info("hf download: the kept part is complete and its sha256 matches; finishing it")
+                    self._close()
+                    return offset, digest
+                log.info("hf download: the kept part is complete but its sha256 does not match; starting from zero")
                 self._restart()
                 offset, hasher = 0, hashlib.sha256()
         resp = None
@@ -1029,8 +1297,7 @@ class _Job:
         flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
                  | getattr(os, "O_NOINHERIT", 0))
         try:                                     # the note first: a part never exists without it
-            with open(self.side, "x", encoding="utf-8") as fh:
-                json.dump(_sidecar_expected(self.listing, self.file), fh)
+            _write_sidecar(self.side, _sidecar_expected(self.listing, self.file), exclusive=True)
         except FileExistsError:
             raise HfError("disk", "The partial download file is in use.") from None
         except OSError as e:
@@ -1043,6 +1310,43 @@ class _Job:
         except OSError as e:
             _unlink(self.side)
             raise _disk_error("create the file", e) from None
+        # the part is ours (O_EXCL) and open (nobody can delete it meanwhile): record who it is in the note, so a
+        # later run can prove that a <name>.part is this very file and not another program's of the same name
+        ident = _part_identity(self.part)
+        try:
+            if ident is None:
+                raise OSError("the drive reports no file index for the partial download")
+            _write_sidecar(self.side, {**_sidecar_expected(self.listing, self.file), "part": ident},
+                           exclusive=False)
+        except OSError as e:
+            self._close()
+            _unlink(self.part)                   # made by the O_EXCL open above, a moment ago
+            _unlink(self.side)
+            raise _disk_error("write the download notes", e) from None
+
+    def _wait_for_data(self, resp: Any) -> None:
+        """Before a read: wait until it can return at once, in slices of CANCEL_POLL_S (select on the socket),
+        checking the stop event and the deadline in between, so Cancel works on a stalled connection. No data for
+        the stall timeout: HfError('network'), the part kept. Without a socket to watch (or no stop event) the
+        read itself waits, under the stall timeout, as before."""
+        sock = _raw_sock(resp)
+        if sock is None or self.stop_evt is None:
+            return
+        stall_end = time.monotonic() + self.timeout
+        while True:
+            _stop_check(self.stop_evt)
+            left = self.left()
+            if _data_waiting(resp, sock):
+                return
+            wait = min(CANCEL_POLL_S, left, stall_end - time.monotonic())
+            if wait <= 0:
+                raise HfError("network", "The download server stopped answering." + _KEPT)
+            try:
+                readable, _, _ = select.select([sock], [], [], wait)
+            except (OSError, ValueError):
+                return                           # closed under us: let the read report it
+            if readable:
+                return
 
     def _stream(self, resp: Any, offset: int, hasher: Any) -> int:
         assert self.fd is not None
@@ -1051,10 +1355,12 @@ class _Job:
         self.rep(done)
         while True:
             _stop_check(self.stop_evt)
-            _set_sock_timeout(resp, min(self.timeout, self.left()))
+            self._wait_for_data(resp)
+            _set_sock_timeout(resp, min(self.timeout, self.left()))   # the stall timeout: no byte for this long
             try:
                 chunk = _read_some(resp, NET_CHUNK)
             except Exception as e:  # noqa: BLE001  socket timeout, IncompleteRead, reset...
+                _stop_check(self.stop_evt)
                 self.left()
                 raise _net_error(e, "file") from None
             if not chunk:
