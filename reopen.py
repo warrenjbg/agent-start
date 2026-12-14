@@ -51,9 +51,17 @@ from typing import Any, Callable, Iterable, Mapping
 import psutil
 
 import config_store
-from detector import CREATE_TIME_TOLERANCE          # one rule for "the same process" (detector imports reopen lazily)
 
 log = logging.getLogger("agent_start")
+
+
+def __getattr__(name: str) -> Any:
+    """reopen.CREATE_TIME_TOLERANCE is the detector's (one rule for "the same process"), imported only when read:
+    importing main must not load detector (test_ui_smoke), and main imports this module at the top."""
+    if name == "CREATE_TIME_TOLERANCE":
+        from detector import CREATE_TIME_TOLERANCE
+        return CREATE_TIME_TOLERANCE
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 STATE_KEY = "reopen_pending"
 
@@ -362,6 +370,7 @@ def relaunched() -> set[tuple[int, float]]:
     a reused pid has another create time and does not match)."""
     with _RELAUNCHED_LOCK:
         idents = set(_RELAUNCHED)
+    from detector import CREATE_TIME_TOLERANCE     # lazily: see __getattr__ above
     alive = set()
     for pid, ct in idents:
         try:
