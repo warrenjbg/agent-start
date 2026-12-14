@@ -74,7 +74,8 @@ class ServiceState:
     """What one probe of the port says.
 
     answered   the port gave a reply this engine can judge (False: nothing there yet / unreadable)
-    is_engine  the reply positively identifies THIS engine (kill/unload-grade proof)
+    is_engine  the reply positively identifies THIS engine; kill/unload-grade proof only for an engine with
+               probe_proves_identity (otherwise it only says the server is up)
     loaded     a model is loaded and can serve; None = unknown
     model      model id if the probe carries one
     """
@@ -343,9 +344,19 @@ class Engine:
     # relies on the engine saying when an agent is between tool calls (CAP_REQUEST_END / LiveSample.in_tool_call).
     # An engine that cannot say so should set a longer wait here.
     idle_grace_s: float | None = None
+    # Does probe()'s is_engine prove WHICH server answers (kill/unload-grade)? True when the answer is this
+    # engine's alone (Strata's /health names service "strata"). False when other programs ship the same server
+    # and it answers them the same way (llama-server.exe is bundled by other apps): the probe then only says the
+    # port is ready, and a stop or an unload needs the process the app spawned or verified_by_process.
+    probe_proves_identity: bool = True
 
     def can(self, capability: str) -> bool:
         return capability in self.capabilities
+
+    def unverified_text(self) -> str:
+        """How a refused stop names what it found when a server process of this engine holds the port but could
+        not be verified as the user's own ("port 9931 held by llama-server.exe (pid 4242), <this>")."""
+        return f"not {self.name}"
 
     # ===================================================================== REQUIRED: identity (stop path)
     def is_server_process(self, name: str | None, cmdline: list[str] | None) -> bool:

@@ -683,13 +683,41 @@ def t_supervisor_lookalikes() -> None:
         net = Net({"/health": reply})
         m, spy = manager([100], net)
         res = run_stop(m, force=True)
-        check(not res["ok"] and "not llama.cpp" in (res["error"] or "") and not spy.killed,
+        check(not res["ok"] and "not the configured llama-server" in (res["error"] or "") and not spy.killed,
               f"unverified llama-server.exe elsewhere + {why}: refused even with force")
-    net = Net({"/health": READY, "/slots": LLAMA(200, IDLE_SLOTS)})
-    m, spy = manager([100], net)
+    # Changed on purpose (review fix): other apps bundle llama-server.exe and it answers exactly like ours, so a
+    # `Server: llama.cpp` answer is readiness only. Before, this stray server WAS stopped on that answer alone.
+    for force in (False, True):
+        net = Net({"/health": READY, "/slots": LLAMA(200, IDLE_SLOTS)})
+        m, spy = manager([100], net)
+        res = run_stop(m, force=force)
+        check(not res["ok"] and not spy.killed and not spy.unloads
+              and (res["error"] or "").endswith("llama-server.exe (pid 100), not the configured llama-server"),
+              f"another app's llama-server that answers as llama.cpp is refused, force={force} ({res['error']})")
+        check(not any(p == "/slots" for _m, p, _h in net.calls), "...and it is not even asked whether it is busy")
+    check(not ENG.probe_proves_identity and StrataEngine().probe_proves_identity,
+          "llama.cpp's /health answer never proves identity; Strata's (service == strata) does")
+    m, _spy = manager([100], Net({"/health": READY}))
+    check(not m._verified_engine(stray, ENG.probe(Net({"/health": READY}), 1.0), probe=False),
+          "_verified_engine: an identifying llama.cpp answer is not kill-grade proof")
+    m, spy = manager([100], Net({"/health": READY, "/slots": LLAMA(200, IDLE_SLOTS)}))
+    m._spawn_proc = stray  # type: ignore[assignment]
     res = run_stop(m)
-    check(res["ok"] and spy.killed == [["llama-server.exe:100"]] and stray.pid == 100,
-          "an externally started llama-server that answers as llama.cpp is stopped (not its terminal)")
+    check(res["ok"] and spy.killed == [["llama-server.exe:100"]],
+          f"the same exe is stopped when this app started it itself (own spawn) ({spy.killed})")
+    reset()
+    FakeProc(40, "cmd.exe", ["cmd.exe"], r"C:\Windows\System32\cmd.exe", None, ctime=1)
+    srv(100, 40, port=PORT + 1)                                  # the configured exe, but on another --port
+    m, spy = manager([100], Net({"/health": READY, "/slots": LLAMA(200, IDLE_SLOTS)}))
+    res = run_stop(m, force=True)
+    check(not res["ok"] and not spy.killed and "not the configured llama-server" in (res["error"] or ""),
+          f"the configured exe started with another --port is not verified either ({res['error']})")
+    reset()
+    m, spy = manager([], Net({"/health": READY, "/slots": LLAMA(200, IDLE_SLOTS)}))
+    res = run_stop(m, force=True)
+    check(not res["ok"] and res["unload"] == "unavailable" and not spy.killed
+          and "could not identify" in (res["error"] or ""),
+          f"no process found, only a llama.cpp answer: nothing is touched ({res['error']})")
 
     for pid, name, cmd, exe, why in (
             (100, "my-llama-server.exe", [LL + r"\my-llama-server.exe", "-m", MODEL, "--port", str(PORT)],

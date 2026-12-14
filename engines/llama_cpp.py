@@ -869,6 +869,13 @@ class LlamaCppEngine(Engine):
     # level only. An agent between two tool calls leaves the server idle while the tool runs, so a "turn off when
     # it's done" waits a minute of idleness (the design note's suggestion) instead of the app's few seconds.
     idle_grace_s = 60.0
+    # Other apps (Jan, LM Studio-style bundles, ...) ship their own llama-server.exe, and it answers /health with the
+    # same `Server: llama.cpp` header: the answer says "a llama-server is ready", never "the user's own one". A stop
+    # needs the process this app started, or verified_by_process (the configured exe on the configured port).
+    probe_proves_identity = False
+
+    def unverified_text(self) -> str:
+        return "not the configured llama-server"
 
     # ------------------------------------------------------------------ identity (stop path)
     def is_server_process(self, name: str | None, cmdline: list[str] | None) -> bool:
@@ -898,9 +905,11 @@ class LlamaCppEngine(Engine):
         return effective_port((cmdline or [])[1:]) == port
 
     def probe(self, http: Http, timeout: float) -> ServiceState:
-        """GET /health. Identity = the `Server: llama.cpp` header plus one of the two documented bodies:
+        """GET /health. A llama-server = the `Server: llama.cpp` header plus one of the two documented bodies:
         503 {"error": {"message": "Loading model", ...}} while loading, 200 {"status": "ok"} when ready
-        (tools/server/server-http.cpp middleware_server_state, server-context.cpp get_health)."""
+        (tools/server/server-http.cpp middleware_server_state, server-context.cpp get_health).
+        is_engine here means "a llama-server answers", not "the configured one" (probe_proves_identity = False):
+        it is readiness, never the proof a stop needs."""
         try:
             r = http("GET", "/health", timeout)
         except Exception:  # noqa: BLE001

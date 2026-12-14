@@ -564,8 +564,9 @@ class EndpointManager:
                          probe: bool = True) -> bool:
         """Kill/unload-grade identity for a process _locate_root() matched by cmdline: the server we spawned,
         OR the engine proves it from process facts (Strata: its serve\\server.py lives under strata_dir), OR
-        the port's own answer identifies the engine (Strata: GET /health says service == 'strata').
-        A different project's look-alike on the port passes none of these."""
+        the port's own answer identifies the engine (Strata: GET /health says service == 'strata') - that last
+        one only for an engine whose answer is its alone (probe_proves_identity: not llama.cpp, whose server
+        other apps bundle). A different project's look-alike on the port passes none of these."""
         if self._is_own_spawn(root):
             return True
         try:
@@ -573,12 +574,28 @@ class EndpointManager:
                 return True
         except Exception:  # noqa: BLE001 - unknown = not verified
             log.exception("engine verification failed")
+        if not self._probe_proves_identity():
+            return False                         # its answer only says "a server of this kind is ready"
         if state is None and probe:
             state = self._probe()
         return state is not None and state.is_engine
 
+    def _probe_proves_identity(self) -> bool:
+        try:
+            return self._engine.probe_proves_identity is True
+        except Exception:  # noqa: BLE001 - unknown = the answer proves nothing
+            return False
+
     def _not_engine_msg(self, port: int, proc: psutil.Process) -> str:
         return f"port {port} held by {_proc_label(proc)} (pid {proc.pid}), not {self._engine.name}"
+
+    def _unverified_msg(self, port: int, proc: psutil.Process) -> str:
+        """A server process of this engine holds the port, but it is not proven to be the user's own."""
+        try:
+            what = str(self._engine.unverified_text() or "") or f"not {self._engine.name}"
+        except Exception:  # noqa: BLE001
+            what = f"not {self._engine.name}"
+        return f"port {port} held by {_proc_label(proc)} (pid {proc.pid}), {what}"
 
     def _launcher_cmd(self, root: psutil.Process) -> psutil.Process | None:
         """The wrapper process that launched `root` and ends with it (Strata: cmd.exe /c "...\\run-*.bat"), as
@@ -901,8 +918,9 @@ class EndpointManager:
             return
         if root is not None and not self._verified_engine(root):
             # a look-alike (Strata: a python running SOME serve\\server.py that is not under strata_dir and whose
-            # /health is not Strata): never unload or kill it
-            result["error"] = self._not_engine_msg(self._port, root)
+            # /health is not Strata; llama.cpp: a llama-server.exe this app did not start that is not the
+            # configured program on the configured port, e.g. one another app bundles): never unload or kill it
+            result["error"] = self._unverified_msg(self._port, root)
             result["port_released"] = not self.is_running()
             log.warning("stop refused: %s", result["error"])
             return
@@ -911,8 +929,9 @@ class EndpointManager:
         avail_before = _avail_mb()
         if root is None:
             # No engine process found for the port (listener PID hidden / not ours). Only talk to the port if
-            # its own answer says it IS the engine - never send an unload to an unidentified service.
-            if not self._probe().is_engine:
+            # its own answer says it IS the engine - never send an unload to an unidentified service, nor to one
+            # whose answer cannot tell the user's server from another app's (probe_proves_identity).
+            if not (self._probe_proves_identity() and self._probe().is_engine):
                 result["unload"] = "unavailable"
                 result["port_released"] = not self.is_running()
                 result["ok"] = result["port_released"]
