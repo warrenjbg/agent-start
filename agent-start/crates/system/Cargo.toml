@@ -6,4 +6,25 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-windows = { version = "0.101.0", features = ["Win32_System_SystemInformation"] }
+agent-start-core = { path = "../core" }
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
+] }
+
+[dev-dependencies]
+# examples/scan_apps.rs prints the scan as JSON for xtask/compare_scan.py
+serde_json = "1"
+# the process-table test checks its rows against independent Windows sources (Toolhelp, EnumProcesses, ...)
+windows = { version = "0.101.0", features = [
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RemoteDesktop",
+] }

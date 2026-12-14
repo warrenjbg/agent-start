@@ -1,6 +1,13 @@
 //! Agent Start's only door to Windows. Everything that reads or changes the PC goes through here, behind traits, so
 //! the logic crates and tests can run against fakes (AGENTS.md rules 1-3).
 
+pub mod nvml;
+pub mod proc_table;
+pub mod scan;
+
+pub use nvml::Nvml;
+pub use proc_table::{ProcessTable, SysProc, WinProcessTable};
+
 /// Physical memory right now, in MB (the figures the memory bar shows).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MemoryStatus {
@@ -11,6 +18,18 @@ pub struct MemoryStatus {
 /// Read-only memory source: the real PC, or a fake in tests.
 pub trait Memory {
     fn status(&self) -> Option<MemoryStatus>;
+}
+
+/// Hand this app's own pages back to Windows (EmptyWorkingSet on our own process only). Called once after start-up
+/// work that touches many pages it will not touch again (NVML's init): the pages come back only if used.
+pub fn trim_own_working_set() {
+    #[cfg(windows)]
+    // SAFETY: the pseudo-handle of this process; no other process is touched.
+    unsafe {
+        let _ = windows::Win32::System::ProcessStatus::K32EmptyWorkingSet(
+            windows::Win32::System::Threading::GetCurrentProcess(),
+        );
+    }
 }
 
 /// The real PC (GlobalMemoryStatusEx).
