@@ -7,6 +7,7 @@
                 robust peak (`robust_peak`), so one spike cannot squash the other bars - an off-scale bar is drawn
                 at full height with a light cap. Bar tops are rounded by masking their corners in the card colour
   ContextGauge  the held context over the window, a zone-tinted pill track
+  MemGauge      the memory bar: the engine, the other apps (a slice per big app), free memory as the track
 
 Light gridlines (a dashed line at the scale maximum, a dotted one half-way, a solid baseline) and one label: the
 scale maximum, in the left gutter, in the UI font (Segoe UI's digits are tabular).
@@ -22,6 +23,7 @@ import tkinter as tk
 import customtkinter as ctk
 
 import theme as T
+from ram_breakdown import segments
 from text_util import CONTEXT_AMBER, CONTEXT_RED
 
 ROW_H = 82            # logical px: 10 pad + 16 header + 6 gap + 40 canvas + 10 pad
@@ -321,6 +323,36 @@ class ContextGauge(_Graph):
         if frac > 0:                                                            # last: the fill covers what it passed
             fx = x0 + frac * span
             self._pill(x0, y0, max(x0 + track_h, fx), y0 + track_h, self._color, "fill")
+
+
+class MemGauge(_Graph):
+    """The memory bar: consecutive parts (colour, fraction of physical RAM) from the left, the rest of the track is
+    free memory. The owner orders the parts (the engine first, then one slice per big app, then everything else);
+    a 2 px gap in the card colour separates neighbours, so two muted slices never run into each other, and the
+    bar's ends are rounded."""
+
+    BAR = 10                     # logical px
+
+    def __init__(self, master) -> None:
+        super().__init__(master)
+        self._empty = None                                 # the bar always has something to draw
+        self._parts: tuple[tuple[str, float], ...] = ()
+
+    def set_parts(self, parts) -> None:
+        new = tuple((str(c), max(0.0, float(f))) for c, f in parts)
+        if new != self._parts:
+            self._parts = new
+            self.redraw()
+
+    def _paint(self, w: int, h: int, s: float) -> None:
+        bar_h = min(float(h), max(6.0, round(self.BAR * s)))
+        y0 = (h - bar_h) / 2.0
+        y1 = y0 + bar_h
+        self.create_rectangle(0, y0, w, y1, fill=T.RAISED, outline="", tags=("track",))
+        gap = max(1.0, round(2 * s))
+        for x0, x1, color in segments(float(w), list(self._parts), gap):
+            self.create_rectangle(x0, y0, x1, y1, fill=color, outline="", tags=("seg",))
+        self._round_ends(0, y0, w, y1, bar_h / 2.0)
 
 
 class StatRow(ctk.CTkFrame):

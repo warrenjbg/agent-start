@@ -33,6 +33,8 @@ import tkinter.messagebox as tk_messagebox  # noqa: E402
 import customtkinter as ctk  # noqa: E402
 
 import main  # noqa: E402  (must import without detector.py / server_manager.py)
+import main_view  # noqa: E402
+import ram_breakdown  # noqa: E402
 import metrics_worker  # noqa: E402
 import config_store  # noqa: E402
 import settings_dialog  # noqa: E402
@@ -369,6 +371,8 @@ def expected_h(app) -> int:
         if keys:
             h += (main.CARD_TOP if first else main.STATS_GAP) + len(keys) - 1
             h += sum(main.MEM_CARD_H if k == "memory" else 82 for k in keys)
+            if "memory" in keys and getattr(app, "_ram_open", False):     # the per-app RAM list is open
+                h += main_view.ram_list_height(app._ram_rows_shown())
             first = False
     return h + (16 if all(p in app.pinned for p in main.PANELS) else main.BAR_BLOCK)
 
@@ -1200,6 +1204,82 @@ def test_pins(app, det, ep) -> None:
     check(app.pinned == ["memory"] and abs(app.winfo_height() - main.HEIGHT * scale) <= 2, "restored default")
 
 
+def test_ram_list(app, det, ep) -> None:
+    """The Memory panel's per-app RAM breakdown: the bar splits the apps' share into a slice per big app (the
+    engine's own processes are never an app), the chevron / bar / title open the list, the window grows by the
+    list and shrinks back, the open state is remembered, and the hc-ram worker scans only while visible."""
+    scale = ctk.ScalingTracker.get_window_scaling(app)
+    if app.expanded:
+        app.chevron.invoke()
+    app.detail_open = False
+    app._set_state("IDLE")
+    app._apply_expanded()
+    pump(app, 0.3)
+    calls: list[set] = []
+    procs = [(10, "strata.exe", 900 * 2**20), (11, "python.exe", 300 * 2**20),     # 10/11: the engine's pids
+             (20, "chrome.exe", 2048 * 2**20), (21, "chrome.exe", 1024 * 2**20), (22, "Chrome.exe", 512 * 2**20),
+             (30, "Code.exe", 1500 * 2**20), (40, "Discord.exe", 700 * 2**20), (50, "explorer.exe", 200 * 2**20),
+             (60, "a.exe", 90 * 2**20), (61, "b.exe", 80 * 2**20), (62, "c.exe", 70 * 2**20),
+             (63, "d.exe", 60 * 2**20), (64, "e.exe", 50 * 2**20), (65, "f.exe", 40 * 2**20)]
+    fake = ram_breakdown.scan(engine_pids={10, 11}, procs=procs)
+
+    def recorder(pids):
+        calls.append(set(pids))
+        return fake
+    app._ram_scan_fn = recorder
+    app._ram_wake = True
+    check(pump_until(app, lambda: bool(calls) and app._ram_scan is fake, 4),
+          f"the hc-ram worker scans on request and the result reaches the window ({len(calls)} calls)")
+    check(calls and calls[-1] == set(), f"the worker hands over the endpoint's protected pids ({calls[-1:]})")
+    check(all(g.name.casefold() not in ("strata", "python") for g in fake.groups) and fake.engine_count == 2,
+          "the engine's own processes are counted apart, never as an app")
+    pump(app, 0.2)
+    colors = [c for c, _f in app.mem_gauge._parts]
+    check(T.SEGMENT_COLORS[0] in colors and T.SEGMENT_COLORS[1] in colors,
+          f"the bar splits the apps' share into a slice per app ({colors})")
+    check(not app.ram_list.winfo_manager() and app.ram_chevron.cget("text") == T.CHEVRON_DOWN, "list closed by default")
+    h0 = app.winfo_height()
+
+    # open: the list shows the groups, biggest first, then Other; the window grows by exactly the list
+    app.ram_chevron.invoke()
+    pump(app, 0.4)
+    names = [r["name"].cget("text") for r in app._ram_rows if r["frame"].winfo_manager()]
+    check(app.ram_list.winfo_manager() == "grid" and app.ram_chevron.cget("text") == T.CHEVRON_UP,
+          "the chevron opens the list")
+    check(names[:3] == ["chrome", "Code", "Discord"] and names[8] == "Other (2)",
+          f"biggest groups first (chrome's three processes as one), then Other ({names})")
+    first = app._ram_rows[0]
+    check(first["count"].cget("text") == "×3" and first["value"].cget("text") == "3.5 GB"
+          and str(first["dot"].cget("fg_color")) == T.SEGMENT_COLORS[0],
+          f"a row: colour of its slice, process count, size ({first['count'].cget('text')}, "
+          f"{first['value'].cget('text')})")
+    check(abs(app.winfo_height() - expected_h(app) * scale) <= 3 and app.winfo_height() > h0,
+          f"the window grows by the list ({app.winfo_height()} vs {expected_h(app)} * {scale})")
+    bottom = app.winfo_rooty() + app.winfo_height()
+    last = [r for r in app._ram_rows if r["frame"].winfo_manager()][-1]
+    check(last["value"].winfo_rooty() + last["value"].winfo_height() <= bottom
+          and last["value"].winfo_rootx() + last["value"].winfo_width()
+          <= app.mem_card.winfo_rootx() + app.mem_card.winfo_width() + 1, "the last row is not clipped")
+    shot(app, "ram_list")
+    check(pump_until(app, lambda: load_state_file().get("ram_list_open") is True, 3), "the open list is remembered")
+
+    # hidden in the tray: no scans
+    app._iconic = True
+    n = len(calls)
+    app._ram_wake = True
+    pump(app, 2.5)
+    check(len(calls) == n, f"no scan while the window is hidden ({len(calls) - n})")
+    app._iconic = False
+    check(pump_until(app, lambda: len(calls) > n, 3), "scans again once the window is visible")
+
+    # the bar's title closes it again; the window shrinks back
+    app.mem_title._label.event_generate("<Button-1>")
+    pump(app, 0.4)
+    check(not app.ram_list.winfo_manager() and abs(app.winfo_height() - h0) <= 2,
+          f"the title closes the list; height back ({app.winfo_height()} vs {h0})")
+    check(pump_until(app, lambda: load_state_file().get("ram_list_open") is False, 3), "closed state remembered")
+
+
 def test_reopen_flow(app, det, ep) -> None:
     """After Turn off: auto apps relaunch (faked launch), games stay as a one-click offer that relaunches them."""
     py = os.path.join(sys.base_prefix, "python.exe")
@@ -1843,6 +1923,7 @@ def run() -> int:
                              (test_stats_section, (app, det, ep)), (test_notes_and_stale_status, (app, det, ep)),
                              (test_low_ram, (app, det, ep)), (test_review_fixes, (app, det, ep)),
                              (test_model_state, (app, det, ep)), (test_pins, (app, det, ep)),
+                             (test_ram_list, (app, det, ep)),
                              (test_reopen_flow, (app, det, ep)), (test_metrics_wiring, (app, det, ep))):
                 print(f"-- {fn.__name__}")
                 try:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import threading
 import time
 import tkinter
 from typing import Any
@@ -25,11 +26,14 @@ from typing import Any
 import customtkinter as ctk
 from customtkinter.windows.widgets.core_widget_classes import DropdownMenu
 
+import config_store
+import ram_breakdown
 import theme as T
-from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, PANELS, STARTING, STATS_GAP, STATS_MS, STOPPING,
-                        WIDTH)
-from graphs import BarGraph, ContextGauge, LineGraph, StatRow, fmt_rate
-from text_util import context_level as _ctx_level, context_readout as _ctx_readout, fmt_tokens as _fmt_tokens, short as _short
+from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, MEM_CARD_H, PANELS, STARTING, STATS_GAP, STATS_MS,
+                        STOPPING, WIDTH)
+from graphs import BarGraph, ContextGauge, LineGraph, MemGauge, StatRow, fmt_rate
+from text_util import context_level as _ctx_level, context_readout as _ctx_readout
+from text_util import fmt_tokens as _fmt_tokens, short as _short
 
 log = logging.getLogger("agent_start")
 
@@ -100,6 +104,49 @@ TOGGLE_CANCEL = (T.RAISED, T.RAISED_HOVER, T.TEXT)
 TOGGLE_WAIT = (T.SURFACE, T.SURFACE, T.TEXT_3)
 
 METRICS_FAILS_SHOWN = 3                  # consecutive failed polls before "Metrics unavailable"
+
+# Memory panel: a fixed MEM_CARD_H (73) body with placed rows - title 10..26, bar 34..44, legend 51..66 - then the
+# per-app list while it is open: a caption row and one row per group, RAM_LIST_BOTTOM under the last.
+MEM_HEAD_Y = 10
+MEM_BAR_Y = 34
+MEM_LEGEND_Y = 51
+MEM_LEGEND_H = 15
+RAM_CAPTION_H = 22
+RAM_ROW_H = 20
+RAM_BAR_W = 56                           # the thin proportional bar of a row (scaled to the biggest row)
+RAM_VALUE_W = 58
+RAM_LIST_BOTTOM = 10
+RAM_MIN_SLICE_PX = 3                     # an app slice narrower than this folds into "Other" on the bar
+RAM_SYSTEM_COLOR = T.mix(T.APPS_SEG, T.SURFACE, 0.55)   # "System / kernel": a darker grey than "Other"
+
+
+def ram_list_height(rows: int) -> int:
+    """Logical px the open per-app list adds to the Memory panel for `rows` shown rows."""
+    return RAM_CAPTION_H + rows * RAM_ROW_H + RAM_LIST_BOTTOM
+
+
+def ram_row_color(row: ram_breakdown.Row) -> str:
+    """A breakdown row's colour on the bar and in the list: the categorical ramp by rank, grey for the rest."""
+    if row.kind == "app" and 0 <= row.rank < len(T.SEGMENT_COLORS):
+        return T.SEGMENT_COLORS[row.rank]
+    return RAM_SYSTEM_COLOR if row.kind == "system" else T.APPS_SEG
+
+
+class _GaugePart:
+    """Stands in for the frame main.py's _apply_memory places for a memory segment: place(relwidth=f) and
+    place_forget() set that part's fraction and redraw the canvas bar once (after_idle)."""
+
+    def __init__(self, view: Any, key: str) -> None:
+        self._view, self._key = view, key
+
+    def place(self, **kw: Any) -> None:
+        self._view._set_mem_frac(self._key, kw.get("relwidth", 0.0))
+
+    def place_forget(self) -> None:
+        self._view._set_mem_frac(self._key, 0.0)
+
+    def winfo_ismapped(self) -> bool:
+        return self._view._mem_fracs.get(self._key, 0.0) > 0
 
 
 class AppView:
@@ -223,36 +270,106 @@ class AppView:
             c.grid_columnconfigure(0, weight=1)
         card = ctk.CTkFrame(self, fg_color=T.SURFACE, corner_radius=0)
         card.grid_columnconfigure(0, weight=1)
-        self.mem_card = card                     # the Memory panel
-        head = ctk.CTkFrame(card, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", pady=(10, 6))     # the card's 12 px inset comes from the panel
+        self.mem_card = card                     # the Memory panel: a fixed MEM_CARD_H body + the per-app list
+        body = ctk.CTkFrame(card, fg_color="transparent", height=MEM_CARD_H, corner_radius=0)
+        body.grid(row=0, column=0, sticky="ew")  # the card's 12 px inset comes from the panel's padx
+        # Fixed rows, placed (CTk scales place's x / y; heights come from the constructors): title row, the bar,
+        # the legend. The body keeps MEM_CARD_H whatever the fonts measure, so the window's height stays what
+        # app_consts says.
+        head = ctk.CTkFrame(body, fg_color="transparent", height=16, corner_radius=0)
+        head.place(x=0, y=MEM_HEAD_Y, relwidth=1)
         head.grid_columnconfigure(0, weight=1)
-        self.mem_title = ctk.CTkLabel(head, text="Memory", font=self._font(12), text_color=T.TEXT_2,
-                                      anchor="w", height=16)
+        self.mem_title = ctk.CTkLabel(head, text="Memory", font=self._font(T.FS_BODY), text_color=T.TEXT_2,
+                                      anchor="w", height=16, cursor="hand2")
         self.mem_title.grid(row=0, column=0, sticky="w")
-        self.telemetry = ctk.CTkLabel(head, text="", font=self._mono(11), text_color=T.TEXT_3, anchor="e",
-                                      height=16)
+        self.telemetry = ctk.CTkLabel(head, text="", font=self._font(T.FS_CAPTION), text_color=T.TEXT_MUTED,
+                                      anchor="e", height=16)
         self.telemetry.grid(row=0, column=1, sticky="e")
-        self._add_pin(head, "memory", column=2)
+        self.ram_chevron = ctk.CTkButton(head, text=T.CHEVRON_DOWN, width=20, height=16, corner_radius=4,
+                                         font=ctk.CTkFont(family=T.icon_family(), size=9), fg_color="transparent",
+                                         hover_color=T.RAISED, text_color=T.TEXT_MUTED, command=self.toggle_ram_list)
+        self.ram_chevron.grid(row=0, column=2, padx=(6, 0))
+        self._add_pin(head, "memory", column=3)
 
-        self.gauge = ctk.CTkFrame(card, height=8, corner_radius=4, fg_color=T.RAISED)
-        self.gauge.grid(row=1, column=0, sticky="ew")
-        self.gauge.grid_propagate(False)
-        self._seg_apps = ctk.CTkFrame(self.gauge, height=8, corner_radius=4, fg_color=T.APPS_SEG)
-        self._seg_strata = ctk.CTkFrame(self.gauge, height=8, corner_radius=4, fg_color=T.ACCENT)
+        self.gauge = ctk.CTkFrame(body, height=MemGauge.BAR, fg_color=T.SURFACE, corner_radius=0)
+        self.gauge.place(x=0, y=MEM_BAR_Y, relwidth=1)
+        self.mem_gauge = MemGauge(self.gauge)
+        self.mem_gauge.place(x=0, y=0, relwidth=1, relheight=1)
+        self.mem_gauge.configure(cursor="hand2")
+        # main.py's _apply_memory sizes these two as before (place / place_forget); they hand the fractions to the
+        # canvas bar instead of drawing frames of their own
+        self._mem_fracs = {"apps": 0.0, "engine": 0.0}
+        self._mem_draw_id: str | None = None
+        self._seg_apps = _GaugePart(self, "apps")
+        self._seg_strata = _GaugePart(self, "engine")
+        for w in (self.mem_title, self.mem_gauge):
+            w.bind("<Button-1>", lambda _e: self.toggle_ram_list())
 
-        legend = ctk.CTkFrame(card, fg_color="transparent")
-        legend.grid(row=2, column=0, sticky="ew", pady=(8, 10))
+        legend = ctk.CTkFrame(body, fg_color="transparent", height=MEM_LEGEND_H, corner_radius=0)
+        legend.place(x=0, y=MEM_LEGEND_Y, relwidth=1)
         self.legend = {}
-        for col, (key, color, label) in enumerate((("apps", T.APPS_SEG, "Apps"), ("strata", T.ACCENT, self.engine.name),
-                                                   ("free", T.RAISED, "Free"))):
+        for col, (key, label) in enumerate((("strata", self.engine.name), ("apps", "Apps"), ("free", "Free"))):
             cell = ctk.CTkFrame(legend, fg_color="transparent")
-            cell.grid(row=0, column=col, sticky="w", padx=(0, 14))
-            ctk.CTkFrame(cell, width=8, height=8, corner_radius=2, fg_color=color).grid(row=0, column=0,
-                                                                                        padx=(0, 6))
-            lbl = ctk.CTkLabel(cell, text=f"{label} –", font=self._mono(11), text_color=T.TEXT_2, height=14)
+            cell.grid(row=0, column=col, sticky="w", padx=(0, 16))
+            if key == "apps":                            # the apps' slices: a three-colour swatch
+                sw = ctk.CTkFrame(cell, width=12, height=8, fg_color="transparent", corner_radius=0)
+                for i in range(3):
+                    ctk.CTkFrame(sw, width=4, height=8, corner_radius=0,
+                                 fg_color=T.SEGMENT_COLORS[i]).place(x=4 * i, y=0)
+            else:
+                sw = ctk.CTkFrame(cell, width=8, height=8, corner_radius=2,
+                                  fg_color=T.ACCENT if key == "strata" else T.RAISED,
+                                  border_width=0 if key == "strata" else 1, border_color=T.TEXT_3)
+            sw.grid(row=0, column=0, padx=(0, 6))
+            lbl = ctk.CTkLabel(cell, text=f"{label} –", font=self._font(T.FS_CAPTION), text_color=T.TEXT_2,
+                               height=MEM_LEGEND_H)
             lbl.grid(row=0, column=1)
             self.legend[key] = (lbl, label)
+
+        # What else uses the RAM (the chevron, the bar or its title open it): built once, filled from the scan.
+        self.ram_list = ctk.CTkFrame(card, fg_color="transparent", corner_radius=0)
+        self.ram_list.grid_columnconfigure(0, weight=1)
+        cap = ctk.CTkFrame(self.ram_list, fg_color="transparent", height=RAM_CAPTION_H, corner_radius=0)
+        cap.grid(row=0, column=0, sticky="ew")
+        cap.grid_propagate(False)
+        cap.grid_columnconfigure(0, weight=1)
+        self.ram_caption = ctk.CTkLabel(cap, text="", font=T.font(T.FS_CAPTION, "semibold"),
+                                        text_color=T.TEXT_MUTED, anchor="w", height=RAM_CAPTION_H)
+        self.ram_caption.grid(row=0, column=0, sticky="w")
+        self.ram_total = ctk.CTkLabel(cap, text="", font=self._font(T.FS_CAPTION), text_color=T.TEXT_MUTED,
+                                      anchor="e", height=RAM_CAPTION_H)
+        self.ram_total.grid(row=0, column=1, sticky="e")
+        self._ram_rows: list[dict[str, Any]] = []
+        for i in range(ram_breakdown.TOP_N + 2):         # the biggest groups, Other, System / kernel
+            f = ctk.CTkFrame(self.ram_list, fg_color="transparent", height=RAM_ROW_H, corner_radius=0)
+            f.grid_propagate(False)
+            f.grid_columnconfigure(1, weight=1)
+            dot = ctk.CTkFrame(f, width=8, height=8, corner_radius=2, fg_color=T.APPS_SEG)
+            dot.grid(row=0, column=0, padx=(0, 8), pady=(RAM_ROW_H - 8) // 2)
+            name = ctk.CTkLabel(f, text="", font=self._font(T.FS_BODY), text_color=T.TEXT, anchor="w",
+                                height=RAM_ROW_H - 2)
+            name.grid(row=0, column=1, sticky="w")
+            count = ctk.CTkLabel(f, text="", font=self._font(T.FS_CAPTION), text_color=T.TEXT_MUTED, anchor="e",
+                                 height=RAM_ROW_H - 2)
+            count.grid(row=0, column=2, sticky="e", padx=(6, 8))
+            bar = ctk.CTkProgressBar(f, width=RAM_BAR_W, height=4, corner_radius=2, border_width=0,
+                                     fg_color=T.RAISED, progress_color=T.APPS_SEG)
+            bar.grid(row=0, column=3)
+            value = ctk.CTkLabel(f, text="", font=T.font(T.FS_BODY, "semibold"), text_color=T.TEXT_2,
+                                 anchor="e", width=RAM_VALUE_W, height=RAM_ROW_H - 2)
+            value.grid(row=0, column=4, sticky="e")
+            f.grid(row=i + 1, column=0, sticky="ew")
+            self._ram_rows.append({"frame": f, "dot": dot, "name": name, "count": count, "bar": bar,
+                                   "value": value})
+        self._ram_scan: ram_breakdown.RamScan | None = None
+        self._ram_wake = False
+        self._ram_scan_fn = ram_breakdown.scan             # test seam: (engine pids) -> RamScan | None
+        try:
+            self._ram_open = bool(config_store.load_state().get("ram_list_open"))
+        except Exception:  # noqa: BLE001 - a hand-edited state.json must not cost the window
+            self._ram_open = False
+        self._apply_ram_list(fit=False)
+        threading.Thread(target=self._ram_loop, name="hc-ram", daemon=True).start()
 
         # Graph panels
         self.row_context = StatRow(self, "Context", ContextGauge, fg_color=T.SURFACE)
@@ -855,6 +972,139 @@ class AppView:
             row.set_value(f"{fmt_rate(series[-1])} tok/s", T.TEXT, "last")
         else:
             row.set_value("–", T.TEXT_3)
+
+    # ------------------------------------------------------------------ memory bar + per-app breakdown
+    def _set_mem_frac(self, key: str, frac: Any) -> None:
+        """main.py's memory sample (through _GaugePart): one part's share of RAM; the bar redraws once per sample."""
+        try:
+            f = max(0.0, float(frac or 0.0))
+        except (TypeError, ValueError):
+            f = 0.0
+        self._mem_fracs[key] = f
+        if self._mem_draw_id is None and not self._destroyed:
+            self._mem_draw_id = self.after_idle(self._draw_mem_gauge)
+
+    def _ram_rows_now(self) -> list[ram_breakdown.Row]:
+        """The breakdown rows for the last scan and the last memory sample (main.py's (total, avail, engine))."""
+        used = engine = None
+        mem = getattr(self, "_mem", None)
+        if mem:
+            total, avail, engine_mb = mem
+            used = max(0.0, float(total) - float(avail))
+            engine = None if engine_mb is None else min(used, max(0.0, float(engine_mb)))
+        return ram_breakdown.breakdown(self._ram_scan, used, engine)
+
+    def _draw_mem_gauge(self) -> None:
+        """The memory bar: the engine (accent) first, then the other apps - one muted slice per big app once a scan
+        is in, Other and System / kernel in greys - and free memory as the track."""
+        self._mem_draw_id = None
+        if self._destroyed:
+            return
+        fe, fa = self._mem_fracs["engine"], self._mem_fracs["apps"]
+        parts: list[tuple[str, float]] = [(T.ACCENT, fe)] if fe > 0 else []
+        rows = self._ram_rows_now()
+        width = max(1, self.mem_gauge.winfo_width())
+        split = ram_breakdown.bar_parts(rows, fa, RAM_MIN_SLICE_PX / width)
+        parts += [(ram_row_color(r), f) for r, f in split] if split else [(T.APPS_SEG, fa)]
+        self.mem_gauge.set_parts(parts)
+        if self._ram_open:
+            self._fill_ram_rows(rows)
+
+    def toggle_ram_list(self) -> None:
+        """The chevron, the bar or its title: show / hide what else uses the RAM (remembered in state.json)."""
+        self._ram_open = not self._ram_open
+        self._save_state_later("ram_list_open", self._ram_open)
+        scan = self._ram_scan
+        if self._ram_open and (scan is None or time.monotonic() - scan.at > ram_breakdown.SCAN_S):
+            self._ram_wake = True                       # stale: the worker scans again within a second
+        self._apply_ram_list()
+
+    def _apply_ram_list(self, fit: bool = True) -> None:
+        glyph = T.CHEVRON_UP if self._ram_open else T.CHEVRON_DOWN
+        if self.ram_chevron.cget("text") != glyph:
+            self.ram_chevron.configure(text=glyph)
+        if self._ram_open:
+            self.ram_list.grid(row=1, column=0, sticky="ew", pady=(0, RAM_LIST_BOTTOM))
+            self._fill_ram_rows()
+        else:
+            self.ram_list.grid_remove()
+        if fit:
+            self._fit_height(force=True)
+            self._keep_on_screen()
+
+    def _ram_rows_shown(self) -> int:
+        """Rows the open list shows now (the 'Collecting…' row counts as one)."""
+        return sum(1 for r in self._ram_rows if r["frame"].winfo_manager())
+
+    @staticmethod
+    def _set(widget: Any, **kw: Any) -> None:
+        """configure() only what changed (the list refills every memory sample while it is open)."""
+        new = {k: v for k, v in kw.items() if str(widget.cget(k)) != str(v)}
+        if new:
+            widget.configure(**new)
+
+    def _fill_ram_rows(self, rows: list[ram_breakdown.Row] | None = None) -> None:
+        """One line per group: colour dot · name · process count · a thin bar (share of the biggest) · size; then
+        Other and System / kernel. Before the first scan: one 'Collecting…' line."""
+        if rows is None:
+            rows = self._ram_rows_now()
+        has_engine = self._mem_fracs.get("engine", 0.0) > 0
+        self._set(self.ram_caption, text=f"BESIDES {self.engine.name.upper()}" if has_engine else "BY APP")
+        self._set(self.ram_total, text=f"{ram_breakdown.fmt_mb(sum(r.mb for r in rows))} in use" if rows else "")
+        before = self._ram_rows_shown()
+        peak = max((r.mb for r in rows), default=0.0) or 1.0
+        for i, w in enumerate(self._ram_rows):
+            if i >= max(1, len(rows)):
+                if w["frame"].winfo_manager():
+                    w["frame"].grid_remove()
+                continue
+            if not rows:                                 # no scan yet
+                self._set(w["dot"], fg_color=T.SURFACE)
+                self._set(w["name"], text="Collecting…", text_color=T.TEXT_MUTED)
+                self._set(w["count"], text="")
+                self._set(w["value"], text="")
+                w["bar"].set(0)
+            else:
+                r = rows[i]
+                color = ram_row_color(r)
+                self._set(w["dot"], fg_color=color)
+                self._set(w["name"], text=_short(r.label, 26) if r.kind == "app" else r.label,
+                          text_color=T.TEXT if r.kind == "app" else T.TEXT_2)
+                self._set(w["count"], text=f"×{r.count}" if r.kind == "app" and r.count > 1 else "")
+                self._set(w["bar"], progress_color=color)
+                w["bar"].set(min(1.0, max(0.0, r.mb / peak)))
+                self._set(w["value"], text=ram_breakdown.fmt_mb(r.mb))
+            if not w["frame"].winfo_manager():
+                w["frame"].grid()
+        if self._ram_rows_shown() != before and self._ram_open:
+            self._fit_height()
+
+    def _apply_ram_scan(self, result: ram_breakdown.RamScan) -> None:
+        """One scan (worker -> Tk thread): the bar's slices and the list follow it."""
+        if self._destroyed or result is None:
+            return
+        self._ram_scan = result
+        self._draw_mem_gauge()
+
+    def _ram_loop(self) -> None:
+        """Worker (hc-ram): one breakdown scan right away, then every SCAN_S while the window is visible; paused
+        while it is hidden in the tray or minimised (`_iconic`); the open list asks for a fresh one (`_ram_wake`).
+        Reads the process table only (no engine port); hands the result to the Tk thread through post()."""
+        stop = self._stop_evt
+        last: float | None = None
+        while not stop.is_set():
+            due = last is None or time.monotonic() - last >= ram_breakdown.SCAN_S or self._ram_wake
+            if due and not self._iconic and not self._destroyed:
+                self._ram_wake = False
+                last = time.monotonic()
+                try:
+                    pids = set(self.endpoint.protected_pids() or ())
+                except Exception:  # noqa: BLE001 - no engine (or a stub): nothing to count apart
+                    pids = set()
+                result = self._ram_scan_fn(pids)
+                if result is not None:
+                    self.post(self._apply_ram_scan, result)
+            stop.wait(1.0)
 
 
 def _work_area(win) -> tuple[int, int, int, int] | None:
