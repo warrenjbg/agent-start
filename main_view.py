@@ -312,11 +312,8 @@ class AppView:
         for col, (key, label) in enumerate((("strata", self.engine.name), ("apps", "Apps"), ("free", "Free"))):
             cell = ctk.CTkFrame(legend, fg_color="transparent")
             cell.grid(row=0, column=col, sticky="w", padx=(0, 16))
-            if key == "apps":                            # the apps' slices: a three-colour swatch
-                sw = ctk.CTkFrame(cell, width=12, height=8, fg_color="transparent", corner_radius=0)
-                for i in range(3):
-                    ctk.CTkFrame(sw, width=4, height=8, corner_radius=0,
-                                 fg_color=T.SEGMENT_COLORS[i]).place(x=4 * i, y=0)
+            if key == "apps":                            # everything else in use: the bar's one muted tone
+                sw = ctk.CTkFrame(cell, width=8, height=8, corner_radius=2, fg_color=T.MEM_APPS)
             else:
                 sw = ctk.CTkFrame(cell, width=8, height=8, corner_radius=2,
                                   fg_color=T.ACCENT if key == "strata" else T.RAISED,
@@ -737,8 +734,16 @@ class AppView:
         except Exception:  # noqa: BLE001
             return
         if h != self._fit_h or force:
+            grew = h > (self._fit_h or 0)
             self._fit_h = h
             self.geometry(f"{WIDTH}x{h}")
+            if grew:
+                # paint the newly shown area in this same turn: otherwise Windows shows it black until Tk's next
+                # idle pass draws the cards into it (the "black flash" when expanding)
+                try:
+                    self.update_idletasks()
+                except Exception:  # noqa: BLE001
+                    log.debug("update_idletasks after resize failed", exc_info=True)
 
     def _on_head_click(self, _event=None) -> None:
         if not self._detail_text or self._detail_forced():
@@ -807,7 +812,9 @@ class AppView:
         if self.expanded:
             self._keep_on_screen()
         if self._graphs_shown():
-            self._refresh_stats()
+            # the graphs fill in right after the window has painted its new size, not before (expand felt laggy
+            # because every graph was redrawn synchronously ahead of the first paint)
+            self.after_idle(self._refresh_stats)
             if self._stats_id is None and not self._destroyed:
                 self._stats_id = self.after(STATS_MS, self._stats_tick)
         elif self._stats_id is not None:
@@ -995,20 +1002,19 @@ class AppView:
         return ram_breakdown.breakdown(self._ram_scan, used, engine)
 
     def _draw_mem_gauge(self) -> None:
-        """The memory bar: the engine (accent) first, then the other apps - one muted slice per big app once a scan
-        is in, Other and System / kernel in greys - and free memory as the track."""
+        """The memory bar: three calm parts - the engine (accent), everything else in use (one muted tone) and
+        free memory as the track. Which apps make up "everything else" is the list's job (click the bar), not the
+        bar's: per-app slices read as a blocky patchwork at this size."""
         self._mem_draw_id = None
         if self._destroyed:
             return
         fe, fa = self._mem_fracs["engine"], self._mem_fracs["apps"]
         parts: list[tuple[str, float]] = [(T.ACCENT, fe)] if fe > 0 else []
-        rows = self._ram_rows_now()
-        width = max(1, self.mem_gauge.winfo_width())
-        split = ram_breakdown.bar_parts(rows, fa, RAM_MIN_SLICE_PX / width)
-        parts += [(ram_row_color(r), f) for r, f in split] if split else [(T.APPS_SEG, fa)]
+        if fa > 0:
+            parts.append((T.MEM_APPS, fa))
         self.mem_gauge.set_parts(parts)
         if self._ram_open:
-            self._fill_ram_rows(rows)
+            self._fill_ram_rows(self._ram_rows_now())
 
     def toggle_ram_list(self) -> None:
         """The chevron, the bar or its title: show / hide what else uses the RAM (remembered in state.json)."""

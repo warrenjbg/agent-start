@@ -349,7 +349,7 @@ class MemGauge(_Graph):
         y0 = (h - bar_h) / 2.0
         y1 = y0 + bar_h
         self.create_rectangle(0, y0, w, y1, fill=T.RAISED, outline="", tags=("track",))
-        gap = max(1.0, round(2 * s))
+        gap = max(1.0, round(1 * s))                      # a hairline between the engine and the apps
         for x0, x1, color in segments(float(w), list(self._parts), gap):
             self.create_rectangle(x0, y0, x1, y1, fill=color, outline="", tags=("seg",))
         self._round_ends(0, y0, w, y1, bar_h / 2.0)

@@ -1235,8 +1235,10 @@ def test_ram_list(app, det, ep) -> None:
           "the engine's own processes are counted apart, never as an app")
     pump(app, 0.2)
     colors = [c for c, _f in app.mem_gauge._parts]
-    check(T.SEGMENT_COLORS[0] in colors and T.SEGMENT_COLORS[1] in colors,
-          f"the bar splits the apps' share into a slice per app ({colors})")
+    # changed on purpose (owner feedback: per-app slices looked blocky): the bar is the engine + ONE muted apps part,
+    # and the per-app detail lives in the list
+    check(colors == [T.MEM_APPS] and not any(c in colors for c in T.SEGMENT_COLORS),
+          f"the bar shows the apps' share as one calm part, no per-app slices ({colors})")
     check(not app.ram_list.winfo_manager() and app.ram_chevron.cget("text") == T.CHEVRON_DOWN, "list closed by default")
     h0 = app.winfo_height()
 

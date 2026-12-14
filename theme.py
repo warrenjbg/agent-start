@@ -58,6 +58,7 @@ ON_DANGER = "#FFFFFF"
 LED = {"IDLE": TEXT_3, "STARTING": AMBER, "STOPPING": AMBER, "LOADING": AMBER, "ACTIVE": ACCENT, "ERROR": RED}
 
 # --- data colours ------------------------------------------------------------------------------------------------------
+MEM_APPS = "#6E7480"     # the memory bar's "other apps": one calm slate tone, clearly apart from free (RAISED)
 APPS_SEG = "#4B4D55"     # neutral data grey: finished-request bars, "everything else" in the memory bar
 # Muted categorical ramp for the memory bar's per-app slices, assigned by rank (biggest first). Mid lightness so no
 # slice outshines the engine's green; no green in it, so the engine stays the only green; ordered so neighbouring

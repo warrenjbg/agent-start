@@ -729,7 +729,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         for key, (lbl, label) in self.legend.items():
             v = vals[key]
             approx = "~" if key == "strata" and v is not None else ""     # Strata is an estimate
-            lbl.configure(text=f"{label} {'–' if v is None else approx + _gb(v)}")
+            lbl.configure(text=f"{label} {('off' if key == 'strata' else '–') if v is None else approx + _gb(v)}")
 
     def add_freed(self, mb: float | None) -> None:
         try:
