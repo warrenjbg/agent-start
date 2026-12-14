@@ -778,28 +778,35 @@ class AppView:
         everything_pinned = all(p in self.pinned for p in PANELS)
         self.chevron.configure(text=T.CHEVRON_UP if self.expanded else T.CHEVRON_DOWN)
         frames = self._panel_frames
-        for f in frames.values():
-            f.grid_remove()
-        for hs in self._hairs.values():
-            for h in hs:
-                h.grid_remove()
         groups = (("pin", self.pin_card, [p for p in PANELS if p in self.pinned]),
-                  ("more", self.more_card, [p for p in PANELS if p not in self.pinned] if self.expanded else []))
+                  ("more", self.more_card, [p for p in PANELS if p not in self.pinned]))
+        layout = tuple(groups[0][2])
+        if layout != getattr(self, "_panel_layout", None):
+            # the panels are (re)placed in their cards only when the pins change. Expand / collapse then just shows
+            # or hides the second card with its panels already laid out and drawn - re-gridding every panel on each
+            # toggle made CustomTkinter redraw every card, which was the lag and the black flash on expand.
+            self._panel_layout = layout
+            for f in frames.values():
+                f.grid_remove()
+            for hs in self._hairs.values():
+                for h in hs:
+                    h.grid_remove()
+            for name, card, keys in groups:
+                for i, k in enumerate(keys):
+                    if i:
+                        self._hairs[name][i - 1].grid(in_=card, row=2 * i - 1, column=0, sticky="ew", padx=12)
+                    frames[k].grid(in_=card, row=2 * i, column=0, sticky="ew", padx=12)
+                    frames[k].lift()
+            for hs in self._hairs.values():
+                for h in hs:
+                    h.lift()
         top = CARD_TOP
         for row_no, (name, card, keys) in enumerate(groups, start=4):
-            if not keys:
+            if not keys or (name == "more" and not self.expanded):
                 card.grid_remove()
                 continue
-            for i, k in enumerate(keys):
-                if i:
-                    self._hairs[name][i - 1].grid(in_=card, row=2 * i - 1, column=0, sticky="ew", padx=12)
-                frames[k].grid(in_=card, row=2 * i, column=0, sticky="ew", padx=12)
-                frames[k].lift()
             card.grid(row=row_no, column=0, sticky="ew", padx=16, pady=(top, 0))   # .grid() is DPI-scaled
             top = STATS_GAP
-        for hs in self._hairs.values():
-            for h in hs:
-                h.lift()
         if everything_pinned:
             self.chevron.grid_remove()
             self._bottom_pad.grid(row=6, column=0, pady=(0, 16 - 1))

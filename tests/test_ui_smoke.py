@@ -1146,8 +1146,10 @@ def test_pins(app, det, ep) -> None:
     app._pin_btns["decode"].invoke(); pump(app, 0.2)
     app.chevron.invoke(); pump(app, 0.4)
     cards = {k: card_of(app, k) for k in main.PANELS}
-    check(not app.expanded and cards == {"memory": "pin", "context": None, "vram": None,
-                                         "decode": "pin", "prompt": None}
+    # changed on purpose: collapsing only hides the second card - its panels stay laid out in it (no re-grid of
+    # every panel on each toggle, which caused the lag and black flash), and that card is not shown
+    check(not app.expanded and cards == {"memory": "pin", "context": "more", "vram": "more",
+                                         "decode": "pin", "prompt": "more"}
           and not app.more_card.winfo_ismapped(), f"collapsed: memory + decode share the pinned card ({cards})")
     check(abs(app.winfo_height() - expected_h(app) * scale) <= 2, f"height fits ({app.winfo_height()} vs {expected_h(app)})")
     ph = app.pin_card.winfo_height()
