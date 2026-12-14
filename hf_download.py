@@ -629,10 +629,56 @@ def _check_inputs(listing: object, file: object) -> tuple[RepoListing, HfFile]:
     return listing, f
 
 
+_IO_REPARSE_TAG_SYMLINK = 0xA000000C
+_MAX_LINK_DEPTH = 8
+_SEP_RE = re.compile(r"[\\/]+")
+# Test seams only (a suite cannot always make a symlink). The app never changes them.
+_lstat = os.lstat
+_readlink = os.readlink
+
+
+def path_stays_local(path: str, _depth: int = 0) -> bool:
+    """True when path, and every folder on the way to it, stays on a local fixed drive of this PC. Walking from the
+    drive root, each part is lstat'ed (a link is not followed by that); a symlink is read as a string
+    (os.readlink: its target is not opened) and that target is checked the same way, at most _MAX_LINK_DEPTH links
+    deep, before anything walks through it. So a later realpath() cannot reach a network share through a link.
+    Junctions (mount points) can only name local volumes. A part that does not exist ends the walk (nothing
+    beyond it can be followed). Never raises."""
+    if _depth > _MAX_LINK_DEPTH or not isinstance(path, str) or not path or not os.path.isabs(path):
+        return False
+    try:
+        p = os.path.abspath(path)                    # string only on Windows: nothing on disk is read
+        if not is_local_fixed_path(p):
+            return False
+        drive, rest = os.path.splitdrive(p)
+        cur = drive + os.sep
+        for seg in (s for s in _SEP_RE.split(rest) if s):
+            cur = os.path.join(cur, seg)
+            try:
+                st = _lstat(cur)
+            except FileNotFoundError:
+                return True
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == _IO_REPARSE_TAG_SYMLINK:
+                t = str(_readlink(cur))
+                if t.startswith("\\\\?\\") and t[4:5].isalpha() and t[5:6] == ":":
+                    t = t[4:]                         # \\?\C:\x -> C:\x (a local long-path prefix)
+                if not os.path.isabs(t):
+                    t = os.path.join(os.path.dirname(cur), t)
+                if not path_stays_local(os.path.normpath(t), _depth + 1):
+                    return False
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _targets(dest_dir: object, file: HfFile) -> tuple[str, str, str, str]:
-    """(dest_real, final, part, sidecar) - all directly inside dest_dir after realpath."""
+    """(dest_real, final, part, sidecar) - all directly inside dest_dir after realpath. Every link on the way is
+    checked as a string first (path_stays_local), so realpath never reaches a network share."""
     if not isinstance(dest_dir, str) or not dest_dir or not is_local_fixed_path(dest_dir):
         raise HfError("refused", "Models can only be saved to a folder on a local drive of this PC.")
+    if not path_stays_local(dest_dir):
+        raise HfError("refused", "Models can only be saved to a folder on a local drive of this PC (the folder "
+                                 "is reached through a link to another place).")
     try:
         dest_real = os.path.realpath(dest_dir)
     except (OSError, ValueError):
@@ -647,7 +693,8 @@ def _targets(dest_dir: object, file: HfFile) -> tuple[str, str, str, str]:
     want = os.path.normcase(dest_real)
     for p in (final, part, side):
         try:
-            inside = os.path.normcase(os.path.dirname(os.path.realpath(p))) == want
+            inside = (path_stays_local(p)
+                      and os.path.normcase(os.path.dirname(os.path.realpath(p))) == want)
         except (OSError, ValueError):
             inside = False
         if not inside:

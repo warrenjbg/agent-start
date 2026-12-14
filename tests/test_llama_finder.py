@@ -422,6 +422,65 @@ def test_hf_cache() -> None:
         print("  NOTE: cannot create symlinks (no Developer Mode / privilege); HF link checks skipped")
 
 
+def test_link_target_as_string() -> None:
+    section("HF cache link: the target is read as a string before realpath (no share is contacted)")
+    import hf_download
+    snap = TMP / "lt" / "models--o--r" / "snapshots" / "1"
+    snap.mkdir(parents=True)
+    link = str(snap / "x.gguf")
+    blob = os.path.normpath(str(TMP / "lt" / "models--o--r" / "blobs" / ("c" * 64)))
+    real_rl, real_rp = lf._readlink, os.path.realpath
+    seen: list[str] = []
+
+    def watch_realpath(p, *a, **kw):
+        seen.append(str(p))
+        if str(p).startswith(("\\\\", "//")):
+            raise AssertionError(f"realpath on a share: {p}")
+        return real_rp(p, *a, **kw)
+
+    cases = [("relative ..\\..\\blobs\\<sha> (the HF layout)", "..\\..\\blobs\\" + "c" * 64, blob),
+             ("absolute local", blob, blob),
+             ("\\\\?\\C:\\ long-path prefix", "\\\\?\\" + blob, blob),
+             ("UNC share", "\\\\server\\share\\m.gguf", None),
+             ("\\\\?\\UNC\\ share", "\\\\?\\UNC\\server\\share\\m.gguf", None),
+             ("unreadable", OSError("nope"), None)]
+    os.path.realpath = watch_realpath
+    try:
+        for label, target, want in cases:
+            def rl(p, _t=target):
+                if isinstance(_t, BaseException):
+                    raise _t
+                return _t
+            lf._readlink = rl
+            got = lf._local_link_target(link)
+            check(f"link target, {label}: {want!r}", got == want, repr(got))
+    finally:
+        lf._readlink, os.path.realpath = real_rl, real_rp
+    check("realpath was never called on a share path", not any(s.startswith(("\\\\", "//")) for s in seen),
+          repr(seen))
+    check("test seams restored", lf._readlink is os.readlink and os.path.realpath is real_rp)
+    # a folder on the way that is a symlink to a share (as lstat would report it): refused before realpath
+    real_lstat, real_hrl = hf_download._lstat, hf_download._readlink
+    via = TMP / "lt" / "via"
+    via.mkdir()
+    import stat as _stat
+    import types as _types
+
+    def fake_lstat(p):
+        if os.path.normcase(str(p)) == os.path.normcase(str(via)):
+            return _types.SimpleNamespace(st_mode=_stat.S_IFLNK | 0o777, st_reparse_tag=0xA000000C)
+        return real_lstat(p)
+    hf_download._lstat = fake_lstat
+    hf_download._readlink = lambda p: "\\\\server\\share\\blobs"
+    try:
+        check("a link whose folder on the way is a symlink to a share is dropped",
+              hf_download.path_stays_local(str(via / "blob")) is False)
+        hf_download._readlink = lambda p: str(TMP / "lt" / "models--o--r")
+        check("...and one to a local folder is kept", hf_download.path_stays_local(str(via / "blob")) is True)
+    finally:
+        hf_download._lstat, hf_download._readlink = real_lstat, real_hrl
+
+
 def test_junction_not_followed() -> None:
     section("junction / directory symlink not followed")
     base = TMP / "junc"
@@ -679,7 +738,7 @@ def t_friendly_controls() -> None:
 def main() -> int:
     try:
         for fn in (test_backends, test_lookalikes, test_winget_path_dedupe, test_ranking, test_choose, test_models,
-                   test_model_places, test_hf_cache, test_junction_not_followed, test_budget_and_stop,
+                   test_model_places, test_hf_cache, test_link_target_as_string, test_junction_not_followed, test_budget_and_stop,
                    test_with_model_and_args, t_friendly_controls, test_labels, test_never_raises, test_find_all, test_no_personal_data,
                    smoke_real_pc):
             try:

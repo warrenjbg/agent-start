@@ -17,11 +17,13 @@ import os
 import random
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
 import time
 import traceback
+import types
 import urllib.parse
 from pathlib import Path
 
@@ -589,6 +591,39 @@ def test_download_basic():
         ok, e = expect_err("refused", hf.download, lst, f, unc)
         check(f"dest_dir {unc!r} refused", ok, e)
     check("a file as dest_dir -> disk", expect_err("disk", hf.download, lst, f, os.path.join(d, NAME))[0])
+
+    # a folder on the way that is a symlink to a share (as lstat reports it; a suite cannot always make one): the
+    # link is read as a string and the download refused before realpath could contact that server
+    dl = newdir("vialink")
+    real_lstat, real_rl, real_rp = hf._lstat, hf._readlink, os.path.realpath
+    rp_seen: list[str] = []
+
+    def fake_lstat(p):
+        if os.path.normcase(str(p)) == os.path.normcase(dl):
+            return types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_reparse_tag=0xA000000C)
+        return real_lstat(p)
+
+    def watch_rp(p, *a, **kw):
+        rp_seen.append(str(p))
+        return real_rp(p, *a, **kw)
+    hf._lstat, hf._readlink, os.path.realpath = fake_lstat, (lambda p: "\\\\server\\share\\models"), watch_rp
+    try:
+        ok, e = expect_err("refused", hf.download, lst, f, os.path.join(dl, "sub"))
+        check("models folder reached through a symlink to a share -> refused", ok, e)
+        check("...realpath never ran on it", not any(os.path.normcase(dl) in os.path.normcase(s) for s in rp_seen),
+              repr(rp_seen))
+        hf._readlink = lambda p: "\\\\?\\UNC\\server\\share\\models"
+        check("\\\\?\\UNC\\ link target refused too", expect_err("refused", hf.download, lst, f, dl)[0])
+        hf._readlink = lambda p: d                      # a link to a local folder is fine
+        check("path_stays_local: a link to a local folder is kept", hf.path_stays_local(os.path.join(dl, "x")))
+        hf._readlink = lambda p: dl                      # a link to itself: a loop ends, refused
+        check("path_stays_local: a link loop is refused", not hf.path_stays_local(os.path.join(dl, "x")))
+    finally:
+        hf._lstat, hf._readlink, os.path.realpath = real_lstat, real_rl, real_rp
+    check("seams restored", hf._lstat is os.lstat and hf._readlink is os.readlink and os.path.realpath is real_rp)
+    check("path_stays_local: a plain local folder", hf.path_stays_local(d) and hf.path_stays_local(missing))
+    check("path_stays_local: UNC, relative, empty, junk refused", not any(
+        hf.path_stays_local(x) for x in ("\\\\server\\share\\m", "rel\\m", "", None)))
 
     saved = hf.free_space
     hf.free_space = lambda _d: 10

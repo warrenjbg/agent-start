@@ -52,6 +52,7 @@ from typing import Any, TypeVar
 
 import launcher_bat
 import strata_finder
+from hf_download import path_stays_local
 
 log = logging.getLogger("agent_start")
 
@@ -484,6 +485,30 @@ def _excluded_name(low: str) -> bool:
     return "mmproj" in low or low.startswith("ggml-vocab")
 
 
+_readlink = os.readlink          # test seam: the suite cannot always make a symlink (no Developer Mode)
+
+
+def _local_link_target(path: str) -> str | None:
+    """The target of the symlink at path, read as a string (os.readlink: neither the link's target nor any server
+    is contacted), made absolute against the link's folder, when it names a path on a local fixed drive of this
+    PC and every link on the way to it does too (hf_download.path_stays_local); None for a link to a share
+    (\\\\server\\..., \\\\?\\UNC\\..., a mapped network drive) or anything unreadable. The same reading as
+    strata_finder._local_root."""
+    try:
+        t = str(_readlink(path))
+    except (OSError, ValueError, TypeError):
+        return None
+    if t.startswith("\\\\?\\") and t[4:5].isalpha() and t[5:6] == ":":
+        t = t[4:]                                   # \\?\C:\x -> C:\x (a local long-path prefix)
+    try:
+        if not os.path.isabs(t):
+            t = os.path.join(os.path.dirname(path), t)
+        t = os.path.normpath(t)
+        return t if launcher_bat.is_local_fixed_path(t) and path_stays_local(t) else None
+    except (OSError, ValueError):
+        return None
+
+
 def _record_models(files: dict[str, os.DirEntry], links: dict[str, os.DirEntry], st: _State,
                    out_of_time: Callable[[], bool]) -> None:
     # candidates: low name -> (path shown, real file to stat/open)
@@ -495,7 +520,12 @@ def _record_models(files: dict[str, os.DirEntry], links: dict[str, os.DirEntry],
         if low in cands or _excluded_name(low):
             continue
         try:
-            target = os.path.realpath(e.path)
+            # the link's target as a string first (readlink opens nothing): a link to a share (UNC, mapped drive)
+            # is dropped before realpath could reach that server; then one hop only, then the real path
+            target_s = _local_link_target(e.path)
+            if target_s is None or os.path.islink(target_s):
+                continue
+            target = os.path.realpath(target_s)
             if not launcher_bat.is_local_fixed_path(target) or os.path.islink(target):
                 continue
             cands[low] = (os.path.normpath(e.path), target, None)
