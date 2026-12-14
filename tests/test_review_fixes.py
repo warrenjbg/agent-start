@@ -422,6 +422,40 @@ def test_cancel_start_waits_for_the_arm() -> None:
         app.destroy()
 
 
+def test_dialog_does_not_hide_a_dead_engine() -> None:
+    """Review finding: with a dialog open the monitor's readings were ignored, so an engine that crashed under
+    Settings kept saying Serving; and the engine switch assumed Settings closed when it was asked to."""
+    app, det, ep = U.new_app()
+    alive = [True]
+    closes = [0]
+
+    def close() -> None:                                     # the first close is deferred (still arming)
+        closes[0] += 1
+        if closes[0] >= 2:
+            alive[0] = False
+    fake = SimpleNamespace(winfo_exists=lambda: alive[0], close=close, lift=lambda: None, focus_force=lambda: None)
+    try:
+        U.to_active(app, ep)
+        app.dialog = fake
+        app.on_status(U.active_status(model="other-model"))
+        check(app.state_name == main.ACTIVE and app.model_id != "other-model",
+              "under a dialog a serving engine's changes still wait for it")
+        app.on_status(dict(U.IDLE_STATUS))
+        app.on_status(dict(U.IDLE_STATUS))
+        check(app.state_name == main.IDLE, f"...but an engine that went away is shown as off ({app.state_name})")
+        saves: list = []
+        app._engine_switch_save = lambda: saves.append(1)
+        app._switch_to, app._switch_at = "llama_cpp", time.monotonic()
+        app._engine_switch_begin()
+        check(not saves and closes[0] == 1, "Settings did not close yet: the switch waits for it")
+        check(U.pump_until(app, lambda: bool(saves), 3.0) and closes[0] >= 2, "it goes on once Settings has closed")
+    finally:
+        app.dialog = None
+        app._switch_to = None
+        del app._engine_switch_save
+        app.destroy()
+
+
 # ------------------------------------------------------------------------------------------------ sweep dialog
 def test_sweep_dialog_clicks() -> None:
     app, det, ep = U.new_app()
@@ -454,7 +488,8 @@ def run() -> int:
     for t in (test_memory_watch_arming, test_tick_collects_after_an_error, test_ready_status_off_the_tk_thread,
               test_switch_waits_for_pending_stop, test_switch_restarts_after_reopen,
               test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen,
-              test_system_reads_off_the_tk_thread, test_cancel_start_waits_for_the_arm, test_sweep_dialog_clicks):
+              test_system_reads_off_the_tk_thread, test_cancel_start_waits_for_the_arm,
+              test_dialog_does_not_hide_a_dead_engine, test_sweep_dialog_clicks):
         print(f"-- {t.__name__}")
         try:
             t()

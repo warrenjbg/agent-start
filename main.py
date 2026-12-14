@@ -963,13 +963,15 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
 
     def on_status(self, status: dict) -> None:
         """Reconcile ACTIVE<->IDLE from live endpoint state (main thread)."""
-        if self.state_name in (STARTING, STOPPING) or self._exit_pending or self._dialog_open():
+        if self.state_name in (STARTING, STOPPING) or self._exit_pending:
             return
         if self.state_name == ERROR and time.monotonic() < self._error_hold_until:
             return                              # keep the error visible for its full hold time
         live = (status or {}).get("state")
         if live != "idle":
             self._idle_streak = 0
+        if self._dialog_open() and not (self.state_name == ACTIVE and live == "idle"):
+            return                              # under a dialog only an engine that went away is reconciled
         if live == "active":
             loaded = status.get("loaded")
             if loaded is None and self.state_name == ACTIVE and self.loaded is not None:
@@ -2095,7 +2097,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self.after(60, self._engine_switch_begin)             # after the Settings menu's own callback returned
         return f"Turning {cur} off…" if st == ACTIVE else f"Switching to {new}…"
 
-    def _engine_switch_begin(self) -> None:
+    def _engine_switch_begin(self, tries: int = 0) -> None:
         if self._switch_to is None or self._destroyed:
             return
         d = self.dialog
@@ -2104,6 +2106,13 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                 d.close()                         # Settings: the launch config it shows is about to be replaced
             except Exception:  # noqa: BLE001
                 log.debug("closing Settings failed", exc_info=True)
+            if self._dialog_open():               # not closed yet (its first 0.4 s, a save running): try again
+                if tries < 50:
+                    self.after(100, lambda: self._engine_switch_begin(tries + 1))
+                else:
+                    self._switch_to = None
+                    self._set_note("Engine not changed")
+                return
         if self.state_name == ACTIVE:
             if self._stop_pending is not None:
                 # Already "turns off after this reply": the switch waits with it. on_toggle() here would be the
