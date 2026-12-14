@@ -62,7 +62,7 @@ def make_strata(parent: Path, name: str, models=("a",), with_python: bool = True
     if with_python:
         (sdir / ".venv" / "Scripts" / "python.exe").write_text("", encoding="utf-8")
         # a found install's interpreter must look like a real venv (strata_finder.python_install_problem)
-        (sdir / ".venv" / "pyvenv.cfg").write_text("home = C:\\Python314\n", encoding="utf-8")
+        (sdir / ".venv" / "pyvenv.cfg").write_text(f"home = {sys.base_prefix}\n", encoding="utf-8")
     for n in models:
         (sdir / f"strata-{n}.json").write_text(json.dumps({"model_name": f"model-{n}"}), encoding="utf-8")
         (sdir / f"run-{n}.bat").write_text(bat_text(sdir, n), encoding="utf-8", newline="")
@@ -865,6 +865,14 @@ def test_trust() -> None:
     (bare / ".venv" / "Scripts" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
     check("pyvenv.cfg beside python.exe: accepted", strata_finder.python_install_problem(py) is None)
     (bare / ".venv" / "Scripts" / "pyvenv.cfg").unlink()
+    vc = bare / "venv-home.cfg"
+    vc.write_text(f"include-system-site-packages = false\nhome = {sys.base_prefix}\n", encoding="utf-8")
+    check("_venv_home reads the base Python folder", strata_finder._venv_home(str(vc)) == sys.base_prefix)
+    vc.write_text("home = C:\\No\\Such\\Python\n", encoding="utf-8")
+    check("_venv_home: a base Python that does not exist is None (the found install is refused)",
+          strata_finder._venv_home(str(vc)) is None)
+    vc.write_text("home = relative\\py\n", encoding="utf-8")
+    check("_venv_home: a relative home is None", strata_finder._venv_home(str(vc)) is None)
     (bare / ".venv" / "Scripts" / "python314.dll").write_bytes(b"")
     check("python3*.dll beside python.exe (a full install): accepted",
           strata_finder.python_install_problem(py) is None)

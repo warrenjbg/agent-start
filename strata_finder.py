@@ -204,6 +204,22 @@ def python_install_problem(exe: str) -> str | None:
     return f"the interpreter does not look like a Python install (no pyvenv.cfg, no python3*.dll): {exe}"
 
 
+def _venv_home(cfg_path: str) -> str | None:
+    """The `home = <folder>` of a venv's pyvenv.cfg (the base Python the venv's python.exe redirects to and whose
+    Lib\\ it loads), as a string only: an existing absolute folder, else None. Never raises."""
+    try:
+        with open(cfg_path, encoding="utf-8-sig", errors="replace") as f:
+            text = f.read(16384)
+        for line in text.splitlines():
+            key, sep, val = line.partition("=")
+            if sep and key.strip().casefold() == "home":
+                home = val.strip().strip('"')
+                return home if home and os.path.isabs(home) and os.path.isdir(home) else None
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def launcher_trust_problem(info: launcher_bat.LauncherInfo) -> str | None:
     """trust_problem() for everything a found launcher would run or read: the .bat, the install folder, serve\\,
     server.py, the interpreter (which must also pass python_install_problem()), its folder and venv root, and the
@@ -218,6 +234,19 @@ def launcher_trust_problem(info: launcher_bat.LauncherInfo) -> str | None:
         paths = [info.bat_path, info.strata_dir, os.path.dirname(script), script, exe, here]
         if os.path.isfile(os.path.join(os.path.dirname(here), "pyvenv.cfg")):
             paths.append(os.path.dirname(here))         # Scripts\ -> the venv root
+        cfg = next((c for c in (os.path.join(here, "pyvenv.cfg"), os.path.join(os.path.dirname(here), "pyvenv.cfg"))
+                    if os.path.isfile(c)), None)
+        if cfg is not None:
+            # a venv's python.exe only redirects: the code that runs is the base Python named by `home` and its
+            # Lib\, plus the venv's own site-packages - all of it must pass the same check
+            home = _venv_home(cfg)
+            if home is None:
+                return f"the venv's base Python (home in {cfg}) could not be found"
+            paths += [cfg, home]
+            for extra in (os.path.join(home, "python.exe"), os.path.join(home, "Lib"),
+                          os.path.join(os.path.dirname(cfg), "Lib", "site-packages")):
+                if os.path.lexists(extra):
+                    paths.append(extra)
         if info.config_path:
             paths.append(info.config_path)
         for p in paths:
