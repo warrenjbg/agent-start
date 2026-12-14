@@ -483,7 +483,8 @@ def shared_setup(min_age: float, game_procs: list[dict], tables: dict[int, SysPr
     base = [{"pid": 10, "name": "explorer.exe", "exe": SR + r"\explorer.exe", "create_time": ARM - 5000},
             {"pid": SELF, "name": "AgentStart.exe", "exe": r"C:\Apps\AgentStart\AgentStart.exe",
              "create_time": ARM - 300}]
-    game_watch.snapshot = lambda: SNAPS.append(1) or [dict(p) for p in base + game_procs]  # type: ignore[assignment]
+    game_watch.take_snapshot = (  # type: ignore[assignment]
+        lambda: SNAPS.append(1) or [dict(p) for p in base + game_procs])
     tab = {10: SysProc(0, ARM - 5000, 1, 100 * MB), SELF: SysProc(10, ARM - 300, 1, 100 * MB), **tables}
     reports: list[MemReport] = []
     games: list = []
@@ -497,10 +498,10 @@ def shared_setup(min_age: float, game_procs: list[dict], tables: dict[int, SysPr
 def restore_time() -> None:
     game_watch.time = time  # type: ignore[assignment]
     mem_watch.time = time  # type: ignore[assignment]
-    game_watch.snapshot = ORIG_SNAPSHOT  # type: ignore[assignment]
+    game_watch.take_snapshot = ORIG_SNAPSHOT  # type: ignore[assignment]
 
 
-ORIG_SNAPSHOT = game_watch.snapshot
+ORIG_SNAPSHOT = game_watch.take_snapshot
 SNAPS: list[int] = []
 
 

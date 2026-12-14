@@ -155,6 +155,62 @@ def test_pure() -> None:
     res = scan_once(set(), DIRS, [], NOW, 2.0, [fp(71, STEAM + r"\B\b.exe", age=3), fp(70, STEAM + r"\A\a.exe", age=6)])
     check("several games -> sorted by create_time", [g.title for g in res] == ["A", "B"], str(res))
 
+    # arm_time: a game whose earliest process started at or before the arm moment is never new, even when the
+    # baseline missed it
+    pre = fp(80, STEAM + r"\Pre\pre.exe", age=30)
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [pre], arm_time=NOW - 20)
+    check("arm_time: a game started before the arm moment is not reported", res == [], str(res))
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [pre, fp(81, STEAM + r"\Pre\bin\pre_x64.exe", age=5)], arm_time=NOW - 20)
+    check("arm_time: a new process of an install that ran before arm -> still not reported", res == [], str(res))
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [fp(82, STEAM + r"\Post\post.exe", age=10)], arm_time=NOW - 20)
+    check("arm_time: a game started after the arm moment is reported", [g.title for g in res] == ["Post"], str(res))
+    res = scan_once(set(), DIRS, [], NOW, 2.0, [fp(83, STEAM + r"\Edge\edge.exe", age=20)], arm_time=NOW - 20)
+    check("arm_time: started exactly at the arm moment counts as before (like the baseline)", res == [], str(res))
+
+
+def test_failed_snapshot() -> None:
+    section("1b. a failed or empty first snapshot never becomes the baseline")
+    real = game_watch.take_snapshot
+    feed: list = []
+    try:
+        game_watch.take_snapshot = lambda: feed.pop(0) if feed else None  # type: ignore[assignment]
+        alerts: list[GameStart] = []
+        w = GameWatcher(DIRS, on_game=alerts.append, min_age_s=0.0)
+        w._session_ok = lambda pid: True
+        w.arm()
+        arm = w._arm_time
+        running = fp(90, STEAM + r"\Running\running.exe")
+        running["create_time"] = arm - 60.0              # the user was already playing when the engine started
+        feed[:] = [None, []]
+        w._tick()
+        w._tick()
+        check("failed / empty snapshot: no baseline taken, no pass counted", w._seen is None and w.scans == 0,
+              f"seen={w._seen} scans={w.scans}")
+        feed[:] = [[running]]
+        w._tick()
+        check("first good snapshot: the running game is baseline, not new", alerts == [] and w._seen is not None
+              and install_of(running["exe"], DIRS)[0] in w._seen, f"{alerts} {w._seen}")
+        # a partial first snapshot (the game missing) still cannot make it new: its create_time is before arm
+        w.arm()
+        arm = w._arm_time
+        running["create_time"] = arm - 60.0
+        feed[:] = [[fp(91, r"C:\Windows\explorer.exe")], [running]]
+        w._tick()
+        w._tick()
+        check("partial first snapshot: a game started before arm is still not reported", alerts == [],
+              str([g.title for g in alerts]))
+        new = fp(92, STEAM + r"\NewGame\new.exe")
+        new["create_time"] = arm + 0.001
+        time.sleep(0.01)
+        feed[:] = [[running, new]]
+        w._tick()
+        check("...while a game started after arm is", [g.title for g in alerts] == ["NewGame"],
+              str([g.title for g in alerts]))
+    finally:
+        game_watch.take_snapshot = real  # type: ignore[assignment]
+    check("snapshot() keeps returning a list when the enumeration fails",
+          isinstance(game_watch.snapshot(), list))
+
 
 # ----------------------------------------------------------------------------------------- dummy processes
 
@@ -351,7 +407,7 @@ def test_real_scan_cost() -> None:
 def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="  log %(levelname)s %(message)s")
     try:
-        for fn in (test_pure, test_thread_lifecycle, test_real_thread, test_real_scan_cost):
+        for fn in (test_pure, test_failed_snapshot, test_thread_lifecycle, test_real_thread, test_real_scan_cost):
             try:
                 fn()
             except Exception:

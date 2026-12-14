@@ -118,8 +118,9 @@ def _info_of(p) -> dict:
             "proc": p}
 
 
-def snapshot() -> list[dict]:
-    """ONE psutil.process_iter pass -> [{'pid','name','exe','create_time','proc'}]. Never raises per process."""
+def take_snapshot() -> list[dict] | None:
+    """ONE psutil.process_iter pass -> [{'pid','name','exe','create_time','proc'}], or None when the enumeration
+    itself failed (a partial list is never returned: it would make running games look new). Never raises."""
     out: list[dict] = []
     try:
         it = psutil.process_iter(_ITER_ATTRS, ad_value=None)
@@ -130,7 +131,13 @@ def snapshot() -> list[dict]:
                 continue
     except Exception as exc:  # pragma: no cover - psutil enumeration failure
         log.warning("game_watch: process_iter failed: %s", exc)
+        return None
     return out
+
+
+def snapshot() -> list[dict]:
+    """take_snapshot() for callers that treat a failed enumeration like an empty table ([] then)."""
+    return take_snapshot() or []
 
 
 def _game_procs(procs: Iterable, game_dirs: list[str], excl: frozenset[str],
@@ -199,10 +206,13 @@ def baseline_keys(game_dirs: list[str], game_exclude: Iterable[str] = (), before
 def scan_once(baseline_keys: Iterable[str], game_dirs: list[str], game_exclude: Iterable[str],
               now: float, min_age_s: float, procs: Iterable | None = None, *,
               session_ok: Callable[[int], bool] | None = None,
-              pending: list | None = None) -> list[GameStart]:
+              pending: list | None = None, arm_time: float | None = None) -> list[GameStart]:
     """Games to report now: one GameStart per install key not in baseline_keys whose earliest live process
     is at least min_age_s old (now - create_time). Pure for fake procs (dicts with pid/name/exe/create_time
     and optional 'ram_mb' / 'proc').
+
+    * arm_time (wall clock, like create_time): an install whose earliest dated process started at or before it
+      is never reported - it was running before the watch began, whatever the baseline missed.
 
     * procs=None -> one real psutil snapshot, current-session filter by default.
     * Fake procs -> no session filter unless session_ok is given.
@@ -227,6 +237,8 @@ def scan_once(baseline_keys: Iterable[str], game_dirs: list[str], game_exclude: 
         dated = [(float(i["create_time"]), i, t) for i, t in members if i.get("create_time") is not None]
         if not dated:
             continue
+        if arm_time is not None and min(d[0] for d in dated) <= arm_time:
+            continue                                       # started before the arm moment: never a new game
         old = [(ct, i, t) for ct, i, t in dated if now - ct >= min_age_s]
         if not old:
             if pending is not None:
@@ -413,7 +425,12 @@ class GameWatcher:
         if not games_on and co is None:
             return 0.0
         t0 = time.perf_counter()
-        procs = snapshot()
+        procs = take_snapshot()
+        if not procs:
+            # A failed or empty process table is no observation: a baseline taken from it would make every game
+            # already running look new on the next pass, and the memory check would baseline without the engine.
+            log.debug("game_watch: process snapshot failed or empty; pass skipped")
+            return self.interval_s
         if co is not None:
             try:
                 co.begin(procs, time.time())            # groups apps; re-claims games inside apps it reported
@@ -431,7 +448,7 @@ class GameWatcher:
                     self._seen = seen
                 log.info("game_watch: baseline %d game install(s)", len(seen))
             found = scan_once(seen, self.game_dirs, self.game_exclude, time.time(), self.min_age_s, procs,
-                              session_ok=self._session_ok, pending=pending)
+                              session_ok=self._session_ok, pending=pending, arm_time=arm_time)
             for g in found:
                 key = install_of(g.exe, self.game_dirs)
                 with self._lock:
