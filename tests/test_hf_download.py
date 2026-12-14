@@ -780,6 +780,66 @@ def test_download_data():
     check("stop already set -> cancelled, part untouched",
           expect_err("cancelled", hf.download, lst, f, d, stop_evt=stop2)[0] and os.path.getsize(part) == n)
 
+    # Cancel while the read waits on a stalled connection: it ends within about a second, not after the stall
+    # timeout (30 s) or the server's next chunk (8 s here)
+    serve_file(f, chunk=8192, chunk_sleep=8)
+    d3 = newdir("stalled")
+    stop3 = threading.Event()
+    out: dict = {}
+
+    def run_stalled():
+        try:
+            out["r"] = hf.download(lst, f, d3, stop_evt=stop3, timeout=30)
+        except HfError as exc:
+            out["e"] = exc
+    th = threading.Thread(target=run_stalled, daemon=True)
+    th.start()
+    part3 = os.path.join(d3, NAME + ".part")
+    t_end = time.monotonic() + 10
+    while time.monotonic() < t_end and not (os.path.exists(part3) and os.path.getsize(part3) >= 8192):
+        time.sleep(0.05)
+    check("stalled: the first chunk arrived", os.path.exists(part3) and os.path.getsize(part3) >= 8192)
+    time.sleep(0.6)                                   # the reader is now blocked waiting for the next chunk
+    t0 = time.monotonic()
+    stop3.set()
+    th.join(6)
+    el = time.monotonic() - t0
+    check("stalled: Cancel ends the blocked read within ~1 s, as 'cancelled'",
+          not th.is_alive() and el < 2.0 and getattr(out.get("e"), "kind", "") == "cancelled",
+          f"{el:.2f}s {out!r}")
+    check("stalled: the part and its note are kept for a resume",
+          entries(d3) == {NAME + ".part", NAME + ".part.json"} and hf.pending_part(d3, f, lst) > 0, repr(entries(d3)))
+
+    # the stall limit still holds while waiting in slices: no byte for `timeout` s -> network error, part kept
+    serve_file(f, chunk=8192, chunk_sleep=8)
+    d4 = newdir("stall")
+    t0 = time.monotonic()
+    ok, e = expect_err("network", hf.download, lst, f, d4, stop_evt=threading.Event(), timeout=1.0)
+    el = time.monotonic() - t0
+    check("stall: no byte for the stall timeout ends the download (network, 'stopped answering'), part kept",
+          ok and "stopped answering" in e and el < 4.0 and NAME + ".part" in entries(d4), f"{e} {el:.2f}s")
+
+    gib = 1024 ** 3
+    check("deadline_for grows with the size: base for 0, ~6.6 h for 1 GiB, ~23 h for 30 GiB",
+          hf.deadline_for(0) == hf.DEADLINE_BASE_S == 6 * 3600
+          and abs(hf.deadline_for(gib) - (6 * 3600 + gib / (512 * 1024))) < 1e-6
+          and 22 * 3600 < hf.deadline_for(30 * gib) < 24 * 3600
+          and hf.deadline_for(100 * gib) > hf.deadline_for(30 * gib), repr(hf.deadline_for(30 * gib) / 3600))
+    seen_d: list[float] = []
+    real_fn = hf._deadline_fn
+
+    def rec_deadline(deadline, message):
+        seen_d.append(deadline - time.monotonic())
+        return real_fn(deadline, message)
+    hf._deadline_fn = rec_deadline
+    try:
+        serve_file(f)
+        no_raise(hf.download, lst, f, newdir("deadline-default"))
+    finally:
+        hf._deadline_fn = real_fn
+    check("download without deadline_s uses deadline_for(size)",
+          len(seen_d) == 1 and abs(seen_d[0] - hf.deadline_for(f.size)) < 5, repr(seen_d))
+
     serve_file(f, chunk=8192, chunk_sleep=0.05)
     d2 = newdir("deadline")
     pcalls: list[float] = []

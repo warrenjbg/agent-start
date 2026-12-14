@@ -18,8 +18,9 @@ the disk); parse_repo(), url_allowed(), pending_part(), free_space() and space_o
     present) must equal the listed size / sha256.
   * Files are written only inside dest_dir (an existing folder on a local fixed drive) as <name>.part plus a small
     <name>.part.json sidecar, hashed while streaming, and renamed to <name> only after size and sha256 match the
-    listing. An existing <name> is never overwritten. One download at a time per process. An overall deadline and
-    a stop event are honoured between chunks.
+    listing. An existing <name> is never overwritten. One download at a time per process. A stall timeout (no
+    byte for `timeout` s) and an overall deadline that grows with the file size (deadline_for) end a download; a
+    stop event cancels it between chunks, and within about CANCEL_POLL_S while a read waits on a stalled line.
   * Ownership: other programs (browsers) also name unfinished downloads NAME.part, so a <name>.part is this app's
     only when its sidecar carries the app mark AND the part's identity (file index, volume, creation time) that
     was recorded right after the app created it, and the file there now has that identity. Only such a part is
@@ -44,7 +45,9 @@ import logging
 import math
 import os
 import re
+import select
 import shutil
+import socket
 import ssl
 import stat
 import threading
@@ -70,6 +73,11 @@ LIST_DEADLINE_S = 60.0                    # overall cap for one listing (connect
 NET_CHUNK = 256 * 1024
 HASH_CHUNK = 1024 * 1024
 PROGRESS_INTERVAL_S = 0.1                 # progress callback at most ~10 times a second
+CANCEL_POLL_S = 0.25                      # Cancel ends a read blocked on a stalled connection within about this
+# The overall cap of one download (the stall timeout - no byte for `timeout` seconds - is separate): a base plus the
+# time the file takes at a slow but usable rate, so a big file on a slow line is not cut off. 30 GiB: about 23 h.
+DEADLINE_BASE_S = 6 * 3600.0
+DEADLINE_MIN_RATE_BPS = 512 * 1024        # 4 Mbit/s
 MAX_INPUT_CHARS = 2048                    # parse_repo input
 MAX_PATH_CHARS = 512                      # repo-relative file path
 MAX_NAME_CHARS = 200                      # one path segment (room for '.part.json' + the note's temp suffix)
@@ -247,6 +255,36 @@ def _set_sock_timeout(resp: Any, t: float) -> None:
         resp.fp.raw._sock.settimeout(max(0.05, t))
     except Exception:  # noqa: BLE001
         pass
+
+
+def _raw_sock(resp: Any) -> Any:
+    try:
+        sock = resp.fp.raw._sock
+    except Exception:  # noqa: BLE001
+        return None
+    return sock if isinstance(sock, socket.socket) else None
+
+
+def _data_waiting(resp: Any, sock: Any) -> bool:
+    """Can the next read return at once? True when TLS holds decrypted bytes, or when the response's buffer holds
+    bytes or one NON-blocking read finds some (peek with the socket's timeout at 0: a 'would block' is not a
+    timeout, so the socket stays usable - socket.SocketIO refuses every read after a real timeout). False when
+    nothing is there yet."""
+    if isinstance(sock, ssl.SSLSocket) and sock.pending():
+        return True
+    old = sock.gettimeout()
+    try:
+        sock.settimeout(0.0)
+        return bool(resp.fp.peek(1))
+    except (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
+        return False
+    except OSError:
+        return True                              # let the real read report it
+    finally:
+        try:
+            sock.settimeout(old)
+        except OSError:
+            pass
 
 
 def _read_some(resp: Any, n: int) -> bytes:
@@ -979,10 +1017,12 @@ def _disk_error(what: str, e: OSError) -> HfError:
 
 def download(listing: RepoListing, file: HfFile, dest_dir: str, *,
              progress: Callable[[int, int], None] | None = None, stop_evt: threading.Event | None = None,
-             timeout: float = 30.0, deadline_s: float = 6 * 3600.0) -> str:
+             timeout: float = 30.0, deadline_s: float | None = None) -> str:
     """Download `file` of `listing` (pinned to listing.commit) into dest_dir and return the final path.
     Blocking: call from a worker thread. progress(done_bytes, total_bytes) is called from that thread at most ~10
-    times a second (also while a kept .part is re-hashed). Setting stop_evt cancels between chunks. Raises HfError;
+    times a second (also while a kept .part is re-hashed). Setting stop_evt cancels: between chunks, and within
+    about CANCEL_POLL_S while a read waits on a stalled connection. timeout: the stall limit (no byte for that
+    long). deadline_s: the overall limit; None (the default) = deadline_for(file.size). Raises HfError;
     on 'cancelled', 'timeout' and network errors the .part and its sidecar are kept for a resume, on a size or
     sha256 mismatch they are deleted."""
     if not _download_lock.acquire(blocking=False):
@@ -999,11 +1039,18 @@ def download(listing: RepoListing, file: HfFile, dest_dir: str, *,
         _download_lock.release()
 
 
+def deadline_for(size: int) -> float:
+    """The default overall time limit of one download, in seconds: DEADLINE_BASE_S plus the file's time at
+    DEADLINE_MIN_RATE_BPS (a slow but usable line), so it grows with the file (1 GiB: about 6.6 h, 30 GiB: about
+    23 h). A cancelled or timed-out download keeps its part, so a later start resumes."""
+    return DEADLINE_BASE_S + max(0, int(size)) / DEADLINE_MIN_RATE_BPS
+
+
 def _download(listing: RepoListing, file: HfFile, dest_dir: str, progress: Callable[[int, int], None] | None,
-              stop_evt: threading.Event | None, timeout: float, deadline_s: float) -> str:
+              stop_evt: threading.Event | None, timeout: float, deadline_s: float | None) -> str:
     listing, file = _check_inputs(listing, file)
     t = _timeout_value(timeout)
-    d = _timeout_value(deadline_s)
+    d = _timeout_value(deadline_for(file.size) if deadline_s is None else deadline_s)
     left = _deadline_fn(time.monotonic() + d, "The download took too long and was stopped." + _KEPT)
     dest_real, final, part, side = _targets(dest_dir, file)
     if os.path.lexists(final):
@@ -1277,6 +1324,30 @@ class _Job:
             _unlink(self.side)
             raise _disk_error("write the download notes", e) from None
 
+    def _wait_for_data(self, resp: Any) -> None:
+        """Before a read: wait until it can return at once, in slices of CANCEL_POLL_S (select on the socket),
+        checking the stop event and the deadline in between, so Cancel works on a stalled connection. No data for
+        the stall timeout: HfError('network'), the part kept. Without a socket to watch (or no stop event) the
+        read itself waits, under the stall timeout, as before."""
+        sock = _raw_sock(resp)
+        if sock is None or self.stop_evt is None:
+            return
+        stall_end = time.monotonic() + self.timeout
+        while True:
+            _stop_check(self.stop_evt)
+            left = self.left()
+            if _data_waiting(resp, sock):
+                return
+            wait = min(CANCEL_POLL_S, left, stall_end - time.monotonic())
+            if wait <= 0:
+                raise HfError("network", "The download server stopped answering." + _KEPT)
+            try:
+                readable, _, _ = select.select([sock], [], [], wait)
+            except (OSError, ValueError):
+                return                           # closed under us: let the read report it
+            if readable:
+                return
+
     def _stream(self, resp: Any, offset: int, hasher: Any) -> int:
         assert self.fd is not None
         size = self.file.size
@@ -1284,10 +1355,12 @@ class _Job:
         self.rep(done)
         while True:
             _stop_check(self.stop_evt)
-            _set_sock_timeout(resp, min(self.timeout, self.left()))
+            self._wait_for_data(resp)
+            _set_sock_timeout(resp, min(self.timeout, self.left()))   # the stall timeout: no byte for this long
             try:
                 chunk = _read_some(resp, NET_CHUNK)
             except Exception as e:  # noqa: BLE001  socket timeout, IncompleteRead, reset...
+                _stop_check(self.stop_evt)
                 self.left()
                 raise _net_error(e, "file") from None
             if not chunk:
