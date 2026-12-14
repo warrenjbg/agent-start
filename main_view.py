@@ -448,17 +448,24 @@ class AppView:
             parts.append(f"last reply {series[-1]:.0f} tok/s")
         return " · ".join(parts)
 
+    def _context_fresh(self) -> bool:
+        """The context figures may be shown: serving, and the last metrics poll succeeded (a stale reading - and its
+        red level - must not hold the detail line open)."""
+        # TODO(merge): use shared helper
+        return self.state_name == ACTIVE and getattr(self, "_metrics_fails", 0) == 0
+
     def _context_readout(self) -> str | None:
-        """'Context: 513K / 1M (49%)' while the engine reports its window and the context it holds, else None."""
+        """'Context: 513K / 1M (49%)' while the engine reports its window and the context it holds and the last
+        poll succeeded, else None."""
         m = getattr(self, "metrics", None)
-        ro = m.context_readout() if m is not None else None
+        ro = m.context_readout() if m is not None and self._context_fresh() else None
         return _ctx_readout(*ro) if ro else None
 
     def _context_color(self) -> str | None:
         """The context indicator's warning colour for the detail line: amber from 60% of the window, red above
         80% (the engine rejects prompt + max_tokens before 100%); None while normal or unknown."""
         m = getattr(self, "metrics", None)
-        ro = m.context_readout() if m is not None else None
+        ro = m.context_readout() if m is not None and self._context_fresh() else None
         if not ro:
             return None
         level = _ctx_level(ro[0] / ro[1])
