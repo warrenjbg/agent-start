@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use agent_start_core::config_store;
 use agent_start_core::detector::App;
 use agent_start_core::engines::get_engine;
+use agent_start_core::idle_watch::{self, IdleWatch};
 use agent_start_core::ram_plan::{self, RamPlan};
 use agent_start_core::sweep::{LaunchRecord, Seen, classify, launch_plan, remember, select};
 use agent_start_core::metrics_store::{MAX_REQUESTS, MetricsSample, MetricsStore, StrataPoller, WarnLimiter};
@@ -91,6 +92,13 @@ pub struct EngineCtl {
     /// (pid, create time) of apps this app started again: the detector offers them again (released set)
     relaunched: Arc<Mutex<Vec<(u32, f64)>>>,
     cfg: serde_json::Value,
+    /// idle auto-off: the minutes chosen in the Python app's settings (state.json idle_off_min; 0 = never), and
+    /// the idle time of this serving run
+    idle_minutes: i64,
+    idle: IdleWatch,
+    t0: Instant,
+    /// the next stop does not reopen (an idle auto-off: nobody is at the PC); the records are kept
+    skip_reopen_once: bool,
 }
 
 impl EngineCtl {
@@ -137,6 +145,10 @@ impl EngineCtl {
             reopen_after: true,
             relaunched: Arc::new(Mutex::new(Vec::new())),
             cfg: cfg_copy,
+            idle_minutes: idle_choice(&home.join("state.json")),
+            idle: IdleWatch::new(),
+            t0: Instant::now(),
+            skip_reopen_once: false,
         }
     }
 
@@ -228,6 +240,9 @@ impl EngineCtl {
 
     /// After Turn off: start again what the last sweep closed (not games; never twice), one per second.
     fn reopen(&mut self) {
+        if std::mem::take(&mut self.skip_reopen_once) {
+            return;
+        }
         let records = std::mem::take(&mut self.records);
         if records.is_empty() || !self.reopen_after {
             return;
@@ -272,6 +287,7 @@ impl EngineCtl {
 
     /// A new run is serving (our start, or an engine found running): fresh history, fresh poll counters.
     fn new_run(&mut self) {
+        self.idle.reset();
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.metrics.reset();
         self.metrics_fails = 0;
@@ -432,9 +448,9 @@ impl EngineCtl {
                     }
                     // the window's figures first; nothing optional runs here yet (usage history, GPU fit: not
                     // ported), so nothing can cost the sample
-                    match sample {
+                    match &sample {
                         Some(s) => {
-                            self.metrics.ingest(Some(&s), None);
+                            self.metrics.ingest(Some(s), None);
                             self.metrics_fails = 0;
                         }
                         None => {
@@ -442,6 +458,8 @@ impl EngineCtl {
                             self.metrics.clear_live();
                         }
                     }
+                    // then the idle auto-off (it acts only through the normal, safe Turn off)
+                    self.idle_check(sample.as_ref());
                 }
                 Ev::StartFailed(e) => {
                     self.ui = Ui::Idle;
@@ -496,6 +514,55 @@ impl EngineCtl {
             }
         }
     }
+}
+
+impl EngineCtl {
+    /// Every poll while serving (main._idle_check): count idle time; turn off once the chosen time is up. Anything
+    /// unknown (no answer, no live state) counts as activity.
+    fn idle_check(&mut self, sample: Option<&MetricsSample>) {
+        let live = sample.and_then(|s| s.live.as_ref());
+        let known = live.is_some_and(|l| l.state.is_some()) && self.metrics_fails == 0;
+        let busy = known
+            && (live.is_some_and(|l| l.state.as_deref() != Some("idle") || l.queued != 0)
+                || self.metrics.activity().is_some());
+        let ids: Vec<&str> = sample.map(|s| s.requests.iter().map(|r| r.key.as_str()).collect()).unwrap_or_default();
+        let now = self.t0.elapsed().as_secs_f64();
+        if self.idle.observe(Some(now), self.idle_minutes, known, busy, ids) {
+            self.idle_off();
+        }
+    }
+
+    /// The idle time is up: the normal Turn off (not forced), not while a reply runs or the list is open. Nobody is
+    /// at the PC, so the apps closed for the engine are not started again by this stop.
+    fn idle_off(&mut self) {
+        let running = self.metrics.activity().is_some();
+        if self.ui != Ui::Serving || self.metrics_fails != 0 || running || self.sweep.is_some() {
+            return;
+        }
+        let Some(m) = self.mgr.clone() else { return };
+        let name = self.name.clone();
+        let span = idle_watch::span(self.idle_minutes);
+        let closed = !self.records.is_empty();
+        let tail = if closed { format!(" The apps closed for {name} were not reopened.") } else { String::new() };
+        m.set_next_toast(&format!("{name} turned off"), &format!("No requests for {span} · freed {{freed}}.{tail}"));
+        self.skip_reopen_once = true;
+        self.idle.reset();
+        let tx = self.tx.clone();
+        if m.stop_endpoint(Box::new(move |r| {
+            let _ = tx.send(Ev::Stopped(r));
+        }), false)
+        {
+            self.ui = Ui::Stopping;
+            self.note = Some(format!("No requests for {span}: turning {name} off"));
+        }
+    }
+}
+
+/// state.json's idle_off_min (the Python app's Settings choice), read once; 0 (never) when missing or odd.
+fn idle_choice(path: &Path) -> i64 {
+    let Ok(bytes) = std::fs::read(path) else { return 0 };
+    let Some(state) = agent_start_core::strata_tuning::parse_run_config(&bytes) else { return 0 };
+    state.get(idle_watch::STATE_KEY).map_or(0, |v| idle_watch::parse(&v.to_serde()))
 }
 
 /// What a worker thread may use: the supervisor, the config, the channel back, the released set.
