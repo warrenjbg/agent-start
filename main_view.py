@@ -32,6 +32,7 @@ import theme as T
 from app_consts import (ACTIVE, ERROR, HEIGHT_EXPANDED, IDLE, MEM_CARD_H, PANELS, STARTING, STATS_GAP, STATS_MS,
                         STOPPING, WIDTH)
 from graphs import BarGraph, ContextGauge, LineGraph, MemGauge, StatRow, fmt_rate
+from metrics_store import context_visible
 from text_util import context_level as _ctx_level, context_readout as _ctx_readout
 from text_util import fmt_tokens as _fmt_tokens, short as _short
 
@@ -443,7 +444,7 @@ class AppView:
             self._set_pending_line(None)
         if st != getattr(self, "_launchers_state", None) and st in (IDLE, ACTIVE):
             self._launchers_state = st
-            self._refresh_launchers()            # the ✓ / tray submenu follow a switch made while serving
+            self._refresh_launchers(wait=False)  # the ✓ / tray submenu follow a switch made while serving
         # watch from Turn on (a game started during the load alerts once Strata is ready)
         self.watch.arm_games(st in (STARTING, ACTIVE))
         self.watch.arm_memory(st == ACTIVE and self.loaded is True)
@@ -568,8 +569,7 @@ class AppView:
     def _context_fresh(self) -> bool:
         """The context figures may be shown: serving, and the last metrics poll succeeded (a stale reading - and its
         red level - must not hold the detail line open)."""
-        # TODO(merge): use shared helper
-        return self.state_name == ACTIVE and getattr(self, "_metrics_fails", 0) == 0
+        return context_visible(self.state_name, getattr(self, "_metrics_fails", 0))
 
     def _context_readout(self) -> str | None:
         """'Context: 513K / 1M (49%)' while the engine reports its window and the context it holds and the last
