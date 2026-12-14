@@ -490,6 +490,43 @@ def test_launcher_save_is_one_locked_update() -> None:
         app.destroy()
 
 
+def test_not_a_game_button() -> None:
+    """The game toast's "Not a game" button (agentstart://not-game): a fresh alert's exe goes on the not-a-game list,
+    live and in config.json (one config_store.update on a worker); a stale one only opens the window."""
+    app, det, ep = U.new_app()
+    calls: list = []
+    had = hasattr(config_store, "update")
+    real_update = getattr(config_store, "update", None)
+
+    def update(fn, **k):
+        disk = {"game_exclude": ["Other.exe"], "port": 1}
+        fn(disk)
+        calls.append((disk, threading.current_thread().name))
+        return disk
+    config_store.update = update
+    try:
+        U.to_active(app, ep)
+        app.cfg["game_exclude"] = []
+        app.watch.game_alert = (time.monotonic(), app._start_token, "ModTool", "game", "ModTool.exe")
+        app.not_game_requested()
+        check(app.cfg["game_exclude"] == ["ModTool.exe"] and app.watch.game_alert is None,
+              f"live list has it, the alert is dropped ({app.cfg['game_exclude']})")
+        check(U.pump_until(app, lambda: bool(calls), 3.0) and calls[0][1] != "MainThread"
+              and calls[0][0] == {"game_exclude": ["Other.exe", "ModTool.exe"], "port": 1},
+              f"saved on a worker, added to what is on disk ({calls})")
+        check("ModTool" in U.status(app) and "not treated as a game" in U.status(app), f"said so ({U.status(app)!r})")
+        app.watch.game_alert = (time.monotonic(), app._start_token + 9, "Doom", "game", "Doom.exe")
+        app.not_game_requested()
+        U.pump(app, 0.3)
+        check(len(calls) == 1 and "Doom.exe" not in app.cfg["game_exclude"], "another session's toast: nothing")
+    finally:
+        if had:
+            config_store.update = real_update
+        else:
+            del config_store.update
+        app.destroy()
+
+
 # ------------------------------------------------------------------------------------------------ sweep dialog
 def test_sweep_dialog_clicks() -> None:
     app, det, ep = U.new_app()
@@ -523,7 +560,7 @@ def run() -> int:
               test_switch_waits_for_pending_stop, test_switch_restarts_after_reopen,
               test_reopen_keeps_what_was_not_started, test_turn_on_stops_reopen,
               test_system_reads_off_the_tk_thread, test_cancel_start_waits_for_the_arm,
-              test_dialog_does_not_hide_a_dead_engine, test_launcher_save_is_one_locked_update,
+              test_dialog_does_not_hide_a_dead_engine, test_launcher_save_is_one_locked_update, test_not_a_game_button,
               test_sweep_dialog_clicks):
         print(f"-- {t.__name__}")
         try:

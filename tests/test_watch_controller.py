@@ -260,8 +260,39 @@ def t_queued() -> None:
         wc.time = real_time  # type: ignore[assignment]
 
 
+def t_not_game() -> None:
+    """The game toast's "Not a game" button: the alert carries the exe; take_not_game hands it over once, only for a
+    fresh alert of this serving session."""
+    import time as _t
+    c, h = make("ask")
+    shown: list = []
+    c.host.show_window = lambda: shown.append(1)
+    c.on_game_started("ModTool", 120.0, game("ModTool", 120.0, exe=r"C:\Steam\steamapps\common\Mod\ModTool.exe"))
+    check(len(h.toasts) == 1 and h.toasts[0][2] == [("Turn off Strata", "agentstart://game-off"),
+                                                    ("Not a game", "agentstart://not-game")],
+          "ask: the game toast has a Not a game button", str(h.toasts))
+    check(c.game_alert is not None and c.game_alert[3:] == ("game", "ModTool.exe"), "the alert carries the exe",
+          str(c.game_alert))
+    check(c.take_not_game() == "ModTool.exe" and c.game_alert is None and not shown, "the button: the exe, alert dropped")
+    check(c.take_not_game() is None and shown == [1], "a second press: nothing, the window opens")
+    c.on_game_started("ModTool", 120.0, game("ModTool", 120.0))
+    h.token = 2
+    check(c.take_not_game() is None and c.game_alert is not None, "another serving session's toast: nothing")
+    h.token = 1
+    c.game_alert = (_t.monotonic() - wc.GAME_ALERT_VALID_S - 1, 1, "ModTool", "game", "ModTool.exe")
+    check(c.take_not_game() is None, "an old toast: nothing")
+    c, h = make("ask")
+    c.on_game_started("Hades", 1.0)
+    check(h.toasts and h.toasts[-1][2] == [("Turn off Strata", "agentstart://game-off")]
+          and c.take_not_game() is None, "no exe known (older callers): no Not a game button", str(h.toasts))
+    c, h = make("ask", "ask")
+    c.on_memory_app("Chrome", 9000.0)
+    check(h.toasts and all("not-game" not in u for _l, u in h.toasts[-1][2]) and c.take_not_game() is None,
+          "the memory toast has no Not a game button", str(h.toasts))
+
+
 def main() -> int:
-    for fn in (t_small_game, t_queued):
+    for fn in (t_small_game, t_queued, t_not_game):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

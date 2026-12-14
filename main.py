@@ -167,8 +167,8 @@ def _protocol_registered() -> bool:
 
 
 def parse_protocol(argv: list[str]) -> str | None:
-    """The action of an agentstart:// argument: 'game-off', 'resume-on', 'show' (any other agentstart: URL), or
-    None."""
+    """The action of an agentstart:// argument: 'game-off', 'resume-on', 'not-game', 'show' (any other agentstart:
+    URL), or None."""
     from urllib.parse import urlsplit
     for a in argv:
         if not str(a).lower().startswith(PROTOCOL + ":"):
@@ -178,7 +178,7 @@ def parse_protocol(argv: list[str]) -> str | None:
         except ValueError:
             return "show"
         verb = (u.netloc or u.path.lstrip("/")).strip("/").lower()
-        if u.scheme.lower() == PROTOCOL and verb in ("game-off", "resume-on") and not u.query:
+        if u.scheme.lower() == PROTOCOL and verb in _PROTOCOL_EVENTS and not u.query:
             return verb
         return "show"
     return None
@@ -224,6 +224,14 @@ def _reopen_clicked(recs: list, post: Callable, done: Callable) -> None:
     except Exception:  # noqa: BLE001
         log.debug("clear_pending failed", exc_info=True)
     post(done, results, [])
+
+
+def _logged(what: str, fn: Callable, *args) -> None:
+    """Worker: fn(*args); an exception is logged (a worker thread has nowhere else to report it)."""
+    try:
+        fn(*args)
+    except Exception:  # noqa: BLE001
+        log.exception("%s failed", what)
 
 
 def _launcher_list(eng: Any, cfg: dict, found: Any) -> tuple[list[tuple[str, str]], dict]:
@@ -367,8 +375,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._reopen_pref = bool(saved.get("reopen_after", True))
         self._reopen_this = False                # this start's choice (read from the sweep dialog)
         self._reopen_offer: list = []            # records offered as a one-click "Reopen …" line while idle
-        self._reopen_pending: bool | None = None  # apps closed for the engine wait in state.json (kept here, so
-                                                 # the Tk thread never reads the file; None until the start-up read)
+        self._reopen_pending: bool | None = None  # apps wait in state.json (the Tk thread never reads it); None: unread
         self._reopening = False
         self._reopen_stop = threading.Event()    # per reopen run: Turn on / exit stop it before its next app
         # Safe Turn off / model switch while Strata answers a request
@@ -537,7 +544,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
     def _reopen_worker(self, auto_reopen: bool = True) -> None:
         """Worker, after Turn off: relaunch the auto apps one by one; games stay pending as a one-click offer.
         auto_reopen False (Settings switch off): nothing starts by itself; every app is offered as one click.
-        Turn on (or Quit) sets this run's stop event: the apps not started by then stay pending (see below)."""
+        Turn on / Quit set this run's stop event: what has not started by then stays pending."""
         stop = self._reopen_stop
         try:
             records = reopen.load_pending()
@@ -558,8 +565,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                 return
             results = reopen.reopen(records, stagger_s=REOPEN_STAGGER_S, stop_evt=stop,
                                     on_progress=lambda d, t, n: self.post(self._reopen_progress, d, t, n))
-            # interrupted (Turn on, Quit, a restart): what was not started yet stays pending - reopened after the
-            # next Turn off, or offered at the next start - instead of being dropped from the file
+            # interrupted (Turn on, Quit, a restart): what was not started yet stays pending, not dropped
             keep = reopen.not_started(auto, results) + list(manual)
             if keep:
                 reopen.save_pending(keep)
@@ -1147,8 +1153,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
                 self.open_settings(found=self._found_strata)     # nothing to start yet and nothing to pick from
             return
         if self._reopening:
-            # The apps closed for the engine are still being reopened: they would take back the RAM this load
-            # needs. Stop before the next one; the rest stay pending and are reopened after the next Turn off.
+            # still reopening the closed apps (they would take back this load's RAM): the rest stay pending
             self._reopen_stop.set()
             log.info("Turn on: reopening the closed apps stops here; the rest stay pending")
         self._sweep_note = ""
@@ -1174,8 +1179,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._scan_or_start(token, skip_sweep)
 
     def _scan_or_start(self, token: int, skip_sweep: bool, info: Any = None, held: bool | None = None) -> None:
-        """Turn on, once a pending launcher was checked (info, held: the worker's answer): apply it if the old
-        engine no longer holds its port, then scan for apps to close (or start at once with skip_sweep)."""
+        """Turn on, after the pending-launcher check (info, held): apply it if its port is free, then scan / start."""
         if not self._token_live(token):
             return
         if info is not None and held is False and self._pending_launcher is info:
@@ -1408,8 +1412,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             self._start_token += 1
             self._start_phase = None
             if self._dialog_open() and isinstance(self.dialog, SweepDialog):
-                # never closed in its first 0.4 s (closing a CTkToplevel still being set up can crash Tk): then
-                # it closes once armed; its late answer finds the bumped token and does nothing
+                # not closed in its first 0.4 s (that can crash Tk); its late answer finds the bumped token
                 dlg = self.dialog
                 wait = float(getattr(dlg, "_armed_at", 0.0)) - time.monotonic()
                 if wait > 0:
@@ -1587,9 +1590,8 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         return out
 
     def _refresh_launchers(self, wait: bool = True) -> None:
-        """The model menu's list; shows the switch button for two or more launchers. wait=True lists now, on the
-        Tk thread (opening the menu, tests); wait=False parses the launcher files on a worker - every automatic
-        refresh - and only the newest request's answer is used."""
+        """The model menu's list; the switch button for two or more launchers. wait=True: now, on the Tk thread
+        (opening the menu, tests); wait=False (every automatic refresh): on a worker, only the newest answer used."""
         self._launchers_seq = getattr(self, "_launchers_seq", 0) + 1
         if not wait:
             seq, eng, cfg, found = self._launchers_seq, self.engine, dict(self.cfg), self._found_strata
@@ -1913,8 +1915,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._request_preview()
 
     def _ask_adopt_found(self, info: Any) -> None:
-        """A launcher the search found by itself (Found.auto_found) is used only after a yes to a question naming its
-        folder, .bat and interpreter, and vet_launcher() passing again on a worker (files may have changed since)."""
+        """A launcher the search found (Found.auto_found): ask (folder, .bat, interpreter), vet again, then save."""
         exe = (list(getattr(info, "argv", None) or []) or ["?"])[0]
         msg = (f"Agent Start found {self.engine.name} on this PC:\n{getattr(info, 'strata_dir', '')}\n\n"
                f"Use it? Turn on would start\n{exe}\nas {info.file_name} in that folder says.")
@@ -1942,7 +1943,6 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             return
         if info is None:
             log.warning("found %s not used: %s", self.engine.name, err)
-            self._note_until = 0.0
             self._set_note(f"{self.engine.name} not set up\n{_short(err or 'the launcher could not be checked', 60)}")
             self._request_preview()
         elif self.state_name == IDLE and self._pending_launcher is None and not self.engine.is_configured(self.cfg):
@@ -1964,6 +1964,17 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
     def resume_on_requested(self) -> None:
         """agentstart://resume-on (the "closed" toast's button, via a second launch)."""
         self.watch.resume_on_requested()
+
+    def not_game_requested(self) -> None:
+        """agentstart://not-game (the game toast's "Not a game" button): that alert's exe goes on the not-a-game list,
+        live (game_watch reads it on its next pass) and in config.json; the alert is dropped. Fresh alerts only."""
+        if exe := self.watch.take_not_game():
+            import game_watch
+            add = lambda d: d.update(game_exclude=game_watch.exclude_add(d, exe)["game_exclude"])  # noqa: E731
+            add(self.cfg)
+            log.info("not a game: %s (the toast's button)", exe)    # config_store.update: from the storage branch
+            self._run_worker("hc-not-game", _logged, "saving the not-a-game list", config_store.update, add)
+            self._set_note(f"{_short(exe, 30)} is not treated as a game any more")
 
     def _game_blocked(self) -> bool:
         return self._box_open or self.updates.updating or self._dialog_open()
@@ -2273,8 +2284,8 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         self._request_preview()
 
     def save_launcher(self, info: Any, done: Callable[[str | None], None]) -> None:
-        """Persist the chosen launcher to config.json on a worker, then apply it (now, or at the next start). The
-        worker also asks whether the engine still holds the old port (system-wide: never on the Tk thread)."""
+        """Persist the chosen launcher to config.json, then apply it (now / at the next start); the worker also asks
+        whether the engine still holds the old port."""
         seq = self._state_seq
 
         def work() -> None:
@@ -2313,9 +2324,8 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             self._set_note(warn)
 
     def _launcher_port_held(self) -> bool | None:
-        """Worker (a port probe and a system-wide process scan): does OUR engine still hold the old launcher's
-        port? Only Strata's own hold counts: a foreign program on it (ERROR "port held by X") must not block the
-        switch forever, the new launcher may well use another port (review finding, v1.1). None: cannot tell."""
+        """Worker (a port probe, a process scan): does OUR engine still hold the old launcher's port? A foreign
+        program on it must not block the switch forever (review finding, v1.1). None: cannot tell."""
         try:
             return bool(self.endpoint.is_running() and self.endpoint.protected_pids())
         except Exception:  # noqa: BLE001
@@ -2323,8 +2333,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
             return None
 
     def _check_pending_launcher(self) -> None:
-        """IDLE / ERROR with a launcher waiting: ask _launcher_port_held on a worker; the answer is used only if the
-        state and the pending launcher are still the ones it was asked for."""
+        """IDLE / ERROR with a launcher waiting: _launcher_port_held on a worker; a stale answer is dropped."""
         info, seq = self._pending_launcher, self._state_seq
         if info is None or self.state_name not in (IDLE, ERROR):
             return
@@ -2341,9 +2350,7 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
 
         The endpoint manager reads port / endpoint_url / strata_dir live from this dict; changing them under a
         running server would make OFF look at the wrong port. So: IDLE/ERROR and nothing listening, else wait.
-        held / checked: _launcher_port_held's answer from a worker; unchecked, it is asked here (blocking - the app
-        itself always asks on a worker).
-        """
+        held / checked: _launcher_port_held's answer from a worker (unchecked: asked here, blocking; tests only)."""
         info = self._pending_launcher
         if info is None or self.state_name not in (IDLE, ERROR):
             return False
@@ -2544,7 +2551,8 @@ _EVENTS: list = []                               # the named events below, creat
 SHOW_EVENT = "AgentStart.Show"                   # a second launch sets it: the running app shows its window
 GAME_OFF_EVENT = "AgentStart.GameOff"            # agentstart://game-off (toast button): turn Strata off for a game
 RESUME_ON_EVENT = "AgentStart.ResumeOn"          # agentstart://resume-on (toast button): turn it back on
-_PROTOCOL_EVENTS = {"game-off": GAME_OFF_EVENT, "resume-on": RESUME_ON_EVENT}
+NOT_GAME_EVENT = "AgentStart.NotGame"            # agentstart://not-game (toast button): that program is not a game
+_PROTOCOL_EVENTS = {"game-off": GAME_OFF_EVENT, "resume-on": RESUME_ON_EVENT, "not-game": NOT_GAME_EVENT}
 
 
 def _selftest() -> int:
@@ -2606,22 +2614,17 @@ def _watch_show_event(app: "AgentStartApp") -> None:
     from the tray (FindWindow + ShowWindow from outside would leave Tk thinking it is still withdrawn)."""
     import win32event
     try:
-        ev = win32event.CreateEvent(None, False, False, SHOW_EVENT)
-        game = win32event.CreateEvent(None, False, False, GAME_OFF_EVENT)
-        resume = win32event.CreateEvent(None, False, False, RESUME_ON_EVENT)
+        evs = [win32event.CreateEvent(None, False, False, n) for n in (SHOW_EVENT, *_PROTOCOL_EVENTS.values())]
     except Exception:  # noqa: BLE001
         log.debug("show event unavailable", exc_info=True)
         return
+    acts = [app.show_window, app.game_off_requested, app.resume_on_requested, app.not_game_requested]  # same order
     while not app._destroyed:
-        r = win32event.WaitForMultipleObjects([ev, game, resume], False, 1000)
+        i = win32event.WaitForMultipleObjects(evs, False, 1000) - win32event.WAIT_OBJECT_0
         if app._destroyed:
             break
-        if r == win32event.WAIT_OBJECT_0:
-            app.post(app.show_window)
-        elif r == win32event.WAIT_OBJECT_0 + 1:
-            app.post(app.game_off_requested)
-        elif r == win32event.WAIT_OBJECT_0 + 2:
-            app.post(app.resume_on_requested)
+        if 0 <= i < len(acts):
+            app.post(acts[i])
 
 
 def main() -> None:
@@ -2662,9 +2665,7 @@ def main() -> None:
         sys.exit(0)
     global _EVENTS
     try:      # before the window exists: a second launch during our start-up must find them (else it shows a box)
-        _EVENTS = [win32event.CreateEvent(None, False, False, SHOW_EVENT),
-                   win32event.CreateEvent(None, False, False, GAME_OFF_EVENT),
-                   win32event.CreateEvent(None, False, False, RESUME_ON_EVENT)]
+        _EVENTS = [win32event.CreateEvent(None, False, False, n) for n in (SHOW_EVENT, *_PROTOCOL_EVENTS.values())]
     except Exception:  # noqa: BLE001
         _EVENTS = []
     _setup_logging()

@@ -1048,6 +1048,9 @@ def test_v181_review() -> None:
     check(main.parse_protocol(["agentstart://x/y/not-a-game-off"]) == "show", "protocol: suffix trick -> show")
     check(main.parse_protocol(["agentstart://show?next=game-off"]) == "show", "protocol: query trick -> show")
     check(main.parse_protocol(["agentstart://game-off?x=1"]) == "show", "protocol: game-off with a query -> show")
+    check(main.parse_protocol(["agentstart://not-game"]) == "not-game"
+          and main.parse_protocol(["agentstart://not-game?exe=x.exe"]) == "show"
+          and main._PROTOCOL_EVENTS["not-game"] == main.NOT_GAME_EVENT, "protocol: not-game (no query), its own event")
     check(main.parse_protocol(["--tray"]) is None and main.parse_protocol([]) is None, "protocol: none")
     iss = (ROOT / "installer" / "AgentStart.iss").read_text(encoding="utf-8")
     check(f"Software\\Classes\\{main.PROTOCOL}" in iss, "installer registers the same scheme")
