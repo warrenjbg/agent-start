@@ -6,3 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+
+[dev-dependencies]
+# golden files written by xtask/golden.py; float_roundtrip so a float parses to exactly the value Python wrote
+serde_json = { version = "1", features = ["float_roundtrip"] }
