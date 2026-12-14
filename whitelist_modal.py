@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Callable
+import weakref
+from typing import Any, Callable
 
 import customtkinter as ctk
 
@@ -17,15 +18,39 @@ _BG = T.BG
 _ROW_BG = T.SURFACE
 _MUTED = T.TEXT_2
 _ERR = T.RED_TEXT
-_ACCENT = T.TEXT             # primary action = off-white (front-panel style)
-_ACCENT_HOVER = T.PRIMARY_HOVER
-_NEUTRAL = T.RAISED
-_NEUTRAL_HOVER = T.RAISED_HOVER
 
 
 def norm(name: str) -> str:
     n = name.casefold()
     return n[:-4] if n.endswith(".exe") else n
+
+
+# The two workers get plain values and a weak reference to the window, never the window itself: a worker that held
+# the last reference to a closed window would finalise its Tk objects (BooleanVar.__del__) off the Tk thread. Their
+# results come back through the app's post(); _deliver runs on the Tk thread and drops them if the window is gone.
+def _deliver(ref: "weakref.ref[Any]", method: str, *args: Any) -> None:
+    win = ref()
+    if win is not None:
+        getattr(win, method)(*args)
+
+
+def _load_worker(detector: Any, post: Callable[..., None], ref: "weakref.ref[Any]") -> None:
+    try:
+        items, error = list(detector.list_whitelist_candidates()), None
+    except Exception as exc:
+        log.exception("list_whitelist_candidates failed")
+        items, error = [], f"Could not list apps: {exc}"
+    post(_deliver, ref, "_on_loaded", items, error)
+
+
+def _save_worker(detector: Any, post: Callable[..., None], ref: "weakref.ref[Any]", names: list[str]) -> None:
+    try:
+        detector.update_whitelist(names)
+        error = None
+    except Exception as exc:
+        log.exception("update_whitelist failed")
+        error = f"Save failed: {exc}"
+    post(_deliver, ref, "_on_save_done", error)
 
 
 class WhitelistModal(ctk.CTkToplevel):
@@ -51,10 +76,9 @@ class WhitelistModal(ctk.CTkToplevel):
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
-        small = ctk.CTkFont(family=T.ui_family(), size=11)
+        small = T.font(11)
 
-        ctk.CTkLabel(self, text="Protected apps", anchor="w",
-                     font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")).grid(
+        ctk.CTkLabel(self, text="Protected apps", anchor="w", font=T.font(14, "semibold")).grid(
             row=0, column=0, sticky="ew", padx=12, pady=(10, 0))
         ctk.CTkLabel(self, text="Ticked apps are never closed by the sweep.", anchor="w",
                      text_color=_MUTED, font=small).grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
@@ -68,11 +92,11 @@ class WhitelistModal(ctk.CTkToplevel):
         add_row = ctk.CTkFrame(self, fg_color="transparent")
         add_row.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 0))
         add_row.grid_columnconfigure(0, weight=1)
-        self._entry = ctk.CTkEntry(add_row, placeholder_text="app.exe", height=28, font=small)
+        self._entry = ctk.CTkEntry(add_row, placeholder_text="app.exe", height=28, font=small, **T.ENTRY)
         self._entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self._entry.bind("<Return>", lambda _e: self.add_name())
-        self._add_btn = ctk.CTkButton(add_row, text="Add", width=56, height=28, fg_color=_NEUTRAL,
-                                      hover_color=_NEUTRAL_HOVER, command=self.add_name, state="disabled")
+        self._add_btn = ctk.CTkButton(add_row, text="Add", width=56, height=28, font=T.font(12),
+                                      command=self.add_name, state="disabled", **T.button("secondary"))
         self._add_btn.grid(row=0, column=1)
 
         self._msg = ctk.CTkLabel(self, text="", anchor="w", text_color=_ERR, font=small, height=16)
@@ -81,24 +105,18 @@ class WhitelistModal(ctk.CTkToplevel):
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 12))
         btns.grid_columnconfigure((0, 1), weight=1, uniform="b")
-        self._cancel_btn = ctk.CTkButton(btns, text="Cancel", height=30, fg_color="transparent", border_width=1,
-                                         border_color=_NEUTRAL_HOVER, hover_color=_NEUTRAL, command=self.close)
+        self._cancel_btn = ctk.CTkButton(btns, text="Cancel", height=30, font=T.font(12), command=self.close,
+                                         **T.button("secondary"))
         self._cancel_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self._save_btn = ctk.CTkButton(btns, text="Save", height=30, fg_color=_ACCENT, hover_color=_ACCENT_HOVER, text_color=T.ON_PRIMARY,
-                                       command=self.save, state="disabled")
+        self._save_btn = ctk.CTkButton(btns, text="Save", height=30, font=T.font(12, "semibold"), command=self.save,
+                                       state="disabled", **T.button("primary"))
         self._save_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         apply_modal(self, master)
-        threading.Thread(target=self._load_worker, name="whitelist-load", daemon=True).start()
+        threading.Thread(target=_load_worker, args=(self._detector, self._master.post, weakref.ref(self)),
+                         name="whitelist-load", daemon=True).start()
 
     # ------------------------------------------------------------------ loading
-    def _load_worker(self) -> None:
-        try:
-            items = self._detector.list_whitelist_candidates()
-            self._master.post(self._on_loaded, list(items), None)
-        except Exception as exc:
-            log.exception("list_whitelist_candidates failed")
-            self._master.post(self._on_loaded, [], f"Could not list apps: {exc}")
 
     def _alive(self) -> bool:
         if self._closed:
@@ -131,8 +149,8 @@ class WhitelistModal(ctk.CTkToplevel):
     def _add_row(self, name: str, checked: bool, running: bool) -> None:
         var = ctk.BooleanVar(value=checked)
         text = name if running else f"{name} (not running)"
-        cb = ctk.CTkCheckBox(self._list, fg_color=T.TEXT, hover_color=T.PRIMARY_HOVER, checkmark_color=T.BG, border_color=T.TEXT_3, corner_radius=4, text=text, variable=var, font=ctk.CTkFont(family=T.ui_family(), size=12),
-                             checkbox_width=18, checkbox_height=18)
+        cb = ctk.CTkCheckBox(self._list, text=text, variable=var, font=T.font(12), checkbox_width=18,
+                             checkbox_height=18, **T.CHECKBOX)
         cb.grid(row=len(self._rows), column=0, sticky="w", padx=8, pady=3)
         self._rows.append((name, var))
 
@@ -164,15 +182,8 @@ class WhitelistModal(ctk.CTkToplevel):
         for b in (self._save_btn, self._add_btn, self._cancel_btn):
             b.configure(state="disabled")
         self._msg.configure(text="Saving…", text_color=_MUTED)
-        threading.Thread(target=self._save_worker, args=(names,), name="whitelist-save", daemon=True).start()
-
-    def _save_worker(self, names: list[str]) -> None:
-        try:
-            self._detector.update_whitelist(names)
-            self._master.post(self._on_save_done, None)
-        except Exception as exc:
-            log.exception("update_whitelist failed")
-            self._master.post(self._on_save_done, f"Save failed: {exc}")
+        threading.Thread(target=_save_worker, args=(self._detector, self._master.post, weakref.ref(self), names),
+                         name="whitelist-save", daemon=True).start()
 
     def _on_save_done(self, error: str | None) -> None:
         if error:
