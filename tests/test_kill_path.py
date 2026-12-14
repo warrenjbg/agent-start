@@ -485,6 +485,65 @@ def t_do_stop() -> None:
     check(spy.unloads == [False] and not spy.killed, "hidden process + /health == strata: /unload only, nothing killed")
 
 
+def t_own_spawn_silent() -> None:
+    """The server this app started is alive but does not listen (hung, closed its socket): Turn off still stops it,
+    and a start does not launch a second one next to it."""
+    import threading
+    reset()
+    sp = server(100, script=r"C:\Elsewhere\serve\server.py")    # NOT provable from the folder: only "ours" vouches
+    m = mgr()
+    m.is_running = lambda: False  # type: ignore[method-assign]
+    m._listener_pids = lambda: []  # type: ignore[method-assign]
+    workers: list[tuple] = []
+    m._stop_worker = lambda *a: workers.append(a)  # type: ignore[method-assign]
+
+    check(m.stop_endpoint(lambda r: None) is False and not workers,
+          "nothing listening and nothing of ours alive: Turn off has nothing to do")
+    m._spawn_proc = sp
+    check(m.stop_endpoint(lambda r: None) is True, "our own spawn alive but silent: Turn off is accepted")
+    for _ in range(50):
+        if workers:
+            break
+        threading.Event().wait(0.01)
+    check(len(workers) == 1, "...and the stop worker runs")
+    m._state = "idle"
+
+    root, foreign = m._locate_root(fallback=True)
+    check(root is sp and foreign is None, "the stop finds our own spawn although the port is silent")
+    spy = Spy(m, root=sp, unload="unavailable", listening=False)
+    res = run_stop(m)
+    check(res["ok"] and spy.killed == [["python.exe:100"]],
+          f"...and ends it (verified as our own spawn; {res['error']} {spy.killed})")
+
+    # a start while it is still alive: refused, nothing launched
+    reset()
+    sp = server(100, script=r"C:\Elsewhere\serve\server.py")
+    m = mgr()
+    m.is_running = lambda: False  # type: ignore[method-assign]
+    m._spawn_proc = sp
+    real_popen = sm.subprocess.Popen
+
+    def no_popen(*a, **k):
+        raise AssertionError("a second server was launched")
+    sm.subprocess.Popen = no_popen  # type: ignore[assignment]
+    try:
+        out = m._do_start(threading.Event())
+    finally:
+        sm.subprocess.Popen = real_popen  # type: ignore[assignment]
+    check(out is not None and out[0] == "error" and "pid 100" in out[1] and "turn it off first" in out[1]
+          and m._spawn_proc is sp, f"start while our silent spawn lives: refused, it stays ours ({out})")
+
+    # adopting the port keeps our own spawn ours (a later stop is still allowed to end it)
+    m.is_running = lambda: True  # type: ignore[method-assign]
+    ev = threading.Event()
+    ev.set()
+    m._adopt(ev)
+    check(m._spawn_proc is sp, "adopt: our own live spawn is kept, not forgotten")
+    sp.terminated = True
+    m._adopt(ev)
+    check(m._spawn_proc is None, "adopt: a dead spawn is forgotten (the listener is someone else's)")
+
+
 def t_result_shape() -> None:
     m = mgr()
     res = m._new_result(False)
@@ -493,7 +552,8 @@ def t_result_shape() -> None:
 
 
 def main() -> int:
-    for t in (t_kill_targets, t_unreadable_and_lookalikes, t_launcher_cmd, t_verified, t_topmost, t_locate_fallback, t_do_stop, t_result_shape):
+    for t in (t_kill_targets, t_unreadable_and_lookalikes, t_launcher_cmd, t_verified, t_topmost, t_locate_fallback, t_do_stop,
+              t_own_spawn_silent, t_result_shape):
         try:
             t()
         except Exception as exc:  # noqa: BLE001

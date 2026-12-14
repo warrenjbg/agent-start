@@ -210,7 +210,9 @@ class EndpointManager:
             if self._state == "stopping":
                 return False
             cancelling = self._state == "starting"
-            if not cancelling and not self.is_running():
+            # our own spawn counts as running even when it does not listen (hung, closed its socket): it holds
+            # memory, and only a stop can end it
+            if not cancelling and not self.is_running() and not self._our_spawn_alive():
                 return False
             if cancelling:
                 self._abort.set()
@@ -741,9 +743,15 @@ class EndpointManager:
             self._fire(on_error, msg)
 
     def _do_start(self, abort: threading.Event) -> tuple[str, str] | None:
+        name = self._engine.name
+        sp = self._spawn_proc
+        if self._our_spawn_alive() and sp is not None and not self.is_running():
+            # the server this app started earlier is still alive but does not answer: a second one would only
+            # fight it for the port and the memory
+            return "error", (f"{name} started earlier (pid {sp.pid}) is still running but not answering on port "
+                             f"{self._port} · turn it off first")
         if self.is_running():
             return self._adopt(abort)
-        name = self._engine.name
         try:
             plan = self._engine.plan_launch(self._cfg)
             program = str(plan.cmd[0]) if plan.cmd else ""
@@ -830,8 +838,10 @@ class EndpointManager:
         timeout = self._timeout_cfg("ready_timeout_s", 180)
         deadline = time.monotonic() + timeout
         with self._lock:
-            self._spawn_proc = None
-            self._popen = None
+            ours = self._our_spawn_alive()          # the port is our own earlier spawn's: it stays ours
+            if not ours:
+                self._spawn_proc = None
+                self._popen = None
         while True:
             if abort.is_set():
                 return None
@@ -856,7 +866,7 @@ class EndpointManager:
                     model = self._fetch_model_id(h)
                     with self._lock:
                         self._model_id = model
-                        self._adopted = True
+                        self._adopted = not ours
                     self._prime_probe(model)
                     return "ready", ""
             if time.monotonic() >= deadline:
