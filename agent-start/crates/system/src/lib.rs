@@ -7,6 +7,7 @@ pub mod host;
 pub mod nvml;
 pub mod proc_table;
 pub mod scan;
+pub mod sweep;
 pub mod toasts;
 
 pub use host::WinHost;

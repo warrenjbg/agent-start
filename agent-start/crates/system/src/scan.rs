@@ -30,6 +30,55 @@ pub fn collect_processes() -> Option<(BTreeMap<u32, ProcInfo>, Vec<SysProc>)> {
     Some((out, table))
 }
 
+/// The detector's scan as the app runs it (ProcessDetector._build): the configured engine's sweep rule, the
+/// supervisor's protected pids (extra_hard_pids) and the apps this app started again (released). Read-only.
+pub fn scan_apps(
+    cfg: &serde_json::Value,
+    engine: &dyn agent_start_core::engines::Engine,
+    extra_hard_pids: std::collections::HashSet<u32>,
+    released: Vec<(u32, f64)>,
+) -> Option<(Vec<agent_start_core::detector::App>, BTreeMap<u32, ProcInfo>)> {
+    use agent_start_core::detector::{GraphContext, TREE_PROTECTED, build_apps, norm};
+    let strs = |k: &str| -> Vec<String> {
+        cfg[k].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+    };
+    let num = |k: &str, d: f64| cfg[k].as_f64().unwrap_or(d);
+    let (procs, table) = collect_processes()?;
+    let windows = enum_real_windows();
+    let (vram, cap) = PdhGpu::new().snapshot();
+    let me = std::process::id();
+    let ours = table.iter().find(|p| p.pid == me).map(|p| p.session_id);
+    let sessions: HashMap<u32, u32> = table.iter().map(|p| (p.pid, p.session_id)).collect();
+    let session_ok = move |pid: u32| ours.is_some() && sessions.get(&pid).copied() == ours;
+    let host = crate::WinHost;
+    let rule = agent_start_core::engines::sweep_rule(engine, cfg, &host);
+    let mut tree: std::collections::HashSet<String> = TREE_PROTECTED.iter().map(|s| s.to_string()).collect();
+    tree.extend(strs("user_whitelist").iter().map(|n| norm(n)));
+    let ctx = GraphContext {
+        self_pid: Some(me),
+        extra_hard_pids,
+        released,
+        tree_protected: tree,
+        strata_dir: cfg["strata_dir"].as_str().unwrap_or("").into(),
+        system_root: std::env::var("SystemRoot").or_else(|_| std::env::var("windir")).unwrap_or_default(),
+        game_dirs: strs("game_dirs"),
+        min_ram_mb: num("min_ram_mb", 250.0),
+        min_vram_mb: num("min_vram_mb", 200.0),
+        min_game_ram_mb: num("min_game_ram_mb", 50.0),
+        game_exclude: strs("game_exclude").iter().filter(|n| !n.is_empty()).map(|n| norm(n)).collect(),
+        windows,
+        vram_mb: vram,
+        vram_cap_mb: cap,
+        session_ok: &session_ok,
+        engine_protects: Some(&rule),
+        cwd: std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+        ..Default::default()
+    };
+    let mut apps = build_apps(&procs, &ctx);
+    apps.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Some((apps, procs))
+}
+
 /// One process's exe and command line, read with query rights only (None = unreadable).
 pub fn exe_and_cmdline(pid: u32) -> (Option<String>, Option<Vec<String>>) {
     win::exe_and_cmdline(pid)

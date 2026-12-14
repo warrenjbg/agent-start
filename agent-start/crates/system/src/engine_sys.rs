@@ -53,7 +53,7 @@ pub fn data_dir() -> PathBuf {
     d
 }
 
-struct Handle(HANDLE);
+pub(crate) struct Handle(pub(crate) HANDLE);
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -64,13 +64,13 @@ impl Drop for Handle {
     }
 }
 
-fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Result<Handle, windows::core::Error> {
+pub(crate) fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Result<Handle, windows::core::Error> {
     // SAFETY: plain OpenProcess; the handle is owned by the returned guard
     unsafe { OpenProcess(access, false, pid) }.map(Handle)
 }
 
 /// Create time (Unix seconds) of the process behind this handle.
-fn create_time(h: &Handle) -> Option<f64> {
+pub(crate) fn create_time(h: &Handle) -> Option<f64> {
     let (mut c, mut e, mut k, mut u) = Default::default();
     // SAFETY: four out pointers to locals, a valid process handle
     unsafe { GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u) }.ok()?;
@@ -78,12 +78,12 @@ fn create_time(h: &Handle) -> Option<f64> {
     (t > 0).then(|| t as f64 / 1e7 - EPOCH_DELTA_S)
 }
 
-fn exited(h: &Handle, wait_ms: u32) -> bool {
+pub(crate) fn exited(h: &Handle, wait_ms: u32) -> bool {
     // SAFETY: a valid handle with SYNCHRONIZE access
     unsafe { WaitForSingleObject(h.0, wait_ms) == WAIT_OBJECT_0 }
 }
 
-fn matches(h: &Handle, id: &ProcessIdentity) -> bool {
+pub(crate) fn matches(h: &Handle, id: &ProcessIdentity) -> bool {
     create_time(h).is_some_and(|ct| (ct - id.create_time).abs() <= CT_TOLERANCE)
 }
 

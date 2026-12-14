@@ -2,6 +2,13 @@
 // Layout follows the v1.15 Python window: status badge, one primary button, memory card (calm 3-part bar + the
 // click-open list of what else uses the RAM), stats card (VRAM line, decode bars), and the expand bar.
 
+// one app the start may close (the sweep list): its tick, name and what closing it frees
+export struct SweepRow {
+    name: string,
+    detail: string,
+    checked: bool,
+}
+
 export struct RamRow {
     name: string,
     count: string,
@@ -205,6 +212,16 @@ export component AppWindow inherits Window {
     in property <color> detail-color: Theme.muted;
 
     callback toggle-engine();
+    // closing apps before a start: the list the scan found, ticked as planned; the user decides
+    in property <bool> sweep-open;
+    in property <[SweepRow]> sweep-rows;
+    in property <string> sweep-title;
+    in property <string> sweep-note;
+    in-out property <bool> reopen-after: true;
+    callback sweep-toggle(int);
+    callback sweep-go();
+    callback sweep-skip();
+    callback sweep-cancel();
 
     main := VerticalLayout {
         padding: 16px;
@@ -309,6 +326,156 @@ export component AppWindow inherits Window {
             touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.toggle-engine(); }
+            }
+        }
+
+        // closing apps before a start
+        if root.sweep-open: Card {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text {
+                    text: root.sweep-title;
+                    color: Theme.text;
+                    font-size: Theme.fs-body;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                if root.sweep-note != "": Text {
+                    text: root.sweep-note;
+                    color: Theme.text2;
+                    font-size: Theme.fs-caption;
+                    wrap: word-wrap;
+                }
+                for row[i] in root.sweep-rows: Rectangle {
+                    height: 26px;
+                    border-radius: 6px;
+                    background: rt.has-hover ? Theme.raised : transparent;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 14px;
+                                height: 14px;
+                                border-radius: 3px;
+                                border-width: 1px;
+                                border-color: row.checked ? Theme.accent : Theme.muted;
+                                background: row.checked ? Theme.accent : transparent;
+                                Text {
+                                    text: row.checked ? "✓" : "";
+                                    color: #0d1a13;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                }
+                            }
+                        }
+                        Text {
+                            text: row.name;
+                            color: Theme.text;
+                            font-size: Theme.fs-body;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: row.detail;
+                            color: Theme.muted;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                        }
+                    }
+                    rt := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.sweep-toggle(i); }
+                    }
+                }
+                Rectangle {
+                    height: 24px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        padding-left: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 14px;
+                                height: 14px;
+                                border-radius: 3px;
+                                border-width: 1px;
+                                border-color: root.reopen-after ? Theme.accent : Theme.muted;
+                                background: root.reopen-after ? Theme.accent : transparent;
+                                Text {
+                                    text: root.reopen-after ? "✓" : "";
+                                    color: #0d1a13;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Reopen them after turning off";
+                            color: Theme.text2;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.reopen-after = !root.reopen-after; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 8px;
+                        horizontal-stretch: 1;
+                        background: go.has-hover ? Theme.accent-hover : Theme.accent;
+                        Text {
+                            text: "Close & turn on";
+                            color: #0d1a13;
+                            font-size: Theme.fs-body;
+                            font-weight: 600;
+                        }
+                        go := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.sweep-go(); }
+                        }
+                    }
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 8px;
+                        horizontal-stretch: 1;
+                        background: skip.has-hover ? Theme.raised-hover : Theme.raised;
+                        Text {
+                            text: "Turn on only";
+                            color: Theme.text;
+                            font-size: Theme.fs-body;
+                        }
+                        skip := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.sweep-skip(); }
+                        }
+                    }
+                    Rectangle {
+                        height: 34px;
+                        width: 70px;
+                        border-radius: 8px;
+                        background: cancel.has-hover ? Theme.raised : transparent;
+                        Text {
+                            text: "Cancel";
+                            color: Theme.text2;
+                            font-size: Theme.fs-body;
+                        }
+                        cancel := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.sweep-cancel(); }
+                        }
+                    }
+                }
             }
         }
 

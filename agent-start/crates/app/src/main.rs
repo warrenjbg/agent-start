@@ -19,7 +19,7 @@ use agent_start_core::metrics_store::{activity_texts, context_visible};
 use agent_start_core::text_util::{ContextLevel, context_level, context_readout, gb, short};
 use agent_start_core::vram_sampler::{self, VramSampler};
 use agent_start_system::{Memory, Nvml, ProcessTable, WinMemory, WinProcessTable};
-use slint::{Color, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{Color, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -248,6 +248,25 @@ fn review_cycle(ctl: Rc<RefCell<EngineCtl>>) -> Option<Timer> {
             use std::io::Write;
             f.write_all(line.as_bytes())
         });
+        let sweep_review = std::env::var("AGENT_START_REVIEW_SWEEP").ok().as_deref() == Some("1");
+        if sweep_review && c.sweep.is_some() {
+            // the list is open (a read-only scan): log it, leave it on screen a moment, then Cancel - nothing closes
+            if step < 10 {
+                let rows = c.sweep.as_ref().unwrap().rows.iter();
+                let rows: Vec<String> = rows.map(|r| format!("{}{}", if r.4 { "[x] " } else { "[ ] " }, r.2)).collect();
+                let _ = std::fs::OpenOptions::new().append(true).open(&out).and_then(|mut f| {
+                    use std::io::Write;
+                    f.write_all(format!("sweep list: {}\n", rows.join(", ")).as_bytes())
+                });
+                step = 10;
+            } else if step < 18 {
+                step += 1;
+            } else {
+                c.sweep_cancel();
+                let _ = slint::quit_event_loop();
+            }
+            return;
+        }
         match (step, c.ui) {
             (0, Ui::Idle) if t0.elapsed() > Duration::from_secs(2) => {
                 c.toggle();
@@ -311,6 +330,38 @@ fn main() -> Result<(), slint::PlatformError> {
         let ctl = ctl.clone();
         move || ctl.borrow_mut().toggle()
     };
+    ui.on_sweep_toggle({
+        let (ctl, weak) = (ctl.clone(), ui.as_weak());
+        move |i| {
+            let i = i.max(0) as usize;
+            ctl.borrow_mut().sweep_toggle(i);
+            // show the tick at once (the next tick rebuilds the list from the same state)
+            if let Some(ui) = weak.upgrade() {
+                let rows = ui.get_sweep_rows();
+                if let Some(mut r) = rows.row_data(i) {
+                    r.checked = !r.checked;
+                    rows.set_row_data(i, r);
+                }
+            }
+        }
+    });
+    ui.on_sweep_go({
+        let (ctl, weak) = (ctl.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ctl.borrow_mut().reopen_after = ui.get_reopen_after();
+            }
+            ctl.borrow_mut().sweep_go();
+        }
+    });
+    ui.on_sweep_skip({
+        let ctl = ctl.clone();
+        move || ctl.borrow_mut().sweep_skip()
+    });
+    ui.on_sweep_cancel({
+        let ctl = ctl.clone();
+        move || ctl.borrow_mut().sweep_cancel()
+    });
     ui.on_toggle_engine({
         let toggle = toggle.clone();
         move || toggle()
@@ -393,6 +444,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
                 Ui::Stopping => ("Stopping", rgb(0xe0a63c), format!("Turning {name} off…")),
+                Ui::Preparing => {
+                    let s = if c.sweep.is_some() { "Choose apps to close" } else { "Checking open apps…" };
+                    let s = s.to_string();
+                    ("Preparing", rgb(0xe0a63c), s)
+                }
             };
             // the header keeps a short summary; the full text goes to the wrapped message panel under it
             let (message, is_error) = if let Some(e) = &c.setup_error {
@@ -416,7 +472,30 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_detail(detail.into());
             ui.set_detail_color(detail_color);
             ui.set_serving(c.ui == Ui::Serving);
-            ui.set_busy(matches!(c.ui, Ui::Starting(_) | Ui::Stopping));
+            ui.set_busy(matches!(c.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing));
+            // the sweep list (open while the user chooses)
+            match &c.sweep {
+                Some(sw) => {
+                    if !ui.get_sweep_open() {
+                        let _ = ui.show(); // the choice needs the window (also after Turn on from the tray)
+                        ui.set_reopen_after(c.reopen_after);
+                    }
+                    let rows: Vec<SweepRow> = sw
+                        .rows
+                        .iter()
+                        .map(|(_, _, n, mb, on)| SweepRow {
+                            name: short(n, 30).into(),
+                            detail: ram_breakdown::fmt_mb(*mb).into(),
+                            checked: *on,
+                        })
+                        .collect();
+                    ui.set_sweep_rows(ModelRc::new(VecModel::from(rows)));
+                    ui.set_sweep_title(sw.title.clone().into());
+                    ui.set_sweep_note(sw.note.clone().into());
+                    ui.set_sweep_open(true);
+                }
+                None => ui.set_sweep_open(false),
+            }
 
             if let Some(m) = mem.status() {
                 // in use = engine + apps; the engine's share is its processes' working sets
