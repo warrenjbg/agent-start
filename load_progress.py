@@ -43,22 +43,63 @@ def read_tail(path: str | None) -> str:
         return ""
 
 
-def parse(text: str, elapsed_s: float, expected_s: float | None = None) -> tuple[str, float, str | None]:
-    """Return (phase label, fraction 0..1, detail) for the log text so far.
-
-    detail carries the expert size when the log states it ("about 45 GB").
-    """
-    expected = expected_s if expected_s and expected_s > 5 else DEFAULT_EXPECTED_S
-    label, floor, ceil, detail = "Launching", 0.0, 0.04, None
-    for rx, name, lo, hi in PHASES:
+def phase_of(text: str) -> tuple[int, str | None]:
+    """(index into PHASES of the furthest phase the text shows, -1 for none; its detail, e.g. "about 45 GB")."""
+    idx, detail = -1, None
+    for i, (rx, _name, _lo, _hi) in enumerate(PHASES):
         m = rx.search(text)
         if m:
-            label, floor, ceil, detail = name, lo, hi, None
+            idx, detail = i, None
             if m.groups() and m.group(1):
                 detail = f"about {m.group(1)} GB"
+    return idx, detail
+
+
+def _result(idx: int, detail: str | None, elapsed_s: float, expected_s: float | None) -> tuple[str, float, str | None]:
+    expected = expected_s if expected_s and expected_s > 5 else DEFAULT_EXPECTED_S
+    label, floor, ceil = ("Launching", 0.0, 0.04) if idx < 0 else PHASES[idx][1:]
     time_frac = min(0.99, max(0.0, elapsed_s / expected))
     frac = min(ceil, max(floor, time_frac))
     return label, frac, detail
+
+
+def parse(text: str, elapsed_s: float, expected_s: float | None = None) -> tuple[str, float, str | None]:
+    """Return (phase label, fraction 0..1, detail) for the log text so far.
+
+    detail carries the expert size when the log states it ("about 45 GB"). Stateless: when an early phase line has
+    scrolled out of the 64 KB tail, the result can go back; a caller that polls one load uses a PhaseTracker.
+    """
+    idx, detail = phase_of(text)
+    return _result(idx, detail, elapsed_s, expected_s)
+
+
+class PhaseTracker:
+    """parse() for one load polled again and again: never goes back to an earlier phase. The engine's log tail
+    (read_tail, the last 64 KB) can lose a phase line once progress lines push it out; the bar then stays at the
+    furthest phase seen instead of jumping back.
+
+    Hold one per engine (or per start) and call tracker.parse(text, elapsed_s, expected_s) on every poll in place
+    of load_progress.parse. A new load is noticed by itself (elapsed_s going back, as every start begins at 0);
+    reset() does it explicitly."""
+
+    def __init__(self) -> None:
+        self.best = -1
+        self.detail: str | None = None
+        self._elapsed = -1.0
+
+    def reset(self) -> None:
+        self.best, self.detail, self._elapsed = -1, None, -1.0
+
+    def parse(self, text: str, elapsed_s: float, expected_s: float | None = None) -> tuple[str, float, str | None]:
+        if elapsed_s < self._elapsed:
+            self.reset()                                 # a new load
+        self._elapsed = elapsed_s
+        idx, detail = phase_of(text)
+        if idx > self.best:
+            self.best, self.detail = idx, detail
+        elif idx == self.best and detail:
+            self.detail = detail
+        return _result(self.best, self.detail, elapsed_s, expected_s)
 
 
 def fmt_elapsed(seconds: float) -> str:
