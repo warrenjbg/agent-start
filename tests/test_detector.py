@@ -654,7 +654,7 @@ class AppsSeamDetector(ProcessDetector):
         return list(self._apps)
 
 
-LR_KEYS = {"name", "exe", "cmdline", "cwd", "category", "create_time", "elevated", "aumid"}
+LR_KEYS = {"name", "exe", "cmdline", "cwd", "category", "create_time", "elevated", "aumid", "argv_seal"}
 
 
 def _spawn_tree(tmpdir: Path, marker: str) -> tuple[subprocess.Popen, psutil.Process, list[psutil.Process]]:
@@ -734,6 +734,9 @@ def test_launch_records() -> None:
                 check("record exe = root exe (absolute)", os.path.normcase(x["exe"]) == os.path.normcase(want_exe)
                       and os.path.isabs(x["exe"]), x["exe"])
                 check("record cmdline = root cmdline", x["cmdline"] == want_cmd, str(x["cmdline"]))
+                import reopen
+                check("record arguments sealed in this run (reopen may pass them on)",
+                      reopen.argv_sealed(reopen.LaunchRecord.from_dict(x)), str(x.get("argv_seal")))
                 check("record cwd = spawn cwd", os.path.normcase(x["cwd"].rstrip("\\"))
                       == os.path.normcase(str(tmpdir)), x["cwd"])
                 check("record elevated False, aumid None", x["elevated"] is False and x["aumid"] is None, str(x))

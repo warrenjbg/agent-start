@@ -1111,10 +1111,23 @@ def _safe_call(fn: Callable[[], object], default: object) -> object:
         return default
 
 
+def _seal_argv(exe: str, cmdline: list[str]) -> str | None:
+    """reopen.seal_argv: marks argv as read from the live process in THIS run, so reopen may pass it on (a record
+    from state.json without a valid seal starts the program without arguments). None when it cannot be made."""
+    if not cmdline:
+        return None
+    try:
+        import reopen
+        return reopen.seal_argv(exe, cmdline)
+    except Exception:  # noqa: BLE001 - no seal = the app is reopened without its arguments
+        log.debug("seal_argv failed", exc_info=True)
+        return None
+
+
 def capture_launch_record(app: App) -> dict | None:
     """Describe how to start `app` again (its group ROOT process) while it is still running.
 
-    Returns {name, exe, cmdline, cwd, category, create_time, elevated, aumid} or None when the root is
+    Returns {name, exe, cmdline, cwd, category, create_time, elevated, aumid, argv_seal} or None when the root is
     already gone / unknown. Never raises; costs a few ms (psutil exe/cmdline/cwd + one OpenProcess).
     """
     t0 = time.perf_counter()
@@ -1135,15 +1148,18 @@ def capture_launch_record(app: App) -> dict | None:
             cmdline = _safe_call(root.cmdline, None)
             cwd = _safe_call(root.cwd, None)
             ctime = _safe_call(root.create_time, None)
+            exe_abs = os.path.abspath(str(exe)) if exe else ""
+            argv = [str(c) for c in cmdline] if isinstance(cmdline, list) else []
             rec = {
                 "name": str(app.name or _safe_call(root.name, "") or ""),
-                "exe": os.path.abspath(exe) if exe else "",
-                "cmdline": [str(c) for c in cmdline] if isinstance(cmdline, list) else [],
+                "exe": exe_abs,
+                "cmdline": argv,
                 "cwd": str(cwd) if cwd else "",
                 "category": str(app.category),
                 "create_time": float(ctime if ctime is not None else app.create_time),
                 "elevated": _token_elevated(hproc),
                 "aumid": _process_aumid(hproc),
+                "argv_seal": _seal_argv(exe_abs, argv),
             }
         finally:
             if hproc:

@@ -16,6 +16,13 @@ Safety rules (all enforced here, not by the caller):
   * No shell, ever: no shell=True, no cmd.exe, no .bat/.cmd (CreateProcess would route those through
     cmd.exe). The binary is always rec.exe (passed as `executable`), it must be an existing .exe, and the
     recorded argv[0] must resolve to that same file or the launch is refused.
+  * Arguments only from this run (AGENTS rule 6: text from a file never becomes part of a command). state.json
+    can be edited by hand, so a record's arguments are used only when they carry a seal made in THIS run of
+    the app (argv_seal: an HMAC over exe + argv with a random key that lives in memory only and is never
+    written down). detector.capture_launch_record seals what it read from the live process. A record from an
+    earlier run (the key is gone after a restart), or one whose exe or arguments were changed on disk, starts
+    the program alone, without arguments - the app opens as from its Start menu entry instead of with the
+    file/profile it had open.
   * Packaged (Store/MSIX) apps are started through their AppUserModelID:
     explorer.exe shell:AppsFolder\\<aumid> - the only supported way to activate them.
   * An app the user already reopened by hand (same exe running) is reported "already running" and not
@@ -26,9 +33,13 @@ function may run on a worker thread; reopen() blocks for ~stagger_s per launched
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -59,6 +70,29 @@ CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _AUMID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]*_[A-Za-z0-9]+![A-Za-z0-9][A-Za-z0-9._\-]*\Z")
 # environment the venv redirector injects into us; must not leak into relaunched apps
 _STRIP_ENV = ("__PYVENV_LAUNCHER__",)
+# The seal key for recorded arguments: random per run, in memory only (never logged, never written to disk).
+_ARGV_KEY = secrets.token_bytes(32)
+
+
+def seal_argv(exe: str, cmdline: Iterable[str]) -> str:
+    """The seal for argv recorded THIS run from a live process (detector.capture_launch_record calls it). Only a
+    record carrying it is relaunched with its arguments; see the module docstring."""
+    try:
+        norm_exe = os.path.normcase(os.path.abspath(exe)) if exe else ""
+    except (OSError, ValueError):
+        norm_exe = ""
+    msg = json.dumps([norm_exe, [str(c) for c in cmdline]], ensure_ascii=False).encode("utf-8", "surrogatepass")
+    return hmac.new(_ARGV_KEY, msg, hashlib.sha256).hexdigest()
+
+
+def argv_sealed(rec: "LaunchRecord") -> bool:
+    """True if rec's exe + argv are exactly what this run of the app recorded (unchanged since)."""
+    if not rec.argv_seal or not rec.cmdline:
+        return False
+    try:
+        return hmac.compare_digest(str(rec.argv_seal), seal_argv(rec.exe, rec.cmdline))
+    except (TypeError, ValueError, UnicodeError):
+        return False
 
 
 # --------------------------------------------------------------------------------------------- record
@@ -75,6 +109,7 @@ class LaunchRecord:
     elevated: bool = False
     aumid: str | None = None
     reason_skip: str | None = None
+    argv_seal: str | None = None              # seal_argv() of exe + cmdline when THIS run recorded them
 
     @property
     def packaged(self) -> bool:
@@ -91,6 +126,7 @@ class LaunchRecord:
             ct = 0.0
         aumid = d.get("aumid")
         skip = d.get("reason_skip")
+        seal = d.get("argv_seal")
         return cls(
             name=str(d.get("name") or ""),
             exe=str(d.get("exe") or ""),
@@ -101,6 +137,7 @@ class LaunchRecord:
             elevated=bool(d.get("elevated", False)),
             aumid=str(aumid) if aumid else None,
             reason_skip=str(skip) if skip else None,
+            argv_seal=seal if isinstance(seal, str) and seal else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -338,8 +375,9 @@ def launch(rec: LaunchRecord | dict) -> tuple[bool, str]:
 
     Packaged app with AUMID -> explorer.exe shell:AppsFolder\\<aumid>.
     Otherwise -> CreateProcess(rec.exe, recorded argv) detached, cwd = recorded cwd if it still exists
-    else the exe's folder. Refused when skip_reason() applies, the exe is not an existing .exe, or the
-    recorded argv[0] does not resolve to rec.exe.
+    else the exe's folder. The recorded arguments are used only when this run sealed them (argv_sealed);
+    otherwise the program starts alone ([exe]). Refused when skip_reason() applies, the exe is not an existing
+    .exe, or the recorded argv[0] does not resolve to rec.exe.
     """
     try:
         rec = _coerce(rec)
@@ -360,9 +398,14 @@ def launch(rec: LaunchRecord | dict) -> tuple[bool, str]:
             return False, "not an .exe"            # .bat/.cmd would run through cmd.exe
         if not os.path.isfile(exe):
             return False, SKIP_MISSING
-        argv = list(rec.cmdline) if rec.cmdline else [exe]
-        if not _resolves_to_exe(argv[0], rec):
+        if rec.cmdline and not _resolves_to_exe(rec.cmdline[0], rec):
             return False, "command line does not match the program"
+        if rec.cmdline and argv_sealed(rec):
+            argv = list(rec.cmdline)
+        else:
+            if len(rec.cmdline) > 1:
+                log.info("reopen: starting %s without its earlier arguments (not recorded in this run)", rec.name)
+            argv = [exe]
         cwd = rec.cwd if rec.cwd and os.path.isdir(rec.cwd) else os.path.dirname(exe)
         p = _popen_detached(argv, exe, cwd)
         _remember(p.pid)
