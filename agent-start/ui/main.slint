@@ -199,6 +199,10 @@ export component AppWindow inherits Window {
     in property <string> vram-area;
     in property <[float]> decode;        // 0..1 per bar, newest last
     in property <string> decode-value;
+    in property <[float]> prompt;        // prompt-reading speed per request, 0..1 per bar, newest last
+    in property <string> prompt-value;
+    in property <string> detail;         // one line under the header: context, uptime, last speed, request phase
+    in property <color> detail-color: Theme.muted;
 
     callback toggle-engine();
 
@@ -245,6 +249,14 @@ export component AppWindow inherits Window {
                 overflow: elide;
                 horizontal-stretch: 1;
             }
+        }
+
+        // the detail line (serving only): context readout, uptime, last reply's speed, or the request's phase
+        if root.detail != "": Text {
+            text: root.detail;
+            color: root.detail-color;
+            font-size: Theme.fs-caption;
+            overflow: elide;
         }
 
         // the full message: wraps to as many lines as it needs, the window grows to fit
@@ -413,6 +425,24 @@ export component AppWindow inherits Window {
                         height: max(2px, bars.height * v);
                         border-radius: 2px;
                         background: i == root.decode.length - 1 && root.serving ? Theme.accent : Theme.apps;
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.hair; }
+                StatHeader {
+                    title: "Prompt · per request";
+                    tag: root.serving ? "live" : "last";
+                    value: root.prompt-value;
+                    value-color: root.serving ? Theme.accent : Theme.text;
+                }
+                pbars := Rectangle {
+                    height: 44px;
+                    for v[i] in root.prompt: Rectangle {
+                        x: i * (pbars.width / 30);
+                        y: pbars.height - max(2px, pbars.height * v);
+                        width: pbars.width / 30 - 2px;
+                        height: max(2px, pbars.height * v);
+                        border-radius: 2px;
+                        background: i == root.prompt.length - 1 && root.serving ? Theme.accent : Theme.apps;
                     }
                 }
             }

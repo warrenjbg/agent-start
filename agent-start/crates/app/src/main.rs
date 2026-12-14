@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use engine_ctl::{EngineCtl, Ui};
 
 use agent_start_core::ram_breakdown::{self, Kind, RamScan};
-use agent_start_core::text_util::{gb, short};
+use agent_start_core::metrics_store::{activity_texts, context_visible};
+use agent_start_core::text_util::{ContextLevel, context_level, context_readout, gb, short};
 use agent_start_core::vram_sampler::{self, VramSampler};
 use agent_start_system::{Memory, Nvml, ProcessTable, WinMemory, WinProcessTable};
 use slint::{Color, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -189,6 +190,46 @@ fn start_ram_worker(
     tx
 }
 
+/// The detail line while serving (main_view._serving_line): the context readout (only while the last poll
+/// answered), uptime, the last reply's speed; and the context's warning colour.
+fn serving_line(c: &EngineCtl) -> (String, Option<Color>) {
+    let mut parts = Vec::new();
+    let mut color = None;
+    let ro = c.metrics.context_readout().filter(|_| context_visible(Some("ACTIVE"), c.metrics_fails));
+    if let Some((used, window)) = ro {
+        if let Some(t) = context_readout(Some(used as f64), Some(window as f64)) {
+            parts.push(t);
+        }
+        color = match context_level(Some(used as f64 / window as f64)) {
+            ContextLevel::Amber => Some(rgb(0xe0a63c)),
+            ContextLevel::Red => Some(rgb(0xf2b8b5)),
+            ContextLevel::Normal => None,
+        };
+    }
+    if let Some(t) = c.ready_at {
+        let mins = t.elapsed().as_secs() / 60;
+        parts.push(match mins {
+            0 => "Up <1 min".into(),
+            m if m < 60 => format!("Up {m} min"),
+            m => format!("Up {} h {:02} min", m / 60, m % 60),
+        });
+    }
+    if let Some(last) = c.metrics.decode_series().last() {
+        parts.push(format!("last reply {last:.0} tok/s"));
+    }
+    (parts.join(" · "), color)
+}
+
+/// BARS bars (0..1 of the largest, newest last, empty bars first) and the value text.
+fn speed_bars(series: &[f64], live: Option<f64>) -> (Vec<f32>, String) {
+    let tail = &series[series.len().saturating_sub(BARS)..];
+    let top = tail.iter().copied().fold(0.0, f64::max).max(live.unwrap_or(0.0)).max(1.0);
+    let mut bars = vec![0.0f32; BARS - tail.len()];
+    bars.extend(tail.iter().map(|v| (v / top).clamp(0.0, 1.0) as f32));
+    let value = live.or(tail.last().copied()).map_or_else(|| "–".to_string(), |v| format!("{v:.0} tok/s"));
+    (bars, value)
+}
+
 #[cfg(debug_assertions)]
 fn review_cycle(ctl: Rc<RefCell<EngineCtl>>) -> Option<Timer> {
     let home = std::env::var_os("AGENT_START_HOME").filter(|h| !h.is_empty())?;
@@ -231,6 +272,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mem = WinMemory;
     let ctl = Rc::new(RefCell::new(EngineCtl::new()));
     ctl.borrow().start_status_worker();
+    ctl.borrow().start_metrics_worker();
     let engine_mb_shared = Arc::new(Mutex::new(0.0f64));
 
     // screenshot / review flags: open the app in a given look without clicking
@@ -325,13 +367,30 @@ fn main() -> Result<(), slint::PlatformError> {
             c.drain();
             *engine_mb_shared.lock().unwrap() = c.engine_mb;
             let name = c.name.clone();
+            let mut detail = String::new();
+            let mut detail_color = rgb(0x8b8f99);
             let (title, color, mut summary) = match c.ui {
                 Ui::Idle => ("Idle", rgb(0x8b8f99), "Ready to turn on".to_string()),
                 Ui::Starting(t0) => {
                     ("Loading", rgb(0xe0a63c), format!("Starting {name} · {}s", t0.elapsed().as_secs()))
                 }
                 Ui::Serving => {
-                    ("Ready", rgb(0x3ecf8e), c.model.clone().map_or_else(|| format!("{name} is on"), |m| short(&m, 40)))
+                    let model = c.model.clone().or_else(|| c.metrics.model.clone()).unwrap_or_else(|| name.clone());
+                    let (d, dc) = serving_line(&c);
+                    (detail, detail_color) = (d, dc.unwrap_or(detail_color));
+                    match c.metrics.activity() {
+                        Some(act) => {
+                            let (s, d, _frac) = activity_texts(&act, &short(&model, 28));
+                            detail = d;
+                            let (t, col) = match act.kind {
+                                "reading" => ("Reading", rgb(0x4a9eff)),
+                                "generating" => ("Generating", rgb(0x3ecf8e)),
+                                _ => ("Queued", rgb(0xe0a63c)),
+                            };
+                            (t, col, s)
+                        }
+                        None => ("Ready", rgb(0x3ecf8e), short(&model, 40)),
+                    }
                 }
                 Ui::Stopping => ("Stopping", rgb(0xe0a63c), format!("Turning {name} off…")),
             };
@@ -354,6 +413,8 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_state_title(title.into());
             ui.set_state_color(color);
             ui.set_summary(summary.into());
+            ui.set_detail(detail.into());
+            ui.set_detail_color(detail_color);
             ui.set_serving(c.ui == Ui::Serving);
             ui.set_busy(matches!(c.ui, Ui::Starting(_) | Ui::Stopping));
 
@@ -371,9 +432,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_legend_free(format!("Free {}", gb(Some(m.avail_mb), 1)).into());
             }
 
-            // the speed graph needs the metrics poller, not ported yet
-            ui.set_decode(ModelRc::new(VecModel::from(vec![0.0f32; BARS])));
-            ui.set_decode_value("–".into());
+            // the speed graphs: one bar per finished request (newest last); the value is the live speed while a
+            // request runs, else the last request's
+            let live = c.ui == Ui::Serving;
+            let (bars, value) = speed_bars(&c.metrics.decode_series(), if live { c.metrics.live_decode } else { None });
+            ui.set_decode(ModelRc::new(VecModel::from(bars)));
+            ui.set_decode_value(value.into());
+            let (bars, value) = speed_bars(&c.metrics.prompt_series(), if live { c.metrics.live_prompt } else { None });
+            ui.set_prompt(ModelRc::new(VecModel::from(bars)));
+            ui.set_prompt_value(value.into());
         }
     };
     tick();

@@ -4,11 +4,13 @@
 
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_start_core::config_store;
 use agent_start_core::engines::get_engine;
+use agent_start_core::metrics_store::{MAX_REQUESTS, MetricsSample, MetricsStore, StrataPoller, WarnLimiter};
 use agent_start_core::server_manager::{EndpointManager, Phase, Status, StopResult};
 use agent_start_system::WinHost;
 use agent_start_system::engine_sys::{WinEngineSys, data_dir};
@@ -19,7 +21,16 @@ pub enum Ev {
     StartFailed(String),
     Stopped(StopResult),
     Status { status: Status, engine_mb: Option<f64> },
+    /// one metrics poll of the run `epoch` (None = no usable answer)
+    Metrics { epoch: u64, sample: Option<MetricsSample> },
 }
+
+/// Metrics poll period while serving (Strata's own Monitor polls as often).
+const LIVE_POLL_S: f64 = 1.0;
+/// A poll after a longer gap asks for every finished request the engine keeps (the bars are complete again).
+const CATCH_UP_GAP_S: f64 = 3.0;
+/// A poll that keeps failing is logged at WARNING at most this often.
+const WARN_EVERY_S: f64 = 60.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Ui {
@@ -43,6 +54,15 @@ pub struct EngineCtl {
     rx: Receiver<Ev>,
     /// the engine's pids for the RAM list (shared with the breakdown worker)
     pub pids: Arc<Mutex<Vec<u32>>>,
+    /// the engine's monitoring data (UI thread only) and how many polls in a row failed
+    pub metrics: MetricsStore,
+    pub metrics_fails: u32,
+    /// when the current run became ready (for "Up N min")
+    pub ready_at: Option<Instant>,
+    /// bumped per run: a late poll of the previous server is dropped
+    epoch: Arc<AtomicU64>,
+    /// the supervisor confirmed the engine's identity on its port (status Active): only then is it polled
+    verified: Arc<AtomicBool>,
 }
 
 impl EngineCtl {
@@ -77,7 +97,61 @@ impl EngineCtl {
             tx,
             rx,
             pids: Arc::new(Mutex::new(Vec::new())),
+            metrics: MetricsStore::new(MAX_REQUESTS),
+            metrics_fails: 0,
+            ready_at: None,
+            epoch: Arc::new(AtomicU64::new(0)),
+            verified: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// A new run is serving (our start, or an engine found running): fresh history, fresh poll counters.
+    fn new_run(&mut self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.metrics.reset();
+        self.metrics_fails = 0;
+        self.ready_at = Some(Instant::now());
+    }
+
+    /// The metrics worker: every LIVE_POLL_S, only while the supervisor confirms the engine on its port, one poll
+    /// through the supervisor's engine_http (127.0.0.1:<port>; the engine's headers only to a port that identified
+    /// itself). Each result goes to the window first; a failing poll is logged at WARNING at most once a minute.
+    pub fn start_metrics_worker(&self) {
+        let Some(m) = self.mgr.clone() else { return };
+        if m.engine().id() != "strata" {
+            return; // the other engines' pollers are not ported yet
+        }
+        let (tx, epoch, verified) = (self.tx.clone(), self.epoch.clone(), self.verified.clone());
+        std::thread::Builder::new()
+            .name("engine-metrics".into())
+            .spawn(move || {
+                let t0 = Instant::now();
+                let mut poller = StrataPoller::default();
+                let mut warn = WarnLimiter::default();
+                let mut last: Option<(u64, f64)> = None; // (epoch, when) of the last poll
+                loop {
+                    std::thread::sleep(Duration::from_secs_f64(LIVE_POLL_S));
+                    if !verified.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let ep = epoch.load(Ordering::SeqCst);
+                    let now = t0.elapsed().as_secs_f64();
+                    let new_run = last.is_none_or(|(e, _)| e != ep);
+                    if new_run {
+                        poller.reset();
+                    }
+                    let catch_up = new_run || last.is_some_and(|(_, t)| now - t > CATCH_UP_GAP_S);
+                    let sample = poller.poll(&|meth, path, t| m.engine_http(meth, path, t), catch_up);
+                    last = Some((ep, now));
+                    if sample.is_none() && warn.should_warn("poll", now, WARN_EVERY_S) {
+                        eprintln!("metrics worker: the metrics poll failed (repeats within 60 s are not logged)");
+                    }
+                    if tx.send(Ev::Metrics { epoch: ep, sample }).is_err() {
+                        return;
+                    }
+                }
+            })
+            .expect("engine-metrics thread");
     }
 
     /// The status worker: every 2 s, off the UI thread (the identity probe is HTTP), status + the engine's RAM.
@@ -85,12 +159,14 @@ impl EngineCtl {
         let Some(m) = self.mgr.clone() else { return };
         let tx = self.tx.clone();
         let pids = self.pids.clone();
+        let verified = self.verified.clone();
         std::thread::Builder::new()
             .name("engine-status".into())
             .spawn(move || {
                 loop {
                     let status = m.status();
                     let active = status.state == Phase::Active;
+                    verified.store(active, Ordering::SeqCst);
                     let engine_mb = if active { m.engine_memory_mb() } else { None };
                     let p: Vec<u32> = if active { m.engine_pids().into_iter().collect() } else { Vec::new() };
                     *pids.lock().unwrap() = p;
@@ -140,7 +216,27 @@ impl EngineCtl {
     pub fn drain(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                Ev::Ready => self.ui = Ui::Serving,
+                Ev::Ready => {
+                    self.ui = Ui::Serving;
+                    self.new_run();
+                }
+                Ev::Metrics { epoch, sample } => {
+                    if epoch != self.epoch.load(Ordering::SeqCst) || self.ui != Ui::Serving {
+                        continue; // a late poll of another run, or the engine is no longer serving
+                    }
+                    // the window's figures first; nothing optional runs here yet (usage history, GPU fit: not
+                    // ported), so nothing can cost the sample
+                    match sample {
+                        Some(s) => {
+                            self.metrics.ingest(Some(&s), None);
+                            self.metrics_fails = 0;
+                        }
+                        None => {
+                            self.metrics_fails += 1;
+                            self.metrics.clear_live();
+                        }
+                    }
+                }
                 Ev::StartFailed(e) => {
                     self.ui = Ui::Idle;
                     self.note = Some(e);
@@ -148,9 +244,12 @@ impl EngineCtl {
                 Ev::Stopped(r) => {
                     if r.released || r.cancelled_start && r.ok {
                         self.ui = Ui::Idle;
+                        self.ready_at = None;
+                        self.metrics.clear_live(); // the bars stay as "last"; nothing live outlives the engine
                         self.model = None;
                         self.engine_mb = 0.0;
-                        self.note = (r.ram_freed_mb >= 100.0).then(|| format!("Freed {:.1} GB", r.ram_freed_mb / 1024.0));
+                        let freed = r.ram_freed_mb / 1024.0;
+                        self.note = (r.ram_freed_mb >= 100.0).then(|| format!("Freed {freed:.1} GB"));
                     } else if r.error.as_deref() == Some("busy") {
                         self.ui = Ui::Serving;
                         self.busy_at = Some(Instant::now());
@@ -167,6 +266,9 @@ impl EngineCtl {
                     }
                     match status.state {
                         Phase::Active => {
+                            if self.ui != Ui::Serving {
+                                self.new_run(); // found running (adopted): a run of its own
+                            }
                             self.ui = Ui::Serving;
                             self.model = status.model_id;
                             self.engine_mb = engine_mb.unwrap_or(0.0);
@@ -176,6 +278,8 @@ impl EngineCtl {
                                 self.note = Some(format!("{} is no longer running", self.name));
                             }
                             self.ui = Ui::Idle;
+                            self.ready_at = None;
+                            self.metrics.clear_live();
                             self.model = None;
                             self.engine_mb = 0.0;
                         }

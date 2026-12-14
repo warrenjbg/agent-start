@@ -1,6 +1,7 @@
 //! The parsing half of `metrics_store.py`: one Strata `GET /metrics` JSON document -> a `MetricsSample`, the
 //! per-request speed cleaning (`decode_rate`, `prompt_rate`), how a request ended, and the context estimate.
-//! (`MetricsStore`, the accumulating store, and the HTTP fetchers are not ported yet.) Token counts are i64: a
+//! `MetricsStore` (the accumulating store), `StrataPoller` (GET /metrics, GET /status when a request just ended) and
+//! the status line's activity texts follow below the parsing. Token counts are i64: a
 //! count beyond its range saturates where Python keeps an exact big int.
 //!
 //! Input is a `serde_json::Value` as parsed from the response body; Python's checks on value types map onto it
@@ -246,6 +247,348 @@ pub fn context_visible(state: Option<&str>, metrics_fails: u32) -> bool {
     state == Some("ACTIVE") && metrics_fails == 0
 }
 
+// ------------------------------------------------------------------------------------------------ neutral store
+/// What the model is doing right now, for the status line (MetricsStore.activity()).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    /// "reading" | "generating" | "queued"
+    pub kind: &'static str,
+    pub queued: i64,
+    pub frac: Option<f64>,
+    pub read: Option<f64>,
+    pub total: Option<f64>,
+    pub tokens: Option<f64>,
+    pub rate: Option<f64>,
+    pub phase: Option<String>,
+    pub tool_call: bool,
+    pub tool: Option<String>,
+}
+
+/// Accumulated per-request speeds + the live values of the latest poll (metrics_store.MetricsStore). UI thread only.
+#[derive(Debug, Clone, Default)]
+pub struct MetricsStore {
+    max_requests: usize,
+    /// ((time or -inf, key), decode, prompt), oldest -> newest
+    reqs: Vec<(f64, String, Option<f64>, Option<f64>)>,
+    pub live_state: Option<String>,
+    pub live: Option<LiveSample>,
+    pub live_decode: Option<f64>,
+    pub live_prompt: Option<f64>,
+    pub model: Option<String>,
+    pub hw_vram: Option<(f64, f64)>,
+    pub context_tokens: Option<i64>,
+    pub context_window: Option<i64>,
+    pub polls: u64,
+    read_prev: Option<(f64, f64, f64)>,
+    read_seen: Option<(Option<f64>, Option<f64>)>,
+    read_fresh: bool,
+}
+
+impl MetricsStore {
+    pub fn new(max_requests: usize) -> Self {
+        Self { max_requests: max_requests.max(1), ..Default::default() }
+    }
+
+    pub fn reset(&mut self) {
+        self.reqs.clear();
+        self.polls = 0;
+        self.model = None;
+        self.clear_live();
+    }
+
+    /// Forget what the latest poll said (a failed poll, the engine stopped).
+    pub fn clear_live(&mut self) {
+        self.context_tokens = None;
+        self.context_window = None;
+        self.live_state = None;
+        self.live = None;
+        self.live_decode = None;
+        self.live_prompt = None;
+        self.hw_vram = None;
+        self.read_prev = None;
+        self.read_seen = None;
+        self.read_fresh = false;
+    }
+
+    /// Merge one poll; returns how many new finished requests it added to the kept window. A different model resets
+    /// the history first. `now`: the clock for the live reading rate (default: the sample's own clock).
+    pub fn ingest(&mut self, sample: Option<&MetricsSample>, now: Option<f64>) -> usize {
+        let Some(sample) = sample else { return 0 };
+        if let Some(m) = &sample.model {
+            if self.model.as_ref().is_some_and(|old| old != m) {
+                self.reset();
+            }
+            self.model = Some(m.clone());
+        }
+        self.polls += 1;
+        let mut new: Vec<String> = Vec::new();
+        for r in &sample.requests {
+            if r.key.is_empty() || self.reqs.iter().any(|x| x.1 == r.key) || new.contains(&r.key) {
+                continue;
+            }
+            let t = r.time.filter(|t| t.is_finite()).unwrap_or(f64::NEG_INFINITY);
+            self.reqs.push((t, r.key.clone(), r.decode_tps, r.prompt_tps));
+            new.push(r.key.clone());
+        }
+        if !new.is_empty() {
+            self.reqs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            if self.reqs.len() > self.max_requests {
+                self.reqs.drain(..self.reqs.len() - self.max_requests);
+            }
+        }
+        let added = new.iter().filter(|k| self.reqs.iter().any(|x| &x.1 == *k)).count();
+        self.ingest_live(sample.live.as_ref(), now.or(sample.clock));
+        self.hw_vram = sample.vram_mb.filter(|(u, t)| u.is_finite() && t.is_finite() && *t > 0.0);
+        self.context_tokens = sample.context_tokens;
+        self.context_window = sample.context_window;
+        added
+    }
+
+    fn ingest_live(&mut self, live: Option<&LiveSample>, clock: Option<f64>) {
+        self.live_decode = None;
+        self.live_prompt = None;
+        let Some(live) = live else {
+            self.live_state = None;
+            self.read_prev = None;
+            return;
+        };
+        let state = live.state.clone();
+        self.live_state = state.clone();
+        self.live = Some(LiveSample { tool: live.tool.clone().filter(|t| !t.is_empty()), ..live.clone() });
+        if state.as_deref() == Some("generating") {
+            let mut v = live.decode_tps;
+            if v.is_none_or(|v| v <= 0.0) {
+                v = live.decode_tps_mean;
+            }
+            self.live_decode = v.filter(|&v| v > 0.0);
+        }
+        if state.as_deref() != Some("reading") {
+            self.read_prev = None;
+            self.read_seen = None;
+            self.read_fresh = false;
+            return;
+        }
+        let (read, total) = (live.prompt_read, live.prompt_total);
+        let seen = (read, total);
+        if read.is_some() && self.read_seen.is_some_and(|s| s != seen) {
+            self.read_fresh = true;
+        }
+        self.read_seen = Some(seen);
+        let mut v = if self.read_fresh { live.prompt_tps_mean } else { None };
+        let tot0 = total.unwrap_or(0.0);
+        if v.is_none_or(|v| v <= 0.0) {
+            if let (Some(read), Some(clock), Some(prev)) = (read, clock, self.read_prev) {
+                if prev.2 == tot0 && clock - prev.0 > 0.2 && read > prev.1 {
+                    v = Some((read - prev.1) / (clock - prev.0));
+                }
+            }
+        }
+        if let (Some(read), Some(clock)) = (read, clock) {
+            if self.read_prev.is_none_or(|p| p.2 != tot0 || read != p.1) {
+                self.read_prev = Some((clock, read, tot0));
+            }
+        }
+        self.live_prompt = v.filter(|&v| v > 0.0);
+    }
+
+    /// What the model is doing right now, or None when idle / unknown.
+    pub fn activity(&self) -> Option<Activity> {
+        let lv = self.live.as_ref()?;
+        let queued = lv.queued;
+        let blank = |kind| Activity {
+            kind,
+            queued,
+            frac: None,
+            read: None,
+            total: None,
+            tokens: None,
+            rate: None,
+            phase: None,
+            tool_call: false,
+            tool: None,
+        };
+        match lv.state.as_deref() {
+            Some("reading") => {
+                let (read, total) = (lv.prompt_read, lv.prompt_total);
+                let frac = match (read, total) {
+                    (Some(r), Some(t)) if t != 0.0 => Some((r / t).clamp(0.0, 1.0)),
+                    _ => None,
+                };
+                let (tokens, rate) = (lv.prompt_tokens, self.live_prompt);
+                Some(Activity { frac, read, total, tokens, rate, ..blank("reading") })
+            }
+            Some("generating") => Some(Activity {
+                tokens: lv.generated,
+                rate: self.live_decode,
+                phase: lv.phase.clone(),
+                tool_call: lv.in_tool_call,
+                tool: if lv.in_tool_call { lv.tool.clone() } else { None },
+                ..blank("generating")
+            }),
+            Some("idle") if queued > 0 => Some(blank("queued")),
+            _ => None,
+        }
+    }
+
+    /// (context tokens held, window) for the indicator, or None.
+    pub fn context_readout(&self) -> Option<(i64, i64)> {
+        match (self.context_tokens, self.context_window) {
+            (Some(u), Some(w)) if w > 0 => Some((u, w)),
+            _ => None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.reqs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.reqs.is_empty()
+    }
+
+    /// Decode tok/s per finished request, oldest -> newest.
+    pub fn decode_series(&self) -> Vec<f64> {
+        self.reqs.iter().filter_map(|r| r.2).collect()
+    }
+
+    /// Prompt-reading tok/s per finished request, oldest -> newest.
+    pub fn prompt_series(&self) -> Vec<f64> {
+        self.reqs.iter().filter_map(|r| r.3).collect()
+    }
+}
+
+/// Python's `f"{x:,.0f}"`.
+pub fn fmt_thousands(x: f64) -> String {
+    let s = format!("{:.0}", x.abs());
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if x.is_sign_negative() { format!("-{out}") } else { out }
+}
+
+/// (status-line summary, detail line, bar fraction) for one activity (main_view._activity_texts).
+pub fn activity_texts(act: &Activity, model: &str) -> (String, String, Option<f64>) {
+    let q = if act.queued != 0 { format!(" · {} queued", act.queued) } else { String::new() };
+    let rate = act.rate.filter(|&r| r != 0.0);
+    match act.kind {
+        "reading" => {
+            let summary = match (act.read, act.total.filter(|&t| t != 0.0)) {
+                (Some(read), Some(total)) => format!(
+                    "{:.0}% · {} / {}",
+                    100.0 * act.frac.unwrap_or(0.0),
+                    fmt_thousands(read),
+                    fmt_thousands(total)
+                ),
+                _ => match act.tokens.filter(|&t| t != 0.0) {
+                    Some(t) => format!("{} tokens", fmt_thousands(t)),
+                    None => "prompt".into(),
+                },
+            };
+            let detail = match rate {
+                Some(r) => format!("{model} · reading {} tok/s", fmt_thousands(r)),
+                None => model.to_string(),
+            };
+            (summary + &q, detail, Some(act.frac.unwrap_or(0.0)))
+        }
+        "generating" => {
+            let mut parts = Vec::new();
+            if let Some(t) = act.tokens {
+                parts.push(format!("{} tokens", fmt_thousands(t)));
+            }
+            if let Some(r) = rate {
+                parts.push(format!("{r:.1} tok/s"));
+            }
+            let summary = if parts.is_empty() { "…".to_string() } else { parts.join(" · ") };
+            let detail = match act.phase.as_deref().filter(|p| !p.is_empty()) {
+                Some(p) => format!("{model} · {p}"),
+                None => model.to_string(),
+            };
+            (summary + &q, detail, None)
+        }
+        _ => (format!("{} waiting", act.queued), model.to_string(), None),
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ Strata poller
+/// One Strata poll (metrics_store.StrataPoller): GET /metrics (all kept requests on a catch-up), and GET /status for
+/// how a request ended when the finished-request counter grew while the (non-parallel) server is idle. `http` is the
+/// supervisor's engine_http: 127.0.0.1:<port> only, the engine's headers only to a port that identified itself.
+#[derive(Debug, Default)]
+pub struct StrataPoller {
+    done_n: Option<i64>,
+}
+
+impl StrataPoller {
+    pub fn reset(&mut self) {
+        self.done_n = None;
+    }
+
+    pub fn poll(&mut self, http: crate::engines::Http, catch_up: bool) -> Option<MetricsSample> {
+        let path = if catch_up { "/metrics?requests=all" } else { "/metrics" };
+        let r = http("GET", path, 1.5);
+        if r.code != Some(200) || !r.json.is_object() {
+            return None;
+        }
+        let data = r.json;
+        let n = data.get("totals").and_then(|t| t.get("requests"));
+        let n = n.filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64);
+        let live = data.get("live").filter(|l| l.is_object());
+        let parallel = live.and_then(|l| l.get("parallel")).is_some_and(truthy);
+        let idle = live.and_then(|l| l.get("state")).and_then(Value::as_str) == Some("idle");
+        let mut end = None;
+        if let (Some(n), Some(prev)) = (n, self.done_n) {
+            if n > prev && !parallel && idle {
+                let st = http("GET", "/status", 1.5);
+                if st.code == Some(200) && st.json.is_object() && !st.json.get("busy").is_some_and(truthy) {
+                    end = Some(strata_request_end(st.json.get("phase"), st.json.get("tool")));
+                }
+            }
+        }
+        if n.is_some() {
+            self.done_n = n;
+        }
+        let mut sample = strata_sample(&data)?;
+        if end.is_some() {
+            sample.last_end = end;
+        }
+        Some(sample)
+    }
+}
+
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// A step that keeps failing is logged at WARNING at most once per `every_s` (metrics_worker._failed).
+#[derive(Debug, Default)]
+pub struct WarnLimiter {
+    last: std::collections::HashMap<String, f64>,
+}
+
+impl WarnLimiter {
+    /// True when this failure of `step` at monotonic `now` should be logged at WARNING.
+    pub fn should_warn(&mut self, step: &str, now: f64, every_s: f64) -> bool {
+        match self.last.get(step) {
+            Some(&t) if now - t < every_s => false,
+            _ => {
+                self.last.insert(step.to_string(), now);
+                true
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,4 +682,95 @@ mod golden {
             assert_eq!(json!(context_visible(c[0].as_str(), c[1].as_u64().unwrap() as u32)), c[2]);
         }
     }
+
+    #[test]
+    fn golden_store_poller_and_texts() {
+        // MetricsStore + StrataPoller + main_view._activity_texts on seeded random poll sequences (Python)
+        use crate::engines::HttpReply;
+        let g = crate::golden::load("metrics_live");
+        let close = |a: &Value, b: Option<f64>| match (a.as_f64(), b) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * x.abs().max(1.0),
+            (None, None) => a.is_null(),
+            _ => false,
+        };
+        let mut n = 0;
+        for run in g["runs"].as_array().unwrap() {
+            let mut store = MetricsStore::new(MAX_REQUESTS);
+            let mut poller = StrataPoller::default();
+            for st in run.as_array().unwrap() {
+                let doc = st["doc"].clone();
+                let status = st["status"].clone();
+                let catch_up = st["catch_up"].as_bool().unwrap();
+                let status_asked = std::cell::Cell::new(false);
+                let http = |_m: &str, path: &str, _t: f64| -> HttpReply {
+                    if path.starts_with("/metrics") {
+                        assert_eq!(path == "/metrics?requests=all", catch_up);
+                        return HttpReply { code: Some(200), json: doc.clone(), ..Default::default() };
+                    }
+                    assert_eq!(path, "/status");
+                    status_asked.set(true);
+                    assert!(status != "none", "Python did not ask /status here");
+                    match &status {
+                        Value::Null => HttpReply::default(),
+                        s => HttpReply { code: Some(200), json: s.clone(), ..Default::default() },
+                    }
+                };
+                let sample = poller.poll(&http, catch_up);
+                assert_eq!(status_asked.get(), st["status"] != "none", "status asked: {st}");
+                let end = sample.as_ref().and_then(|s| s.last_end.clone()).map(|e| json!([e.tool_call, e.tool]));
+                assert_eq!(end.unwrap_or(Value::Null), st["last_end"], "{}", st["doc"]);
+                let added = store.ingest(sample.as_ref(), None);
+                assert_eq!(added as u64, st["added"].as_u64().unwrap(), "added: {}", st["doc"]);
+                assert_eq!(store.len() as u64, st["len"].as_u64().unwrap());
+                let series = |v: &Value, got: Vec<f64>| {
+                    let want = v.as_array().unwrap();
+                    want.len() == got.len() && want.iter().zip(&got).all(|(a, b)| close(a, Some(*b)))
+                };
+                assert!(series(&st["decode"], store.decode_series()), "decode {}", st["decode"]);
+                assert!(series(&st["prompt"], store.prompt_series()), "prompt {}", st["prompt"]);
+                assert!(close(&st["live_decode"], store.live_decode), "live_decode {}", st["live_decode"]);
+                assert!(close(&st["live_prompt"], store.live_prompt), "live_prompt {}", st["live_prompt"]);
+                assert_eq!(store.context_readout().map(|(a, b)| json!([a, b])).unwrap_or(Value::Null), st["context"]);
+                assert_eq!(store.model.as_deref(), st["model"].as_str());
+                let act = store.activity();
+                let got = act.as_ref().map(|a| json!([a.kind, a.queued, a.frac, a.rate]));
+                let want = &st["activity"];
+                match (&got, want.as_array()) {
+                    (Some(g), Some(w)) => {
+                        assert_eq!(g[0], w[0]);
+                        assert_eq!(g[1], w[1]);
+                        assert!(close(&w[2], g[2].as_f64()) && close(&w[3], g[3].as_f64()), "{g} vs {w:?}");
+                    }
+                    (None, None) => {}
+                    _ => panic!("activity {got:?} vs {want}"),
+                }
+                let texts = act.map(|a| {
+                    let (s, d, f) = activity_texts(&a, "Model");
+                    json!([s, d, f])
+                });
+                match (texts, st["texts"].as_array()) {
+                    (Some(t), Some(w)) => {
+                        assert_eq!((&t[0], &t[1]), (&w[0], &w[1]), "texts");
+                        assert!(close(&w[2], t[2].as_f64()));
+                    }
+                    (None, None) => {}
+                    (t, _) => panic!("texts {t:?} vs {}", st["texts"]),
+                }
+                n += 1;
+            }
+        }
+        for c in g["thousands"].as_array().unwrap() {
+            assert_eq!(fmt_thousands(c[0].as_f64().unwrap()), c[1].as_str().unwrap(), "{c}");
+        }
+        assert!(n > 300, "{n}");
+    }
+
+    #[test]
+    fn warn_limiter_once_per_period() {
+        let mut w = WarnLimiter::default();
+        assert!(w.should_warn("poll", 0.0, 60.0) && !w.should_warn("poll", 59.0, 60.0));
+        assert!(w.should_warn("fit", 1.0, 60.0), "each step has its own period");
+        assert!(w.should_warn("poll", 60.0, 60.0));
+    }
+
 }

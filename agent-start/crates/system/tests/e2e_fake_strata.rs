@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_start_core::engines::StrataEngine;
+use agent_start_core::metrics_store::{MAX_REQUESTS, MetricsStore, StrataPoller};
 use agent_start_core::server_manager::{EndpointManager, EngineSys, Phase};
 use agent_start_system::WinHost;
 use agent_start_system::engine_sys::WinEngineSys;
@@ -82,6 +83,19 @@ fn start_status_stop_a_fake_strata() {
     let pids = m.engine_pids();
     assert!(!pids.is_empty() && m.protected_pids().is_superset(&pids), "{pids:?}");
     assert!(m.engine_memory_mb().is_some_and(|mb| mb > 1.0));
+
+    // the metrics path the window uses: the supervisor's engine_http (loopback, the engine's port) feeding the
+    // ported poller and store
+    let mut poller = StrataPoller::default();
+    let mut store = MetricsStore::new(MAX_REQUESTS);
+    let first = poller.poll(&|meth, path, t| m.engine_http(meth, path, t), true).expect("a /metrics answer");
+    store.ingest(Some(&first), None);
+    assert_eq!(store.model.as_deref(), Some("fake-e2e"));
+    let added = m.engine_http("GET", "/_fake/add?n=3", 2.0);
+    assert_eq!(added.code, Some(200), "the fake's test hook");
+    let next = poller.poll(&|meth, path, t| m.engine_http(meth, path, t), false).expect("a second answer");
+    assert_eq!(store.ingest(Some(&next), None), 3, "three finished requests reach the store");
+    assert_eq!(store.decode_series().len(), 3);
 
     let (tx, rx) = mpsc::channel();
     assert!(m.stop_endpoint(Box::new(move |r| tx.send(r).unwrap()), false));
