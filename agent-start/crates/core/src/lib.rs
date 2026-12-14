@@ -4,6 +4,9 @@
 #[cfg(test)]
 mod golden;
 pub mod engine_log;
+pub mod fit_check;
 pub mod load_progress;
+pub mod ntpath;
 pub mod pyutil;
+pub mod ram_plan;
 pub mod text_util;

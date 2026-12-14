@@ -31,7 +31,7 @@ def generator(fn):
 
 def write(name: str, data) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, indent=1, ensure_ascii=False, allow_nan=False)
+    text = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     (OUT / f"{name}.json").write_text(text + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {name}.json")
 
@@ -171,6 +171,176 @@ def engine_log():
                 data["read_run"].append({"files": files, "extra": extra, "max_bytes": mb,
                                          "run": E.read_run(p, max_bytes=mb),
                                          "arena": E.learned_arena_gib(p, max_bytes=mb)})
+    return data
+
+
+# --- ram_plan -----------------------------------------------------------------------------------------------------
+
+def _app(pid, name, gb, cat="window", pre=None):
+    return {"pid": pid, "name": name, "ram_mb": gb * 1024.0, "category": cat,
+            "preselect": (cat == "game") if pre is None else pre}
+
+
+@generator
+def ram_plan():
+    import ram_plan as R
+
+    GB = 1024.0
+    real = [_app(11, "Spotify.exe", 0.5, "background"), _app(12, "chrome.exe", 3.0), _app(13, "Game.exe", 6.0, "game"),
+            _app(14, "Photos.exe", 0.4), _app(15, "PhoneExperienceHost.exe", 0.3, "background")]
+    big = [_app(1, "a.exe", 1.0), _app(2, "big.exe", 9.0), _app(3, "c.exe", 2.0)]
+    today = [_app(21, "brave.exe", 1.53), _app(22, "Spotify.exe", 1.40), _app(23, "steam.exe", 1.18, "gpu"),
+             _app(24, "PhoneExperienceHost.exe", 0.46, "gpu")]
+    tie = [_app(5, "win.exe", 4.1), _app(6, "tray.exe", 4.2, "background"), _app(7, "gpu.exe", 4.0, "gpu"),
+           _app(8, "g.exe", 4.15, "game", pre=False), _app(9, "odd.exe", 4.05, "other")]
+    prune = [_app(1, "x.exe", 5.0), _app(2, "y.exe", 4.9), _app(3, "z.exe", 0.3)]
+    bad = [{"pid": 9, "name": "n.exe", "ram_mb": None, "category": "window"},
+           {"pid": 8, "name": "m.exe", "ram_mb": "oops", "category": None},
+           {"pid": 7, "name": "s.exe", "ram_mb": "2048", "category": "gpu"},
+           {"pid": 6, "name": "neg.exe", "ram_mb": -500.0, "category": "gpu"}, _app(10, "ok.exe", 8.0)]
+    prot = [_app(1, "Obsidian.exe", 20.0), _app(2, "b.exe", 3.0), _app(3, "OBSIDIAN.EXE", 1.0, "game")]
+    buckets = [_app(i, f"b{i}.exe", mb / GB, ["window", "gpu", "background", "game"][i % 4], pre=False)
+               for i, mb in enumerate([511.9, 512.0, 1023.99, 1024.0, 1535.5, 600.0, 3000.0, 2999.0, 256.0, 0.0])]
+    sets = {"real": real, "big": big, "today": today, "tie": tie, "prune": prune, "bad": bad, "prot": prot,
+            "buckets": buckets, "empty": []}
+    data = {"sets": sets, "plan": [], "floordiv": []}
+    avails = [30.0 * GB, 38.0 * GB, 39.0 * GB, 39.3 * GB, 40.0 * GB, 42.0 * GB, 44.0 * GB, 45.0 * GB, 46149.0,
+              48.5 * GB, 60.0 * GB]
+    for sname, cands in sets.items():
+        for avail in avails:
+            for arena in (None, 0.0, 39.97, 46.84):
+                for headroom in (2.5, 0.0):
+                    for base in (None, [13, 99, 2]):
+                        for protected in ([], ["obsidian.exe", "Chrome.exe"]):
+                            for order in (1, -1):
+                                cs = cands[::order]
+                                p = R.plan(cs, avail, arena, headroom_gib=headroom,
+                                           baseline_preticked=None if base is None else set(base),
+                                           protected_names=set(protected))
+                                out = [float(p.need_mb), float(p.available_mb), float(p.short_mb),
+                                       list(p.preticked_pids), float(p.freed_mb), p.reachable, p.enough_now,
+                                       p.summary, p.detail, p.enough_with(0), p.enough_with(p.freed_mb)]
+                                data["plan"].append({"name": sname, "rev": order < 0, "available": avail,
+                                                     "arena": arena, "headroom": headroom, "baseline": base,
+                                                     "protected": protected, "out": out})
+    for v in [0.0, 1.0, 511.9, 512.0, 512.0000001, 1023.99, 1024.0, 1e9 + 0.5, 6963.2, 47962.11, 0.1 * 3 * 512]:
+        data["floordiv"].append([v, float(v // 512.0)])
+    return data
+
+
+# --- fit_check ----------------------------------------------------------------------------------------------------
+
+FC_DIR = r"C:\AI\llama b1"
+FC_ENGINE = FC_DIR + r"\llama-server.exe"
+FC_TOOL = FC_DIR + r"\llama-fit-params.exe"
+NT_PATHS = [
+    "", ".", "..", "x", r"\x", r"\\x", "C:", "C:x", r"C:\x", "C:/x", r"C:\..\x", r"C:\a\.\b\..\c\\d\\",
+    r"\\srv\share\a\b", r"\\srv\share", r"\\srv", r"\\?\UNC\srv\share\x", r"\\?\C:\x\..\y", r"\\.\pipe\x",
+    r"..\..\x", r"a\..\..\b", FC_TOOL, FC_DIR + r"\sub\..\llama-fit-params.exe", "C:/AI/llama b1/x.exe",
+    r"C:\AI\llama b1.\x", "c:\\\u00c4I\\\u0130x", r"C:\x\\", r"/x/y",
+]
+
+
+@generator
+def fit_check():
+    import logging
+    import ntpath
+    from unittest import mock
+
+    import fit_check as F
+    from engines.base import FitCheck
+
+    links: list[tuple[str, str]] = []
+
+    def fake_real(p):
+        n = ntpath.normpath(p)
+        for frm, to in links:
+            if n.lower() == frm.lower():
+                return to
+            pre = frm.lower() + "\\"
+            if n.lower().startswith(pre):
+                return to + "\\" + n[len(pre):]
+        return n
+
+    reasons: list[str] = []
+
+    class Grab(logging.Handler):
+        def emit(self, record):
+            if record.msg.startswith("fit check refused"):
+                reasons.append(record.args[0])
+
+    logging.getLogger("agent_start").addHandler(Grab())
+    j_links = [(r"C:\J", FC_DIR)]
+    cases = [
+        ("llama-fit-params.exe", (), 20.0, FC_ENGINE, []), (FC_DIR + r"\evil.exe", (), 20.0, FC_ENGINE, []),
+        (FC_DIR + r"\llama-cli.exe", (), 20.0, FC_ENGINE, []),
+        (r"llama b1\llama-fit-params.exe", (), 20.0, FC_ENGINE, []), (FC_DIR + r"\fit.bat", (), 20.0, FC_ENGINE, []),
+        (FC_DIR + r"\fit.cmd", (), 20.0, FC_ENGINE, []), (FC_DIR + r"\fit.exe.bat", (), 20.0, FC_ENGINE, []),
+        (FC_DIR + r"\fit.exe ", (), 20.0, FC_ENGINE, []), (FC_DIR + r"\fit", (), 20.0, FC_ENGINE, []),
+        (r"C:\AI\llama-fit-params.exe", (), 20.0, FC_ENGINE, []),
+        (FC_DIR + r"\sub\llama-fit-params.exe", (), 20.0, FC_ENGINE, []),
+        (r"C:\AI\llama b2\llama-fit-params.exe", (), 20.0, FC_ENGINE, []),
+        (r"D:\AI\llama b1\llama-fit-params.exe", (), 20.0, FC_ENGINE, []),
+        (FC_DIR + r"\..\llama b1x\llama-fit-params.exe", (), 20.0, FC_ENGINE, []),
+        (FC_ENGINE, ("-m", "x"), 20.0, FC_ENGINE, []),
+        (FC_DIR.upper() + r"\LLAMA-SERVER.EXE", (), 20.0, FC_ENGINE, []),
+        (FC_TOOL, (), 20.0, "llama-server.exe", []), (FC_TOOL, (), 20.0, "", []), (FC_TOOL, (), 20.0, None, []),
+        (FC_TOOL, (), 20.0, "C:x\\llama-server.exe", []), (FC_TOOL, (), 20.0, FC_ENGINE + "\x00", []),
+        (FC_TOOL, ("-m", "a\x00b"), 20.0, FC_ENGINE, []),
+        (FC_TOOL, (), 0.0, FC_ENGINE, []), (FC_TOOL, (), -5.0, FC_ENGINE, []), (FC_TOOL, (), -1e20, FC_ENGINE, []),
+        (FC_TOOL, (), -1e-7, FC_ENGINE, []), (FC_TOOL, (), float("nan"), FC_ENGINE, []),
+        (FC_TOOL, (), float("inf"), FC_ENGINE, []), (FC_TOOL, (), float("-inf"), FC_ENGINE, []),
+        (FC_TOOL + "\x00.exe", (), 20.0, FC_ENGINE, []), ("", (), 20.0, FC_ENGINE, []),
+        (FC_TOOL, ("-m", r"C:\m.gguf", "-c", "8192", "-np", "1"), 20.0, FC_ENGINE, []),
+        (FC_TOOL, (), 600.0, FC_ENGINE, []), (FC_TOOL, (), 0.5, FC_ENGINE, []), (FC_TOOL, (), 60.0, FC_ENGINE, []),
+        (FC_DIR.upper() + r"\Llama-Fit-Params.EXE", (), 20.0, FC_ENGINE, []),
+        (FC_DIR + r"\.\llama-fit-params.exe", (), 20.0, FC_ENGINE, []),
+        ("C:/AI/llama b1/llama-fit-params.exe", (), 20.0, FC_ENGINE, []),
+        (FC_DIR + r"\sub\..\llama-fit-params.exe", (), 20.0, FC_ENGINE, []),
+        (FC_TOOL, (), 20.0, FC_DIR + r"\sub\..\llama-server.exe", []),
+        (r"\\srv\share\llama-fit-params.exe", (), 20.0, r"\\srv\share\llama-server.exe", []),
+        (r"\\srv\share\llama-fit-params.exe", (), 20.0, r"\\srv\other\llama-server.exe", []),
+        (r"C:\J\llama-fit-params.exe", (), 20.0, FC_ENGINE, j_links),
+        (r"C:\J\llama-fit-params.exe", (), 20.0, r"C:\J\llama-server.exe", j_links),
+        (FC_TOOL, (), 20.0, FC_ENGINE, [(FC_TOOL, FC_ENGINE)]),
+        (FC_TOOL, (), 20.0, FC_ENGINE, [(FC_DIR, r"C:\elsewhere")]),
+        (FC_TOOL, (), 20.0, FC_ENGINE, [(FC_ENGINE, r"C:\elsewhere\llama-server.exe")]),
+    ]
+    data = {"gate": [], "ntpath": [], "tool_env": []}
+
+    def num(t):
+        return t if t == t and abs(t) != float("inf") else repr(t)
+
+    with mock.patch.object(ntpath, "abspath", ntpath.normpath), mock.patch.object(ntpath, "realpath", fake_real):
+        for prog, args, t, eng, lk in cases:
+            for exists in (True, False):
+                links[:] = lk
+                reasons.clear()
+                calls = []
+
+                def popen(argv, **kw):
+                    calls.append((argv, kw))
+                    return mock.Mock(returncode=0, stdout=b"ok")
+
+                F.run(FitCheck(prog, args, t), eng, popen=popen, exists=lambda p: exists)
+                if calls:
+                    argv, kw = calls[0]
+                    out = {"argv": argv, "cwd": kw["cwd"], "timeout": kw["timeout"]}
+                else:
+                    out = {"refused": reasons[0]}
+                data["gate"].append({"program": prog, "args": list(args), "timeout": num(t), "engine": eng,
+                                     "links": lk, "exists": exists, "out": out})
+    for p in NT_PATHS:
+        data["ntpath"].append({"path": p, "out": [list(ntpath.splitroot(p)), ntpath.isabs(p), ntpath.normpath(p),
+                                                  list(ntpath.split(p)), ntpath.normcase(p)]})
+    envs = [[("PATH", "x"), ("LLAMA_ARG_HF_REPO", "r"), ("llama_log_file", "f"), ("HF_TOKEN", "t"),
+             ("hf_token", "t"), ("LLAMA_ARG_CTX_SIZE", "8192"), ("LLAMA_ARG_MODEL_URL", "u"), ("LLAMA_RPC", "r"),
+             ("LLAMA_API_KEY", "k"), ("LLAMA_DOCKER", "d"), ("OPENAI_API_KEY", "keep"), ("LLAMA_ARG_N_GPU_LAYERS", "1"),
+             ("LLAMAX_TOKEN", "keep"), ("llama_arg_hf_file", "f")]]
+    for env in envs:
+        with mock.patch.dict(os.environ, dict(env), clear=True):
+            got = F._tool_env()
+        data["tool_env"].append({"env": env, "out": [[k, v] for k, v in got.items()]})
     return data
 
 

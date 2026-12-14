@@ -41,6 +41,27 @@ pub fn find_from(hay: &str, needle: &str, from: usize) -> Option<usize> {
     hay.get(from..)?.find(needle).map(|i| i + from)
 }
 
+/// Python's `repr(float)`: shortest round-trip digits, exponent form below 1e-4 and from 1e16.
+pub fn py_repr(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    if x == 0.0 {
+        return if x.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+    }
+    let e = format!("{x:e}");
+    let (mant, exp) = e.split_once('e').expect("exponent");
+    let exp: i32 = exp.parse().expect("exponent digits");
+    if !(-4..16).contains(&exp) {
+        return format!("{mant}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs());
+    }
+    let s = format!("{x}");
+    if s.contains('.') { s } else { s + ".0" }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +82,10 @@ mod tests {
         assert_eq!(py_float("."), None);
         assert_eq!(py_float("5."), Some(5.0));
         assert!(word_start("x loaded", 2) && !word_start("unloaded", 2));
+        let reprs = [(0.0, "0.0"), (-5.0, "-5.0"), (1e16, "1e+16"), (1e15, "1000000000000000.0"), (-1e-5, "-1e-05"),
+                     (0.0001, "0.0001"), (1.5e20, "1.5e+20"), (0.1, "0.1"), (2.5e-300, "2.5e-300")];
+        for (x, want) in reprs {
+            assert_eq!(py_repr(x), want);
+        }
     }
 }
