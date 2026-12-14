@@ -209,6 +209,13 @@ def strata_sample(doc: Any) -> MetricsSample | None:
 
 
 # ------------------------------------------------------------------------------------------------ neutral store
+def context_visible(state: str | None, metrics_fails: int) -> bool:
+    """Whether the context indicator may be shown at all (the tray tooltip, the serving detail line and its red-zone
+    forcing): only while the engine serves (state "ACTIVE") and its latest poll answered. Off, stopping or not
+    answering, the last figure would be stale."""
+    return state == "ACTIVE" and not metrics_fails
+
+
 class MetricsStore:
     """Accumulated per-request speeds + the live values of the latest poll. Main-thread only (no locking).
 
@@ -237,10 +244,12 @@ class MetricsStore:
         self._reqs.clear()
         self.polls = 0
         self.model = None
-        self.context_tokens = self.context_window = None
         self.clear_live()
 
     def clear_live(self) -> None:
+        """Forget what the latest poll said (a failed poll, the engine stopped): the live state and rates, the
+        engine's VRAM figure and the context it holds - none of them may outlive the poll that reported them."""
+        self.context_tokens = self.context_window = None
         self.live_state = None
         self.live = {}
         self.live_decode = None

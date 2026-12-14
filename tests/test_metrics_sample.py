@@ -161,6 +161,15 @@ def test_context_indicator() -> None:
     check(st.context_readout() == (300000, 524288), "the next poll fills it: 300K of the 512K twin")
     st.reset()
     check(st.context_readout() is None, "reset clears both figures")
+    st.ingest(doc([req(1)], live={"state": "reading", "prompt_tokens": 196608},
+                  engine={"model": "m", "max_context": 1048576}))
+    check(st.context_readout() == (196608, 1048576), "filled again")
+    st.clear_live()
+    check(st.context_tokens is None and st.context_window is None and st.context_readout() is None,
+          "clear_live (a failed poll, Turn off) forgets the context figures too: no stale 'Context: 192K / 1M'")
+    check(ms.context_visible("ACTIVE", 0) and not ms.context_visible("ACTIVE", 1)
+          and not any(ms.context_visible(s, 0) for s in ("IDLE", "STARTING", "STOPPING", "ERROR", None)),
+          "context_visible: only while serving and the latest poll answered")
     check(tu.fmt_tokens(512920) == "513K" and tu.fmt_tokens(524288) == "524K" and tu.fmt_tokens(1048576) == "1M"
           and tu.fmt_tokens(1500000) == "1.5M" and tu.fmt_tokens(999) == "999" and tu.fmt_tokens(None) == "?",
           "fmt_tokens: K/M rounding")

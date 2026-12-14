@@ -13,6 +13,7 @@ import time
 
 import config_store
 from app_consts import ACTIVE, APP_TITLE, ERROR, IDLE
+from metrics_store import context_visible
 
 log = logging.getLogger("agent_start")
 
@@ -90,9 +91,9 @@ class AppTray:
         try:
             led = self.led.cget("fg_color")
             tip = f"{APP_TITLE} · {self.pill.cget('text')}" + (f" · {self._summary_text}" if self._summary_text else "")
-            ctx = self._context_readout()
+            ctx = self._context_readout() if context_visible(self.state_name, self._metrics_fails) else None
             if ctx:
-                tip += f" · {ctx}"               # the context indicator rides along while the engine serves
+                tip += f" · {ctx}"               # the context indicator rides along only while the engine serves
             label = self.toggle.cget("text")
             enabled = str(self.toggle.cget("state")) == "normal" and not label.endswith("…")
             key = (led, tip, label, enabled)

@@ -254,6 +254,15 @@ def test_tray() -> None:
         pump(app, 0.3)
         check(t.status[-1][2] == "Turn off" and t.status[-1][0] == main.T.LED["ACTIVE"], f"tray follows ACTIVE ({t.status[-1]})")
         check("Serving" in t.status[-1][1], f"tooltip has the state ({t.status[-1][1]!r})")
+        # the context readout rides in the tooltip only while serving and answering (review finding: it went stale)
+        app.metrics.context_tokens, app.metrics.context_window = 196608, 1048576
+        app._sync_tray()
+        check("Context: 197K" in t.status[-1][1] or "Context: 192K" in t.status[-1][1],
+              f"serving, polls answering: the tooltip carries the context ({t.status[-1][1]!r})")
+        app._metrics_fails = 1
+        app._sync_tray()
+        check("Context" not in t.status[-1][1], f"a failed poll: no context in the tooltip ({t.status[-1][1]!r})")
+        app._metrics_fails = 0
         app.withdraw()
         n = len(ep.stop_calls)
         threading.Thread(target=t.on_toggle).start()
@@ -262,6 +271,9 @@ def test_tray() -> None:
         ep.status_value = dict(U.IDLE_STATUS)
         U.fire(ep.stop_calls[-1][0], U.stop_result())
         pump(app, 0.5)
+        app._sync_tray()
+        check(app.metrics.context_tokens is None and "Context" not in t.status[-1][1],
+              f"turned off: the context figure is gone, not in the idle tooltip ({t.status[-1][1]!r})")
         # Quit from the tray while IDLE: exits, stops the tray
         threading.Thread(target=t.on_quit).start()
         check(pump_until(app, lambda: app._destroyed, 3), "tray Quit exits")

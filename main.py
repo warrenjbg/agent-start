@@ -664,6 +664,8 @@ class AgentStartApp(AppView, AppTray, ctk.CTk):
         if st != ACTIVE:
             self._stop_pending, self._idle_since = None, None
             self._tool_wait, self._req_end, self._was_busy = None, None, False
+        if st not in (ACTIVE, STOPPING) and hasattr(self, "metrics"):
+            self.metrics.clear_live()            # the context figure must not outlive the run (tooltip, detail line)
         if st == STARTING or (st == ACTIVE and getattr(self, "state_name", None) in (IDLE, ERROR)):
             # a new Strata session: nothing of an earlier stop's wording / reopen choice may leak into it
             self._skip_reopen_once, self._stop_toast, self._last_stop_game = False, None, None
