@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 HOME = Path(tempfile.mkdtemp(prefix="agentstart-dlflow-home-"))
 os.environ["AGENT_START_HOME"] = str(HOME)
 
-import hf_download  # noqa: E402  (classes and the message table only; no hf_download function is called)
+import hf_download  # noqa: E402  (classes, the message table and the pure check_batch rule; no I/O function)
 from hf_download import HfError, HfFile, RepoListing  # noqa: E402
 
 import download_dialog as dd  # noqa: E402
@@ -165,6 +165,8 @@ class FakeHf:
         self.download_calls = 0
         self.discarded: list[str] = []
         self.discard_error: BaseException | None = None
+        self.discard_listings: list = []
+        self.batch_checks: list[tuple] = []
         self.last_progress = None
         self.last_stop: threading.Event | None = None
         self.download_kwargs: dict = {}
@@ -196,8 +198,14 @@ class FakeHf:
         self._rec("pending_part", dest, file.path)
         return self.pending.get(file.path, 0)
 
-    def discard_part(self, dest, file):
+    def check_batch(self, files):
+        files = list(files)                       # pure and cheap: the flow asks on the UI thread (not via _rec)
+        self.batch_checks.append(tuple(f.path for f in files))
+        hf_download.check_batch(files)            # pure: the real duplicate-name rule
+
+    def discard_part(self, dest, file, listing=None):
         self._rec("discard_part", dest, file.path)
+        self.discard_listings.append(listing)
         if self.discard_error is not None:
             raise self.discard_error
         self.pending.pop(file.path, None)
@@ -444,6 +452,7 @@ def test_resume_and_discard() -> None:
     check("one action at a time during discard", not f.can_download and not f.can_list and not f.start())
     e.runner.run_all()
     eq("discarded through hf on a worker", (e.hf.discarded, e.hf.off_worker), ([MODEL_B.path], []))
+    check("discard_part gets the listing, so the repo is compared too", e.hf.discard_listings == [LISTING])
     eq("label back to Download", f.download_label, "Download")
     eq("discard message", (f.message, f.message_kind), (dd.DISCARDED, "info"))
     eq("row pending 0", e.row(MODEL_B).pending, 0)
@@ -1383,6 +1392,29 @@ def test_batch_one_action() -> None:
        (1, DEST, REPO, ()))
 
 
+def test_batch_same_name() -> None:
+    section("batch 12: two ticked files saved under one local name are refused before anything is fetched")
+    e = Env()
+    dup = RepoListing(repo_id="acme/Dup-GGUF", commit=COMMIT,
+                      files=(F("model.gguf", GIB, path="Q4/model.gguf"), F("model.gguf", 2 * GIB, path="Q8/model.gguf")))
+    e.hf.listings["acme/Dup-GGUF"] = dup
+    f = e.listed("acme/Dup-GGUF")
+    tick(f, *dup.files)
+    check("start refused", not f.start())
+    e.runner.run_all()
+    eq("check_batch asked with the batch, on the Tk thread (pure, cheap)",
+       e.hf.batch_checks, [("Q4/model.gguf", "Q8/model.gguf")])
+    eq("nothing checked for space, nothing fetched", [c[0] for c in e.hf.calls if c[0] in ("space_ok", "download")],
+       [])
+    check("hf_download's own sentence, as an error", f.message_kind == "error" and "Q4/model.gguf" in f.message
+          and "Q8/model.gguf" in f.message, f"{f.message_kind}: {f.message}")
+    eq("nothing started; the ticks stay", (f.phase, len(f.ticked), e.runner.jobs), ("list", 2, []))
+    tick(f, dup.files[1])
+    check("one of them alone starts", f.start())
+    e.runner.run_all()
+    eq("...and is fetched", downloads(e), ["Q4/model.gguf"])
+
+
 def test_source_tripwire() -> None:
     section("source tripwire")
     text = (ROOT / "download_dialog.py").read_text(encoding="utf-8")
@@ -1402,7 +1434,7 @@ def main() -> int:
                    test_abandon, test_late_listing, test_unexpected, test_never_twice, test_dest_dir,
                    test_batch_ticks, test_batch_one_ticked, test_batch_label, test_batch_space, test_batch_sequence,
                    test_batch_on_done, test_batch_cancel, test_batch_failure, test_batch_done_message,
-                   test_batch_close, test_batch_one_action, test_source_tripwire):
+                   test_batch_close, test_batch_one_action, test_batch_same_name, test_source_tripwire):
             try:
                 fn()
             except Exception:

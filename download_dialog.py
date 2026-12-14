@@ -687,6 +687,12 @@ class DownloadFlow:
         batch = self.ticked
         if self.listing is None or not batch:
             return False
+        try:                                       # two files saved under one local name: refused, the reason shown
+            self._hf.check_batch(batch)
+        except HfError as e:
+            self._say(e.message, _KIND_TONE.get(e.kind, "error"))
+            self._changed()
+            return False
         rows = {r.file.path: r for r in self.rows}
         need = sum(max(0, f.size - rows[f.path].pending) for f in batch)
         self._stop = threading.Event()
@@ -867,7 +873,7 @@ class DownloadFlow:
             err: HfError | None = None
             unexpected = False
             try:
-                hf.discard_part(dest, f)
+                hf.discard_part(dest, f, listing)     # with the listing: the repo is compared too
             except HfError as e:
                 err = e
             except Exception:  # noqa: BLE001
@@ -1053,7 +1059,7 @@ class DownloadDialog(ctk.CTkToplevel):
         head.grid(row=0, column=0, sticky="ew", padx=PAD, pady=(12, 0))
         head.grid_columnconfigure(0, weight=1)
         self._title = ctk.CTkLabel(head, text=TITLE_HF, anchor="w", height=20,
-                                   font=ctk.CTkFont(family=ui, size=14, weight="bold"))
+                                   font=T.font(14, "semibold"))
         self._title.grid(row=0, column=0, sticky="w")
         # the view switch "Hugging Face | In this folder": a 20 px track, the chosen part raised
         self._switch = ctk.CTkFrame(head, fg_color=T.SURFACE, corner_radius=8)
@@ -1073,13 +1079,11 @@ class DownloadDialog(ctk.CTkToplevel):
         self._repo_box = box
         box.grid_columnconfigure(0, weight=1)
         self._repo_var = ctk.StringVar(value="")
-        self._entry = ctk.CTkEntry(box, textvariable=self._repo_var, height=28, corner_radius=8, font=self._mono,
-                                   fg_color=T.SURFACE, border_color=T.HAIRLINE, text_color=T.TEXT)
+        self._entry = ctk.CTkEntry(box, textvariable=self._repo_var, height=28, font=self._mono, **T.ENTRY)
         self._entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self._entry.bind("<Return>", lambda _e: self.list_files())
-        self._list_btn = ctk.CTkButton(box, text="List files", width=84, height=28, corner_radius=8, font=self._body,
-                                       fg_color=T.RAISED, hover_color=T.RAISED_HOVER, text_color=T.TEXT,
-                                       text_color_disabled=T.TEXT_3, command=self.list_files)
+        self._list_btn = ctk.CTkButton(box, text="List files", width=84, height=28, font=self._body,
+                                       command=self.list_files, **T.button("secondary"))
         self._list_btn.grid(row=0, column=1)
 
         # ---- 3. the file list (one row per file; scrolls when long)
@@ -1114,20 +1118,18 @@ class DownloadDialog(ctk.CTkToplevel):
         foot = ctk.CTkFrame(self, fg_color="transparent")
         foot.grid(row=4, column=0, sticky="ew", padx=PAD, pady=(12, 0))
         foot.grid_columnconfigure(0, weight=1)
-        self._close_btn = ctk.CTkButton(foot, text="Close", width=90, height=28, corner_radius=8, font=self._body,
-                                        fg_color="transparent", border_width=1, border_color=T.RAISED_HOVER,
-                                        hover_color=T.RAISED, text_color=T.TEXT, command=self.close)
+        self._close_btn = ctk.CTkButton(foot, text="Close", width=90, height=28, font=self._body, command=self.close,
+                                        **T.button("secondary"))
         self._close_btn.grid(row=0, column=1, sticky="e", padx=(0, 8))
-        self._download_btn = ctk.CTkButton(foot, text="Download", width=DOWNLOAD_W, height=28, corner_radius=8,
-                                           font=self._body, fg_color=T.RAISED, hover_color=T.PRIMARY_HOVER,
-                                           text_color=T.ON_PRIMARY, text_color_disabled=T.TEXT_3,
-                                           command=self.download, state="disabled")
+        self._download_btn = ctk.CTkButton(foot, text="Download", width=DOWNLOAD_W, height=28, font=self._body,
+                                           command=self.download, state="disabled",
+                                           **{**T.button("primary"), "fg_color": T.SURFACE,
+                                              "text_color_disabled": T.TEXT_3})
         self._download_btn.grid(row=0, column=2, sticky="e")
         # the folder view's button in the same place: bold, in the colour of the error text, as Cancel download
-        self._delete_btn = ctk.CTkButton(foot, text=DELETE_LABEL, width=DOWNLOAD_W, height=28, corner_radius=8,
-                                         font=self._body_bold, fg_color=T.RAISED, hover_color=T.RAISED_HOVER,
-                                         text_color=T.RED_TEXT, text_color_disabled=T.TEXT_3,
-                                         command=self.ask_delete, state="disabled")
+        self._delete_btn = ctk.CTkButton(foot, text=DELETE_LABEL, width=DOWNLOAD_W, height=28, font=self._body_bold,
+                                         command=self.ask_delete, state="disabled",
+                                         **{**T.button("secondary"), "text_color": T.RED_TEXT})
         self._delete_btn.grid(row=0, column=2, sticky="e")
         self._delete_btn.grid_remove()
 
@@ -1154,24 +1156,20 @@ class DownloadDialog(ctk.CTkToplevel):
         self._ask_text = ctk.CTkLabel(self._ask, text="", anchor="nw", justify="left", height=32,
                                       wraplength=WIDTH - 2 * PAD, font=self._body, text_color=T.TEXT)
         self._ask_text.grid(row=0, column=0, columnspan=3, sticky="ew")
-        self._keep_btn = ctk.CTkButton(self._ask, text=KEEP_LABEL, width=90, height=28, corner_radius=8,
-                                       font=self._body, fg_color="transparent", border_width=1,
-                                       border_color=T.RAISED_HOVER, hover_color=T.RAISED, text_color=T.TEXT,
-                                       text_color_disabled=T.TEXT_3, command=self.keep)
+        self._keep_btn = ctk.CTkButton(self._ask, text=KEEP_LABEL, width=90, height=28, font=self._body,
+                                       command=self.keep, **T.button("secondary"))
         self._keep_btn.grid(row=1, column=1, sticky="e", padx=(0, 8), pady=(8, 0))
-        self._yes_btn = ctk.CTkButton(self._ask, text=DELETE_YES_LABEL, width=DOWNLOAD_W, height=28, corner_radius=8,
-                                      font=self._body_bold, fg_color=T.DANGER, hover_color=T.DANGER_HOVER,
-                                      text_color=T.TEXT, text_color_disabled=T.TEXT_3, command=self.delete_for_good)
+        self._yes_btn = ctk.CTkButton(self._ask, text=DELETE_YES_LABEL, width=DOWNLOAD_W, height=28,
+                                      font=self._body_bold, command=self.delete_for_good,
+                                      **{**T.button("danger"), "text_color_disabled": T.TEXT_3})
         self._yes_btn.grid(row=1, column=2, sticky="e", pady=(8, 0))
         self._ask.grid_remove()
         # the one action here that stops something: bold, in the colour of the error text
-        self._cancel_btn = ctk.CTkButton(act, text="Cancel download", width=130, height=28, corner_radius=8,
-                                         font=self._body_bold, fg_color=T.RAISED, hover_color=T.RAISED_HOVER,
-                                         text_color=T.RED_TEXT, text_color_disabled=T.TEXT_3, command=self.cancel)
-        self._discard_btn = ctk.CTkButton(act, text="Discard partial download", width=170, height=28, corner_radius=8,
-                                          font=self._body, fg_color="transparent", border_width=1,
-                                          border_color=T.RAISED_HOVER, hover_color=T.RAISED, text_color=T.TEXT_2,
-                                          text_color_disabled=T.TEXT_3, command=self.discard)
+        self._cancel_btn = ctk.CTkButton(act, text="Cancel download", width=130, height=28, font=self._body_bold,
+                                         command=self.cancel, **{**T.button("secondary"), "text_color": T.RED_TEXT})
+        self._discard_btn = ctk.CTkButton(act, text="Discard partial download", width=170, height=28,
+                                          font=self._body, command=self.discard,
+                                          **{**T.button("ghost"), "hover_color": T.RAISED})
 
         # ---- 7. the message (one plain sentence; colour by kind)
         self.grid_rowconfigure(10, weight=1)
@@ -1594,7 +1592,7 @@ class DownloadDialog(ctk.CTkToplevel):
         self._cfg(self._list_btn, state="normal" if f.can_list else "disabled")
         can = f.can_download
         self._cfg(self._download_btn, text=f.download_label, state="normal" if can else "disabled",
-                  fg_color=T.TEXT if can else T.SURFACE)
+                  fg_color=T.ACCENT if can else T.SURFACE)
         if folder:
             self._shown(self._download_btn, False)
             self._shown(self._delete_btn, True)
