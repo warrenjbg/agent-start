@@ -1263,14 +1263,18 @@ def test_ram_list(app, det, ep) -> None:
     shot(app, "ram_list")
     check(pump_until(app, lambda: load_state_file().get("ram_list_open") is True, 3), "the open list is remembered")
 
-    # hidden in the tray: no scans
+    # hidden in the tray: no scans. Really hidden: _tick re-reads _iconic from the window's state every TICK_MS,
+    # so only setting the flag let a tick inside the 2.5 s put it back (a scan then ran: a flaky check)
+    app.withdraw()
     app._iconic = True
     n = len(calls)
     app._ram_wake = True
     pump(app, 2.5)
     check(len(calls) == n, f"no scan while the window is hidden ({len(calls) - n})")
+    app.deiconify()
     app._iconic = False
     check(pump_until(app, lambda: len(calls) > n, 3), "scans again once the window is visible")
+    pump(app, 0.4)
 
     # the bar's title closes it again; the window shrinks back
     app.mem_title._label.event_generate("<Button-1>")
