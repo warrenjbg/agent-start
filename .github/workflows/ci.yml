@@ -20,6 +20,12 @@ on:
 permissions:
   contents: read
 
+# Supply chain: every action is pinned to a full commit SHA (a tag can be moved; a SHA cannot), with the tag it was
+# taken from in the comment - look a new one up with `git ls-remote https://github.com/actions/<name> refs/tags/vX*`.
+# checkout keeps no token in .git/config (persist-credentials: false): nothing here pushes. pip itself is pinned;
+# the requirements are pinned by version in requirements*.txt but not by hash (--require-hashes needs a lockfile with
+# the hashes of every transitive dependency, which this repo does not keep yet).
+
 defaults:
   run:
     shell: bash   # Git Bash on the Windows runner: runs with -e, so a failing pip line fails the step
@@ -29,14 +35,16 @@ jobs:
     name: ruff + mypy
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: "3.14"
       - name: Install
         run: |
           python -m venv .venv
-          .venv/Scripts/python.exe -m pip install --upgrade pip
+          .venv/Scripts/python.exe -m pip install pip==26.2.2
           .venv/Scripts/python.exe -m pip install -r requirements.txt -r requirements-dev.txt
       - name: ruff
         run: .venv/Scripts/python.exe -m ruff check --output-format=github .
@@ -58,8 +66,10 @@ jobs:
       PYTHONIOENCODING: utf-8
       # STRATA_DIR is deliberately unset: the optional real-Strata checks skip themselves.
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: ${{ matrix.python }}
       # A stdlib venv at .venv is required, not just tidy: test_reopen / test_game_watch copy .venv\Scripts\python.exe
@@ -67,7 +77,7 @@ jobs:
       - name: Install
         run: |
           python -m venv .venv
-          .venv/Scripts/python.exe -m pip install --upgrade pip
+          .venv/Scripts/python.exe -m pip install pip==26.2.2
           .venv/Scripts/python.exe -m pip install -r requirements.txt
       - name: Headless test suites
         run: .venv/Scripts/python.exe tools/run_tests.py --ci
