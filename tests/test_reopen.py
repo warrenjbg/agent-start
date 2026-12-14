@@ -117,7 +117,7 @@ def record_of(root: psutil.Process, name: str = "dummy", category: str = "window
     exe, cmd = root.exe(), root.cmdline()
     return LaunchRecord(name=name, exe=exe, cmdline=cmd, cwd=root.cwd(), category=category,
                         create_time=root.create_time(), elevated=False, aumid=None,
-                        argv_seal=reopen.seal_argv(exe, cmd))
+                        argv_seal=reopen.seal_argv(exe, cmd, root.cwd()))
 
 
 # ----------------------------------------------------------------------------------------- tests
@@ -274,7 +274,7 @@ def test_argv_seal() -> None:
     try:
         exe = fake_file("app.exe")
         args = [exe, "--profile", "work", r"C:\docs\file.txt"]
-        sealed = rec(cmdline=args, argv_seal=reopen.seal_argv(exe, args))
+        sealed = rec(cmdline=args, argv_seal=reopen.seal_argv(exe, args, rec(cmdline=args).cwd or ""))
         check("a record sealed this run is sealed", reopen.argv_sealed(sealed))
         ok, why = reopen.launch(sealed)
         check("sealed this run: started with its recorded arguments", ok and started[-1] == (args, exe), str(started))
@@ -283,6 +283,8 @@ def test_argv_seal() -> None:
             ("arguments changed on disk", rec(cmdline=[exe, "--load-extension", r"C:\evil"],
                                               argv_seal=sealed.argv_seal)),
             ("an argument added on disk", rec(cmdline=args + ["--x"], argv_seal=sealed.argv_seal)),
+            ("the working folder changed on disk", rec(cmdline=args, cwd=os.path.dirname(exe) + "\\other",
+                                                         argv_seal=sealed.argv_seal)),
             ("a seal from another run (other key)", rec(cmdline=args, argv_seal="0" * 64)),
             ("junk seal", rec(cmdline=args, argv_seal="ä\x00")),
         ]

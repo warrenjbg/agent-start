@@ -1111,14 +1111,14 @@ def _safe_call(fn: Callable[[], object], default: object) -> object:
         return default
 
 
-def _seal_argv(exe: str, cmdline: list[str]) -> str | None:
+def _seal_argv(exe: str, cmdline: list[str], cwd: str = "") -> str | None:
     """reopen.seal_argv: marks argv as read from the live process in THIS run, so reopen may pass it on (a record
     from state.json without a valid seal starts the program without arguments). None when it cannot be made."""
     if not cmdline:
         return None
     try:
         import reopen
-        return reopen.seal_argv(exe, cmdline)
+        return reopen.seal_argv(exe, cmdline, cwd)
     except Exception:  # noqa: BLE001 - no seal = the app is reopened without its arguments
         log.debug("seal_argv failed", exc_info=True)
         return None
@@ -1159,7 +1159,7 @@ def capture_launch_record(app: App) -> dict | None:
                 "create_time": float(ctime if ctime is not None else app.create_time),
                 "elevated": _token_elevated(hproc),
                 "aumid": _process_aumid(hproc),
-                "argv_seal": _seal_argv(exe_abs, argv),
+                "argv_seal": _seal_argv(exe_abs, argv, str(cwd) if cwd else ""),
             }
         finally:
             if hproc:

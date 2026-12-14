@@ -87,14 +87,12 @@ _FROZEN_STRIP_PREFIXES = ("_PYI_", "_MEIPASS")
 _ARGV_KEY = secrets.token_bytes(32)
 
 
-def seal_argv(exe: str, cmdline: Iterable[str]) -> str:
+def seal_argv(exe: str, cmdline: Iterable[str], cwd: str = "") -> str:
     """The seal for argv recorded THIS run from a live process (detector.capture_launch_record calls it). Only a
-    record carrying it is relaunched with its arguments; see the module docstring."""
-    try:
-        norm_exe = os.path.normcase(os.path.abspath(exe)) if exe else ""
-    except (OSError, ValueError):
-        norm_exe = ""
-    msg = json.dumps([norm_exe, [str(c) for c in cmdline]], ensure_ascii=False).encode("utf-8", "surrogatepass")
+    record carrying it is relaunched with its arguments and its working folder (relative arguments get their
+    meaning from it, so it is sealed too); see the module docstring."""
+    msg = json.dumps([_norm_path(exe), [str(c) for c in cmdline], _norm_path(cwd)],
+                     ensure_ascii=False).encode("utf-8", "surrogatepass")
     return hmac.new(_ARGV_KEY, msg, hashlib.sha256).hexdigest()
 
 
@@ -103,7 +101,7 @@ def argv_sealed(rec: "LaunchRecord") -> bool:
     if not rec.argv_seal or not rec.cmdline:
         return False
     try:
-        return hmac.compare_digest(str(rec.argv_seal), seal_argv(rec.exe, rec.cmdline))
+        return hmac.compare_digest(str(rec.argv_seal), seal_argv(rec.exe, rec.cmdline, rec.cwd or ""))
     except (TypeError, ValueError, UnicodeError):
         return False
 
@@ -425,13 +423,15 @@ def launch(rec: LaunchRecord | dict) -> tuple[bool, str]:
             return False, SKIP_MISSING
         if rec.cmdline and not _resolves_to_exe(rec.cmdline[0], rec):
             return False, "command line does not match the program"
-        if rec.cmdline and argv_sealed(rec):
+        sealed = bool(rec.cmdline) and argv_sealed(rec)
+        if sealed:
             argv = list(rec.cmdline)
         else:
             if len(rec.cmdline) > 1:
                 log.info("reopen: starting %s without its earlier arguments (not recorded in this run)", rec.name)
             argv = [exe]
-        cwd = rec.cwd if rec.cwd and os.path.isdir(rec.cwd) else os.path.dirname(exe)
+        # the recorded working folder only with a valid seal (it is part of it); otherwise the exe's own folder
+        cwd = rec.cwd if sealed and rec.cwd and os.path.isdir(rec.cwd) else os.path.dirname(exe)
         p = _popen_detached(argv, exe, cwd)
         _remember(p.pid)
         log.info("reopen: started %s pid %s", rec.name, p.pid)
