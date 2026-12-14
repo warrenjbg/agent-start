@@ -1,4 +1,20 @@
 //! Pure logic of Agent Start (no Windows calls, no I/O). Each module is a port of the Python module of the same
 //! name, with its checks ported alongside.
 
+pub mod config_store;
+#[cfg(test)]
+mod golden;
+pub mod engine_log;
+pub mod fit_check;
+pub mod fit_watch;
+pub mod idle_watch;
+pub mod launcher_bat;
+pub mod load_progress;
+pub mod mem_watch;
+pub mod metrics_store;
+pub mod ntpath;
+pub mod pyjson;
+pub mod pyutil;
+pub mod ram_plan;
+pub mod resume_watch;
 pub mod text_util;
