@@ -124,6 +124,64 @@ def t_strata_identity() -> None:
     check(not e.verified_by_process(inside, {}), "no strata_dir configured: process facts prove nothing")
 
 
+def t_strata_wide_dir() -> None:
+    """A strata_dir at a drive root, the user profile or another folder that holds far more than Strata proves
+    nothing: with C:\\ as strata_dir, "under strata_dir" would be every program on the drive."""
+    env = {"USERPROFILE": r"C:\Users\me", "SystemRoot": r"C:\Windows", "ProgramFiles": r"C:\Program Files",
+           "LOCALAPPDATA": r"C:\Users\me\AppData\Local"}
+    for d, want, why in (("", True, "empty"), ("C:\\", True, "a drive root"), ("C:", True, "a bare drive"),
+                         ("D:\\", True, "another drive's root"), (r"\\nas\share", True, "a share root"),
+                         (r"C:\Users\me", True, "the user profile"), (r"C:\Users", True, "the folder above it"),
+                         (r"C:\Users\me\Downloads", True, "Downloads"), (r"C:\Users\me\Desktop\\", True, "Desktop"),
+                         (r"C:\Windows", True, "Windows"), (r"C:\Program Files", True, "Program Files"),
+                         (r"C:\Users\me\AppData\Local", True, "LocalAppData"),
+                         (r"C:\Users\me\Strata", False, "a folder in the profile"),
+                         (r"C:\Users\me\Downloads\Strata", False, "a folder in Downloads"),
+                         (r"C:\Program Files\Strata", False, "a folder in Program Files"),
+                         (r"C:\AI\Strata", False, "a plain install folder"), (r"C:\Strata", False, "C:\\Strata")):
+        check(base.wide_dir(d, env) is want, f"wide_dir: {why} ({d!r}) -> {want}")
+
+    e = StrataEngine()
+    prof = os.environ.get("USERPROFILE") or r"C:\Users\nobody"
+
+    def j(d: str, *parts: str) -> str:                # "c:" + "engine" must be c:\engine, not the drive-relative c:engine
+        return d.rstrip("\\/") + "\\" + "\\".join(parts)
+    reset()
+    srv_c = FakeProc(1, "python.exe", [r"C:\py\python.exe", r"C:\x\serve\server.py"], r"C:\py\python.exe")
+    srv_p = FakeProc(2, "python.exe", ["python", prof + r"\x\serve\server.py"], r"C:\py\python.exe")
+    for sdir, proc in (("C:\\", srv_c), ("c:", srv_c), (prof, srv_p), (os.path.dirname(prof), srv_p)):
+        cfg = {"strata_dir": sdir}
+        check(not e.verified_by_process(proc, cfg), f"strata_dir {sdir!r}: a server script under it proves nothing")
+        check(not e.owns_child(FakeProc(9, "x.exe", [], j(sdir, "engine", "x.exe")), cfg)
+              and not e.owns_child(FakeProc(10, "strata.exe", [], j(sdir, "engine", "strata.exe")), cfg),
+              f"strata_dir {sdir!r}: no exe under it is a Strata helper")
+        check(not e.protects_process(["x.exe"], j(sdir, "Apps", "x.exe"), cfg)
+              and e.protects_process(["python", r"C:\x\serve\server.py"], r"C:\py\python.exe", cfg),
+              f"strata_dir {sdir!r}: only the command line protects (not 'every exe on the drive')")
+        check(not e.claims_port(["python", j(sdir, "serve", "server.py")], 8080, cfg),
+              f"strata_dir {sdir!r}: no --port, so no claim on the default port")
+    reset()
+    par = FakeProc(50, "cmd.exe", ["cmd.exe", "/c", r"C:\run-x.bat"], r"C:\Windows\System32\cmd.exe", None, ctime=50)
+    root = FakeProc(100, "python.exe", [r"C:\py\python.exe", r"C:\serve\server.py"], r"C:\py\python.exe", 50)
+    check(e.launcher_process(root, {"strata_dir": "C:\\"}) is None, "strata_dir C:\\: a run-*.bat on C:\\ is no launcher")
+    check(e.launcher_process(root, {"strata_dir": "C:\\", "launcher_bat": r"C:\run-x.bat"}) is par,
+          "...the configured launcher .bat still is")
+
+    # owns_child follows the install's layout, not "anything under strata_dir"
+    cfg = {"strata_dir": S}
+    for exe, want, why in ((S + r"\engine\strata.exe", True, "engine\\strata.exe"),
+                           (S + r"\engine\helper.exe", True, "another exe in engine\\"),
+                           (S + r"\strata-vision.exe", True, "strata-vision.exe"),
+                           (S + r"\bin\strata-vision.exe", True, "strata-vision.exe in a subfolder"),
+                           (PY, True, "the venv python"), (S + r"\.venv\Scripts\pythonw.exe", True, "the venv pythonw"),
+                           (S + r"\tools\other.exe", False, "a tool the user keeps in the Strata folder"),
+                           (S + r"\enginex\strata2.exe", True, "strata*.exe (by name)"),
+                           (S + r"\enginex\x.exe", False, "engineX\\ is not engine\\"),
+                           (r"C:\AI\StrataX\engine\strata.exe", False, "a sibling folder"),
+                           (r"C:\Py\python.exe", False, "a python outside strata_dir")):
+        check(e.owns_child(FakeProc(7, os.path.basename(exe), [exe], exe), cfg) is want, f"owns_child: {why} -> {want}")
+
+
 def t_strata_launch() -> None:
     e = StrataEngine()
     tmp = Path(tempfile.mkdtemp(prefix="agentstart-eng-"))
@@ -674,7 +732,7 @@ def t_base_defaults() -> None:
 
 
 def main() -> int:
-    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_launch, t_sweep_protection, t_other_engine_stop,
+    for t in (t_registry, t_strata_probe, t_strata_identity, t_strata_wide_dir, t_strata_launch, t_sweep_protection, t_other_engine_stop,
               t_engine_cannot_widen, t_api_key_headers, t_loopback_only, t_review_fixes, t_command_launch,
               t_base_defaults):
         try:

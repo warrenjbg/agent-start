@@ -302,6 +302,42 @@ def dir_prefix(d: str | None) -> str:
         return ""
 
 
+_WIDE_ENV = ("SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData",
+             "USERPROFILE", "PUBLIC", "APPDATA", "LOCALAPPDATA")
+_WIDE_PROFILE_DIRS = ("Desktop", "Documents", "Downloads")
+
+
+def wide_dir(d: str | None, env: Mapping[str, str] | None = None) -> bool:
+    """True for a folder too wide to prove anything by "this exe lies under it": empty, a drive or share root, the
+    Windows folder, Program Files, ProgramData, the user profile (and AppData), the profile's Desktop / Documents /
+    Downloads - or any folder that CONTAINS one of those (C:\\Users). A folder inside one of them is fine."""
+    d = str(d or "").strip().strip('"')
+    if not d or (len(d) >= 2 and d[1] == ":" and not d[2:].strip("\\/")):
+        return True                                      # empty, "C:" (abspath would make it the cwd), "C:\"
+    env = os.environ if env is None else env
+    try:
+        forms = {os.path.normcase(p(d)).rstrip("\\/") for p in (os.path.abspath, os.path.realpath)}
+    except (OSError, ValueError):
+        return True
+    for f in forms:
+        if not os.path.splitdrive(f)[1].strip("\\/"):
+            return True                                  # C:\ or \\server\share
+    wide: list[str] = [str(env.get(k) or "") for k in _WIDE_ENV]
+    prof = str(env.get("USERPROFILE") or "")
+    if prof:
+        wide += [os.path.join(prof, sub) for sub in _WIDE_PROFILE_DIRS]
+    for w in wide:
+        if not w.strip():
+            continue
+        try:
+            nw = os.path.normcase(os.path.abspath(w)).rstrip("\\/")
+        except (OSError, ValueError):
+            continue
+        if any(nw == f or nw.startswith(f + os.sep) for f in forms):
+            return True
+    return False
+
+
 def path_under(path: str | None, prefix: str) -> bool:
     """True iff `path` (also after resolving links) lies under `prefix` (a dir_prefix() result)."""
     if not path or not prefix:
