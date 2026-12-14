@@ -354,6 +354,73 @@ def test_stepped() -> None:
     check("default snapshot is game_watch.snapshot", ResumeWatcher(DIRS)._snapshot is game_watch.snapshot)
 
 
+def test_shared_hosts() -> None:
+    section("3b. an app that runs as a shared host exe (javaw, python, WebView2) closes when ITS processes close")
+    JAVAW = r"C:\Program Files\Java\jre\bin\javaw.exe"
+    check("shared_exe: host runtimes and anything under %SystemRoot%",
+          resume_watch.shared_exe(JAVAW) and resume_watch.shared_exe(r"C:\Python312\python.exe")
+          and resume_watch.shared_exe(r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe")
+          and resume_watch.shared_exe(r"C:\Windows\System32\notepad.exe", system_root=r"C:\Windows")
+          and not resume_watch.shared_exe(BLENDER, system_root=r"C:\Windows") and not resume_watch.shared_exe(None))
+    mc = target_for_app(pid=400, create_time=NOW - 100, exe=JAVAW, title="Minecraft",
+                        members=[(401, NOW - 99)], now=0.0)
+    other_java = fp(900, JAVAW, age=500)                 # an IDE that runs as javaw too
+    check("another app's javaw.exe does not keep it 'running' (it used to, forever)",
+          not is_running(mc, [other_java], DIRS), str(mc))
+    check("...nor without the kernel's parent links",
+          not is_running(mc, [fp(901, JAVAW, age=5)], DIRS, parents=None))
+    check("a recorded member alive -> running (as before)", is_running(mc, [fp(401, JAVAW, age=99)], DIRS))
+    parents = {902: (400, NOW - 5)}                      # started by the (now closed) launcher member 400
+    check("a javaw.exe started by one of its processes -> running",
+          is_running(mc, [fp(902, JAVAW, age=5)], DIRS, parents=parents))
+    parents = {903: (950, NOW - 4), 950: (400, NOW - 6)}  # grandchild through a still-running helper
+    check("...also further down the tree", is_running(mc, [fp(903, JAVAW, age=4)], DIRS, parents=parents))
+    parents = {904: (400, NOW - 3), 400: (10, NOW - 20)}  # pid 400 alive again, but a later process
+    check("a parent pid that was reused by a later process does not count",
+          not is_running(mc, [fp(904, JAVAW, age=3)], DIRS, parents=parents))
+    parents = {905: (400, NOW - 200)}                    # older than the member: cannot be its child
+    check("a process older than the member is not its child",
+          not is_running(mc, [fp(905, JAVAW, age=200)], DIRS, parents=parents))
+    check("an app-specific exe still counts when relaunched (Blender)",
+          is_running(target_for_app(pid=300, create_time=NOW - 100, exe=BLENDER, title="Blender", now=0.0),
+                     [fp(999, BLENDER, age=1)], DIRS))
+
+    clock, got = FakeClock(), []
+    calls: list[int] = []
+
+    def table():
+        calls.append(1)
+        return {902: (400, NOW - 5)}
+    snap = Snap(BG + [other_java])
+    w = ResumeWatcher(DIRS, lambda t, s_: got.append(t.title), snapshot_fn=snap, clock=clock, confirm_s=10,
+                      table_fn=table)
+    w.watch(mc)
+    for t in (0, 5, 10):
+        clock.t = t
+        w._tick()
+    check("watcher: Minecraft closed while an IDE's javaw.exe runs -> reported closed", got == ["Minecraft"],
+          str(got))
+    check("watcher: the parent links are read for a shared-host target", len(calls) == 3, str(len(calls)))
+    got.clear()
+    snap.procs = BG + [other_java, fp(902, JAVAW, age=5)]
+    w.watch(mc)
+    for t in (20, 25, 30, 35):
+        clock.t = t
+        w._tick()
+    check("watcher: its own relaunched javaw.exe keeps it running", got == [] and w.watching, str(got))
+    calls.clear()
+    w.watch(target_for_app(pid=300, create_time=NOW - 100, exe=BLENDER, title="Blender", now=0.0))
+    w._tick()
+    check("watcher: no kernel call for an app-specific exe", calls == [], str(len(calls)))
+    check("default: real parent links for the real snapshot, none for a fake one",
+          ResumeWatcher(DIRS)._table_fn is resume_watch._system_parents
+          and ResumeWatcher(DIRS, snapshot_fn=Snap(BG))._table_fn is None)
+    real = resume_watch._system_parents()
+    me = psutil.Process(os.getpid())
+    check("real parent links: own parent and create_time", real is not None and real.get(os.getpid(), (0, 0))[0]
+          == me.ppid(), str((real or {}).get(os.getpid())))
+
+
 # ----------------------------------------------------------------------------------------- 4. real thread
 
 def test_thread() -> None:
@@ -459,7 +526,8 @@ def test_real_snapshot() -> None:
 
 def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="  log %(levelname)s %(message)s")
-    for fn in (test_targets_and_running, test_decide, test_stepped, test_thread, test_real_snapshot):
+    for fn in (test_targets_and_running, test_decide, test_stepped, test_shared_hosts, test_thread,
+               test_real_snapshot):
         try:
             fn()
         except Exception:

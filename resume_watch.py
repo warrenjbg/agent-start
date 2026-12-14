@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 import game_watch
-from detector import norm_path
+from detector import norm, norm_path, under_dir
 from game_watch import _exclusions, _game_procs, _info_of, current_session_filter, install_of
 
 log = logging.getLogger("agent_start")
@@ -36,6 +36,16 @@ log = logging.getLogger("agent_start")
 INTERVAL_S = 5.0                 # one process snapshot per this many seconds while a target is watched
 CT_TOLERANCE_S = 1.0             # (pid, create_time) match: psutil create_time jitter of the same process
 MAX_GAP_S = 15.0                 # two 'not running' observations further apart than this restart the confirm window
+# Shared host programs: many unrelated apps run as one of these (a Java game and a Java IDE are both javaw.exe; a
+# WebView2 window is msedgewebview2.exe in a dozen apps). An app target whose exe is one of these (or lives under
+# %SystemRoot%) is NOT "running again" because some process has the same exe: only its own recorded processes, or
+# a process started by one of them, count.
+SHARED_HOST_EXES: frozenset[str] = frozenset({
+    "java", "javaw", "javaws", "python", "pythonw", "py", "pyw", "node", "electron", "dotnet", "msedgewebview2",
+    "ruby", "perl", "php", "cmd", "powershell", "pwsh", "conhost", "wscript", "cscript", "mshta", "rundll32",
+    "dllhost", "svchost", "explorer", "applicationframehost", "runtimebroker", "msiexec", "wsl", "wslhost",
+})
+MAX_ANCESTRY = 32                # parent links followed when looking for a recorded member
 
 # config.json keys (missing key = default; bad value = default; numbers are clamped), read like mem_watch does.
 CONFIG_DEFAULTS: dict[str, float] = {
@@ -139,9 +149,52 @@ def target_for_app(report: Any = None, *, pid: int | None = None, create_time: f
 
 # ---------------------------------------------------------------------------------------------------- pure core
 
+def shared_exe(exe: str | None, system_root: str | None = None) -> bool:
+    """Is exe a program many unrelated apps run as (SHARED_HOST_EXES, or anything under %SystemRoot%)?"""
+    if not exe:
+        return False
+    if norm(os.path.basename(str(exe))) in SHARED_HOST_EXES:
+        return True
+    if system_root is None:
+        system_root = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
+    return bool(system_root) and under_dir(str(exe), system_root)
+
+
+Parents = Mapping[int, tuple[int, Any]]  # pid -> (parent pid, create_time) from the kernel table
+
+
+def _started_by_member(pid: int, ct: float | None, by_pid: dict[int, float], parents: Parents | None,
+                       tolerance_s: float) -> bool:
+    """Was this process started (directly or further down) by a recorded member? Parent links come from the kernel
+    table; a parent pid only counts when the child started after the member (a reused pid started later cannot
+    be its parent) and, when the parent is still alive, its create_time is the member's."""
+    if parents is None or ct is None:
+        return False
+    cur, cur_ct = pid, ct
+    for _ in range(MAX_ANCESTRY):
+        row = parents.get(cur)
+        if row is None:
+            return False
+        ppid = int(row[0])
+        if ppid <= 0 or ppid == cur:
+            return False
+        prow = parents.get(ppid)
+        pct = _float(prow[1]) if prow is not None else None
+        want = by_pid.get(ppid)
+        if want is not None and cur_ct + tolerance_s >= want:
+            if pct is None or abs(pct - want) <= tolerance_s:
+                return True
+        if prow is None or pct is None or pct > cur_ct + tolerance_s:
+            return False                            # parent gone, or a later process with a reused pid
+        cur, cur_ct = ppid, pct
+    return False
+
+
 def _app_running(target: ResumeTarget, procs: list[dict], tolerance_s: float,
-                 session_ok: Callable[[int], bool] | None, self_pid: int | None) -> bool:
+                 session_ok: Callable[[int], bool] | None, self_pid: int | None,
+                 parents: Parents | None = None) -> bool:
     by_pid = {int(m[0]): float(m[1]) for m in target.members}
+    shared = shared_exe(target.exe)
     for info in procs:
         try:
             pid = info.get("pid")
@@ -156,7 +209,10 @@ def _app_running(target: ResumeTarget, procs: list[dict], tolerance_s: float,
             if target.exe and pid != self_pid:
                 exe = info.get("exe")
                 if exe and norm_path(str(exe)) == target.exe and (session_ok is None or session_ok(pid)):
-                    return True                     # same program running again (restart / relaunch via a stub)
+                    if not shared:
+                        return True                 # same program running again (restart / relaunch via a stub)
+                    if _started_by_member(pid, _float(info.get("create_time")), by_pid, parents, tolerance_s):
+                        return True                 # a shared host (javaw, python, ...) started by the app itself
         except Exception as exc:  # one bad entry never breaks the check
             log.debug("resume_watch: skipped a process entry: %s", exc)
     return False
@@ -164,11 +220,14 @@ def _app_running(target: ResumeTarget, procs: list[dict], tolerance_s: float,
 
 def is_running(target: ResumeTarget, procs: Iterable, game_dirs: Iterable[str], tolerance_s: float = CT_TOLERANCE_S,
                *, game_exclude: Iterable[str] = (), session_ok: Callable[[int], bool] | None = None,
-               self_pid: int | None = None) -> bool:
+               self_pid: int | None = None, parents: Parents | None = None) -> bool:
     """Is the target running in this snapshot (dicts like game_watch.snapshot(): pid/name/exe/create_time)?
 
     * Any target: a recorded member is alive (pid AND create_time within tolerance_s, so a reused pid does not
       count), or a process with the same normalised exe path exists (session_ok-filtered; self_pid never counts).
+      When that exe is a shared host (shared_exe: javaw.exe, python.exe, msedgewebview2.exe, anything under
+      %SystemRoot%), such a process counts only when a recorded member started it (parents: pid -> (parent pid,
+      create_time), e.g. from mem_watch.system_process_table; without it, never).
     * kind 'game' with a game_key, additionally: any process game_watch maps to the same install key - with
       game_watch's own exclusions (LAUNCHER_NAMES, game_exclude, ignored installs/segments), so a leftover
       launcher or crash handler of the install does not keep the game 'running'.
@@ -184,7 +243,7 @@ def is_running(target: ResumeTarget, procs: Iterable, game_dirs: Iterable[str], 
         for _info, key, _title in _game_procs(plist, dirs, _exclusions(game_exclude), session_ok):
             if key == target.game_key:
                 return True
-    return _app_running(target, plist, float(tolerance_s), session_ok, self_pid)
+    return _app_running(target, plist, float(tolerance_s), session_ok, self_pid, parents)
 
 
 @dataclass(frozen=True)
@@ -227,6 +286,13 @@ def decide(state: ResumeState, running: bool, now: float, *, confirm_s: float = 
 _REAL = object()                  # session_ok default: current-session filter for the real snapshot, none for fakes
 
 
+def _system_parents() -> Parents | None:
+    """pid -> (parent pid, create_time) for every process, from mem_watch's one kernel call; None if unavailable."""
+    import mem_watch
+    table = mem_watch.system_process_table()
+    return None if table is None else {pid: (row.ppid, row.create_time) for pid, row in table.items()}
+
+
 class ResumeWatcher:
     """Background 'resume-watch' thread around is_running() + decide(). Observe only.
 
@@ -244,13 +310,16 @@ class ResumeWatcher:
                  confirm_s: float | None = None, expire_s: float | None = None, max_gap_s: float | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  wait: Callable[[threading.Event, float | None], Any] | None = None,
-                 self_pid: int | None = None) -> None:
+                 self_pid: int | None = None, table_fn: Any = _REAL) -> None:
         self._game_dirs = game_dirs
         self._game_exclude = game_exclude
         self._cfg = cfg
         self.on_closed = on_closed
         self.interval_s = max(0.01, float(interval_s))
         self._snapshot = snapshot_fn if snapshot_fn is not None else game_watch.snapshot
+        if table_fn is _REAL:                    # the kernel parent links: real for the real snapshot, none for fakes
+            table_fn = _system_parents if snapshot_fn is None else None
+        self._table_fn: Callable[[], Parents | None] | None = table_fn
         if session_ok is _REAL:
             session_ok = current_session_filter() if snapshot_fn is None else None
         self._session_ok: Callable[[int], bool] | None = session_ok
@@ -361,8 +430,14 @@ class ResumeWatcher:
             return self.interval_s
         dirs = [str(d) for d in (self._value(self._game_dirs) or []) if d and str(d).strip()]
         excl = [n for n in (self._value(self._game_exclude) or []) if isinstance(n, str) and n]
+        parents: Parents | None = None
+        if self._table_fn is not None and target.members and shared_exe(target.exe):
+            try:                                        # only for a shared-host target: one kernel call (~2 ms)
+                parents = self._table_fn()
+            except Exception:  # noqa: BLE001
+                log.debug("resume_watch: process table failed", exc_info=True)
         running = is_running(target, procs, dirs, CT_TOLERANCE_S, game_exclude=excl, session_ok=self._session_ok,
-                             self_pid=self.self_pid)
+                             self_pid=self.self_pid, parents=parents)
         c = self._value(self._cfg)
         rc = ResumeConfig.from_config(c if isinstance(c, Mapping) else None)
         confirm = rc.confirm_s if self._confirm_s is None else float(self._confirm_s)
