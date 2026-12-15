@@ -21,7 +21,7 @@ export global ModelsData {
     in-out property <bool> strata;          // the list is Strata's launchers (no files, no delete, no download)
     in-out property <string> strata-key;   // the launcher selected (its key in the tray's list)
     in-out property <string> header;        // "llama-models · 3 models · 25.0 GB"
-    in-out property <string> folder;        // the full path, for the tooltip-less second look
+    in-out property <string> folder;        // the models folder, cut in the middle to keep its end
     in-out property <string> free;
     // the list
     in-out property <[FileRow]> rows;
@@ -293,11 +293,17 @@ export component ModelsView inherits Rectangle {
                 }
             }
             Text {
-                text: "A .gguf from a public Hugging Face repo, into " + ModelsData.folder
-                    + (ModelsData.free != "" ? " (" + ModelsData.free + ")" : "");
+                text: "A .gguf from a public Hugging Face repo.";
                 color: Theme.muted;
                 font-size: Theme.fs-label;
                 wrap: word-wrap;
+            }
+            // the folder on its own line, cut in the middle (Rust), so its last folder shows
+            Text {
+                text: "Into " + ModelsData.folder + (ModelsData.free != "" ? " · " + ModelsData.free : "");
+                color: Theme.muted;
+                font-size: Theme.fs-label;
+                overflow: elide;
             }
             HorizontalLayout {
                 spacing: 8px;

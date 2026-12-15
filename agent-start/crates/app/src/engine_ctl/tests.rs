@@ -1826,10 +1826,10 @@ fn a_model_picked_while_starting_is_switched_to_once_it_serves() {
     starting(&mut c, &pc);
     // the pick is kept, nothing stops or is written; a second pick replaces the first
     c.apply_config(model_write(MODEL_A), "a".into()).unwrap();
-    assert_eq!(c.queued_line().as_deref(), Some("Switching to a when ready"));
+    assert_eq!(c.queued_line().as_deref(), Some("When ready, switches to a"));
     c.apply_config(model_write(MODEL_B), "b · 6.8 GB".into()).unwrap();
     c.drain();
-    assert_eq!(c.queued_line().as_deref(), Some("Switching to b when ready"));
+    assert_eq!(c.queued_line().as_deref(), Some("When ready, switches to b"));
     assert_eq!(pc.sup().stop_count(), 0, "the start that runs is left alone");
     assert_eq!(saved_model(&h), MODEL_A, "nothing written yet");
     // ready: the normal switch (the safe stop, then the new model)

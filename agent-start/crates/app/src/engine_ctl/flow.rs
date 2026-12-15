@@ -402,13 +402,18 @@ impl EngineCtl {
         self.queued_switch = Some((write, label));
     }
 
-    /// The engine block's line while a switch waits for the start: "Switching to <label> when ready". Before the
-    /// launch (the scan or the closing of the ticked apps still runs) it is not waiting for a start: "Switching to
-    /// <label>…".
+    /// The engine block's line while a switch waits for the start: "When ready, switches to <label>" (the verb
+    /// first, so a long name is what gets cut). Before the launch (the scan or the closing of the ticked apps still
+    /// runs) it is not waiting for a start: "Switching to <label>…".
     pub fn queued_line(&self) -> Option<String> {
-        let name = |l: &str| agent_start_core::text_util::short(l.split(" · ").next().unwrap_or(l).trim(), 18);
-        let when = if self.ui == Ui::Preparing { "…" } else { " when ready" };
-        self.queued_switch.as_ref().map(|(_, l)| format!("Switching to {}{when}", name(l)))
+        let name = |l: &str| agent_start_core::text_util::short(l.split(" · ").next().unwrap_or(l).trim(), 32);
+        self.queued_switch.as_ref().map(|(_, l)| {
+            if self.ui == Ui::Preparing {
+                format!("Switching to {}…", name(l))
+            } else {
+                format!("When ready, switches to {}", name(l))
+            }
+        })
     }
 
     /// A pick while the start is still being prepared (the scan, the close-apps list, or the closing of the ticked

@@ -550,7 +550,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         w.set_message_tone(v.tone);
     }
     w.set_can_use(models_use_key(ui, c, ctl).is_some());
-    w.set_folder(v.folder.into());
+    w.set_folder(agent_start_core::ui_text::mid_path(&v.folder, 40).into());
     w.set_free(v.free.into());
     w.set_hf_rows(file_rows(v.hf_rows));
     w.set_can_download(v.can_download);
@@ -1135,7 +1135,8 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
         if about.is_empty() { format!("v{}", update_ctl::VERSION) } else { format!("v{} · {about}", update_ctl::VERSION) }
             .into(),
     );
-    w.set_data_folder(agent_start_system::engine_sys::data_dir().display().to_string().into());
+    let data = agent_start_system::engine_sys::data_dir().display().to_string();
+    w.set_data_folder(agent_start_core::ui_text::mid_path(&data, 34).into());
     let api = ctl.cfg().get("endpoint_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
     w.set_api_url(api.into());
     w.set_unsigned_page(u.unsigned_page().is_some());

@@ -818,7 +818,9 @@ fn list_rows(cfg: &PyValue) -> (String, Vec<Row>) {
     if backend_of(&json) == "llama_cpp" {
         let folder = crate::settings_ctl::models_folder(&json);
         let models = launchers::list_models(&folder);
-        return (format!("Models in {folder}"), llama_rows(cfg, &models, None));
+        // the path cut in the middle: its last folder is the part that tells folders apart
+        let shown = agent_start_core::ui_text::mid_path(&folder, 22);
+        return (format!("Models in {shown}"), llama_rows(cfg, &models, None));
     }
     let paths = launchers::list_launchers(cfg);
     let mut read: Vec<(String, Option<(String, String)>)> = Vec::new();
@@ -846,7 +848,9 @@ fn list_rows(cfg: &PyValue) -> (String, Vec<Row>) {
             Some(Row { label, current, pick: Pick::Strata { info: Box::new(info), file, controls, found: false } })
         })
         .collect();
-    let folders = model_menu::strata_folders(cfg).join(" · ");
+    let folders = model_menu::strata_folders(cfg);
+    let each = if folders.len() > 1 { 16 } else { 22 };
+    let folders = folders.iter().map(|f| agent_start_core::ui_text::mid_path(f, each)).collect::<Vec<_>>().join(" · ");
     (if folders.is_empty() { String::new() } else { format!("Launchers in {folders}") }, rows)
 }
 

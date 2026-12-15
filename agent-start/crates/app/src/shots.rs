@@ -77,7 +77,7 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     let w = ui.global::<PickerData>();
     w.set_engines(strs(&["Strata", "llama.cpp"]));
     w.set_engine_index(1);
-    w.set_source(r"Models in C:\Users\me\Downloads\llama-models".into());
+    w.set_source(r"Models in C:\…\llama-models".into());
     // each row's fit badge, problems only: needs more (close apps) / the SSD; a fine or unknown fit says nothing
     let rows = [("Qwen3-30B-A3B-Q4_K_M", "17.3 GB", true, "", 0),
                 ("gemma-3-12b-it-Q4_K_M", "6.8 GB", false, "Needs ~4.0 GB more (close apps)", 1),
@@ -122,7 +122,7 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     ui.set_status_detail("· experts into RAM · 0:42".into());
     ui.set_load_frac(0.55);
     ui.set_load_line("about 45 GB · usually 1:05".into());
-    ui.set_pending_line("Switching to gemma-3-12b-it-Q… when ready".into());
+    ui.set_pending_line("When ready, switches to gemma-3-12b-it-Q4_K_M".into());
     shoot(win, &ui, 330, 600, &dir.join(format!("overview-queued-switch-{t}.bmp")));
     ui.set_pending_line("".into());
     ui.set_load_frac(-1.0);
@@ -166,7 +166,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         name: n.into(), size: s.into(), note: note.into(), selectable: sel, chosen: ch,
     };
     w.set_header("llama-models · 3 models · 24.9 GB".into());
-    w.set_folder(r"C:\Users\me\Downloads\llama-models".into());
+    w.set_folder(r"C:\…\Downloads\llama-models".into());
     w.set_free("212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(vec![
         row("Qwen3-30B-A3B-Q4_K_M.gguf", "17.3 GB · 4-bit (Q4_K_M)", "in use", false, false),
@@ -270,7 +270,7 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     w.set_version("v1.9.0".into());
     w.set_update_text("Up to date · v1.9.0".into());
     w.set_api_url("http://127.0.0.1:9931/v1".into());
-    w.set_data_folder(r"C:\Users\me\AppData\Roaming\AgentStart".into());
+    w.set_data_folder(r"C:\…\Roaming\AgentStart".into());
     w.set_sum_behaviour("Games: turn llama.cpp off · memory: ask".into());
     w.set_sum_protected("2 apps never closed".into());
     w.set_sum_engine("llama.cpp · llama-server.exe".into());
