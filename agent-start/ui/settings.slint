@@ -119,33 +119,41 @@ component FieldError inherits Text {
     wrap: word-wrap;
 }
 
-// A short row: the label (and its description, muted, under it) left; the control right.
-component Row inherits HorizontalLayout {
+// A short row: the label (and its description, muted, under it) left; the control right. Every sub-page row has
+// the same rhythm: a line above it (`line`), 10 px above and below its text, at least 44 px.
+component Row inherits VerticalLayout {
     in property <string> label;
     in property <string> hint;
     in property <bool> enabled: true;
-    spacing: 12px;
-    min-height: 44px;
-    VerticalLayout {
-        horizontal-stretch: 1;
-        alignment: center;
-        spacing: 1px;
-        Text {
-            text: root.label;
-            color: root.enabled ? Theme.text : Theme.muted;
-            font-size: Theme.fs-body;
-            overflow: elide;
+    in property <bool> line: true;
+    spacing: 0px;
+    if root.line: Divider { }
+    HorizontalLayout {
+        spacing: 12px;
+        min-height: 44px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.label;
+                color: root.enabled ? Theme.text : Theme.muted;
+                font-size: Theme.fs-body;
+                overflow: elide;
+            }
+            if root.hint != "": Text {
+                text: root.hint;
+                color: Theme.muted;
+                font-size: Theme.fs-label;
+                wrap: word-wrap;
+            }
         }
-        if root.hint != "": Text {
-            text: root.hint;
-            color: Theme.muted;
-            font-size: Theme.fs-label;
-            wrap: word-wrap;
+        VerticalLayout {
+            alignment: center;
+            @children
         }
-    }
-    VerticalLayout {
-        alignment: center;
-        @children
     }
 }
 
@@ -171,12 +179,16 @@ component Choice inherits VerticalLayout {
     in property <string> field;
     in property <bool> enabled: true;
     in property <string> hint;
+    in property <bool> line: true;
     callback chosen(int);
     property <bool> open;
+    if root.line: Divider { }
     Rectangle {
         min-height: 44px;
         HorizontalLayout {
             spacing: 12px;
+            padding-top: 10px;
+            padding-bottom: 10px;
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
@@ -438,7 +450,7 @@ component NameList inherits VerticalLayout {
 component Group inherits VerticalLayout {
     in property <string> name;
     spacing: 0px;
-    padding-top: 8px;
+    padding-top: 12px;
     if root.name != "": SectionName {
         text: root.name;
         height: 26px;
@@ -559,6 +571,7 @@ export component SettingsView inherits Rectangle {
                     Group {
                         name: "General";
                         SwitchRow {
+                            line: false;
                             label: "Start with Windows";
                             hint: SettingsData.autostart-hint != "" ? SettingsData.autostart-hint : "In the tray, at sign-in";
                             checked: SettingsData.autostart;
@@ -603,6 +616,7 @@ export component SettingsView inherits Rectangle {
                 if SettingsData.page == 1: VerticalLayout {
                     PageHead { title: "When other apps need the PC"; }
                     for c[i] in SettingsData.choices: Choice {
+                        line: i > 0;
                         label: c.label;
                         choices: c.choices;
                         index: c.index;
@@ -612,28 +626,29 @@ export component SettingsView inherits Rectangle {
                     }
                     SwitchRow {
                         label: "Reopen closed apps";
-                        hint: "After turning off, the apps closed for it start again";
+                        hint: "Start the closed apps again after turning off";
                         checked: SettingsData.reopen-after;
                         toggled(on) => { SettingsData.reopen-toggled(on); }
                     }
                     SwitchRow {
                         label: "Skip choosing apps when the model fits";
-                        hint: "Turn on starts at once when there is room for the model";
+                        hint: "Turn on starts at once when there is room for it";
                         checked: SettingsData.skip-sweep;
                         toggled(on) => { SettingsData.skip-sweep-toggled(on); }
                     }
                     SwitchRow {
                         label: "Restart after a crash";
-                        hint: "Once, automatically, when the engine stops unexpectedly";
+                        hint: "Once, when the engine stops unexpectedly";
                         checked: SettingsData.crash-restart;
                         toggled(on) => { SettingsData.crash-restart-toggled(on); }
                     }
                     SwitchRow {
                         label: "Tell me when a reply finishes";
-                        hint: "A notification for replies over 20 s while the window is not in front";
+                        hint: "For replies over 20 s while the window is hidden";
                         checked: SettingsData.reply-toast;
                         toggled(on) => { SettingsData.reply-toast-toggled(on); }
                     }
+                    Divider { }
                     Group {
                         name: "Not a game";
                         Text {
@@ -794,6 +809,7 @@ export component SettingsView inherits Rectangle {
                 if SettingsData.page == 4: VerticalLayout {
                     PageHead { title: "Updates and about"; }
                     SwitchRow {
+                        line: false;
                         label: "Check for updates daily";
                         hint: SettingsData.updates-available ? "" : "Only the installed app checks";
                         enabled: SettingsData.updates-available;

@@ -339,9 +339,11 @@ export component SegmentBar inherits Rectangle {
 }
 
 // A view's section name: muted 12 px, plain case.
+// A group's heading ("General", "Not a game"): set apart from the muted descriptions by weight and colour.
 export component SectionName inherits Text {
-    color: Theme.muted;
+    color: Theme.text-2;
     font-size: Theme.fs-label;
+    font-weight: 600;
     vertical-alignment: center;
 }
 
