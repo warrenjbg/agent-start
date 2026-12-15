@@ -143,6 +143,9 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.set_engine_name("llama.cpp".into());
     ui.set_is_llama(true);
     ui.set_program(r"C:\llama.cpp\llama-server.exe".into());
+    ui.set_args(r#"-m "C:\My Models\Qwen3-30B-A3B-Q4_K_M.gguf" --port 9931 -c 32768 --alias qwen3"#.into());
+    ui.set_port_labels(strs(&["Same as Strata · 8080", "Own port · 9931"]));
+    ui.set_port_index(1);
     ui.set_models_folder(r"C:\Users\me\Downloads\llama-models".into());
     ui.set_message("Discord.exe is protected: it is never closed for the engine".into());
     ui.set_tray(true);
@@ -152,7 +155,7 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.set_update_text("Up to date · v1.9.0".into());
     ui.set_api_url("http://127.0.0.1:9931/v1".into());
     ui.set_data_folder(r"C:\Users\me\AppData\Roaming\AgentStart".into());
-    shoot(win, &ui, 500, 1180, &dir.join("settings.bmp"));
+    shoot(win, &ui, 500, 1300, &dir.join("settings.bmp"));
     // "Add a running app…" open, the tray switched off
     ui.set_running_open(true);
     ui.set_running(strs(&["chrome.exe", "Code.exe", "Spotify.exe", "steamwebhelper.exe"]));

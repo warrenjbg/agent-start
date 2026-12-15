@@ -25,6 +25,29 @@ fn truthy_dict(v: Option<&PyValue>) -> bool {
     matches!(v, Some(PyValue::Dict(d)) if !d.is_empty())
 }
 
+/// engine_profiles.port_choices: the Port dropdown of an engine whose port is an argument, as (label, port). First
+/// the port each OTHER installed engine uses (its parked settings here, else its default), so clients set up for
+/// that engine reach this one unchanged; last the engine's own default. installed: (id, name, default port).
+pub fn port_choices(cfg: &PyValue, engine_id: &str, own: u16, installed: &[(&str, &str, u16)]) -> Vec<(String, u16)> {
+    let parked = profiles(cfg);
+    let mut out: Vec<(String, u16)> = Vec::new();
+    for (eid, name, default) in installed {
+        if *eid == engine_id {
+            continue;
+        }
+        let saved = parked.iter().find(|(k, _)| k == eid).and_then(|(_, p)| match p.get("port") {
+            Some(PyValue::Int(n)) => n.parse::<u32>().ok().filter(|n| (1..=65535).contains(n)),
+            _ => None,
+        });
+        let port = saved.map_or(*default, |n| n as u16);
+        if port >= 1 && port != own && out.iter().all(|(_, p)| *p != port) {
+            out.push((format!("Same as {name} · {port}"), port));
+        }
+    }
+    out.push((format!("Own port · {own}"), own));
+    out
+}
+
 pub fn has_profile(cfg: &PyValue, engine_id: &str) -> bool {
     truthy_dict(profiles(cfg).iter().find(|(k, _)| k == engine_id).map(|(_, v)| v))
 }

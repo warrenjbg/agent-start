@@ -160,6 +160,12 @@ export component SettingsWindow inherits Window {
     callback remove-not-game(int);
     callback save-launcher(string);
     callback save-program(string);
+    // llama.cpp, Advanced: the arguments box (split like Windows: spaces separate, "quotes" group) and the port
+    in-out property <string> args;
+    in property <[string]> port-labels;
+    in property <int> port-index;
+    callback save-args(string);
+    callback pick-port(int);
     callback save-models(string);
     callback browse-launcher();
     callback browse-program();
@@ -269,6 +275,28 @@ export component SettingsWindow inherits Window {
                     browsing: root.browsing;
                     save(t) => { root.save-program(t); }
                     browse => { root.browse-program(); }
+                }
+                if root.is-llama: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "Arguments (Advanced · checked before they are saved)"; color: Theme.text2; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        args-box := LineEdit {
+                            text <=> root.args;
+                            placeholder-text: "-m model.gguf --port 9931";
+                            horizontal-stretch: 1;
+                        }
+                        Btn { label: "Save"; clicked => { root.save-args(args-box.text); } }
+                    }
+                }
+                if root.is-llama: HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Port"; color: Theme.text2; vertical-alignment: center; horizontal-stretch: 1; }
+                    ComboBox {
+                        model: root.port-labels;
+                        current-index: root.port-index;
+                        selected => { root.pick-port(self.current-index); }
+                    }
                 }
                 if root.is-llama: PathRow {
                     label: "Models folder";

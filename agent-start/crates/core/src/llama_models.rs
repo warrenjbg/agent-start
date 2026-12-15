@@ -142,6 +142,52 @@ pub fn with_option(args: &[String], flags: &[&str], value: Option<&str>) -> Vec<
     out
 }
 
+/// engines.base.split_args: an arguments box split the way Windows users write it - spaces separate, "double quotes"
+/// group ("" is an empty argument).
+pub fn split_args(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut had) = (false, false);
+    for ch in text.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+            had = true;
+        } else if crate::pyutil::py_isspace(ch) && !quoted {
+            if !cur.is_empty() || had {
+                out.push(std::mem::take(&mut cur));
+            }
+            had = false;
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() || had {
+        out.push(cur);
+    }
+    out
+}
+
+/// engines.base.join_args: the arguments for the box; one with a space (or empty) gets double quotes.
+pub fn join_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| if a.is_empty() || a.chars().any(crate::pyutil::py_isspace) { format!("\"{a}\"") } else { a.clone() })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+const PORT_FLAGS: &[&str] = &["--port"];
+
+/// llama_finder.port_of: the --port the arguments name (digits only), or None.
+pub fn port_of(args: &[String]) -> Option<u32> {
+    let v = option_value(args, PORT_FLAGS)?;
+    (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())).then(|| v.parse().ok()).flatten()
+}
+
+/// llama_finder.with_port: the arguments with --port set to `port`.
+pub fn with_port(args: &[String], port: u16) -> Vec<String> {
+    with_option(args, PORT_FLAGS, Some(&port.to_string()))
+}
+
 pub fn context_of(args: &[String]) -> Option<i64> {
     option_value(args, &CTX_FLAGS).as_deref().and_then(digits_int).filter(|&n| n > 0)
 }
@@ -750,3 +796,42 @@ fn port_value(text: &str) -> Option<u16> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod settings_args_golden {
+    use super::*;
+    use crate::golden;
+
+    fn strs(v: &serde_json::Value) -> Vec<String> {
+        v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
+    }
+
+    /// split_args / join_args / port_of / with_port / port_choices against the Python functions.
+    #[test]
+    fn golden_settings_args() {
+        let g = golden::load("settings_args");
+        for c in g["split"].as_array().unwrap() {
+            assert_eq!(split_args(c[0].as_str().unwrap()), strs(&c[1]), "split {:?}", c[0]);
+        }
+        for c in g["join"].as_array().unwrap() {
+            assert_eq!(join_args(&strs(&c[0])), c[1].as_str().unwrap(), "join {:?}", c[0]);
+        }
+        for c in g["port_of"].as_array().unwrap() {
+            assert_eq!(port_of(&strs(&c[0])), c[1].as_u64().map(|n| n as u32), "port_of {:?}", c[0]);
+        }
+        for c in g["with_port"].as_array().unwrap() {
+            assert_eq!(with_port(&strs(&c[0]), c[1].as_u64().unwrap() as u16), strs(&c[2]), "with_port {c:?}");
+        }
+        let installed = [("strata", "Strata", 8080u16), ("llama_cpp", "llama.cpp", 9931)];
+        for c in g["port_choices"].as_array().unwrap() {
+            let cfg = crate::pyjson::loads(&c[0].to_string()).unwrap();
+            let want: Vec<(String, u16)> = c[1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p[0].as_str().unwrap().to_string(), p[1].as_u64().unwrap() as u16))
+                .collect();
+            assert_eq!(crate::engine_profiles::port_choices(&cfg, "llama_cpp", 9931, &installed), want, "{c:?}");
+        }
+    }
+}

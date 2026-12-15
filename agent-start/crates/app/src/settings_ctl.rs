@@ -57,7 +57,21 @@ pub struct SettingsCtl {
     pub running_job: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     /// a Browse… dialog that is open: which field it fills, and its answer to come
     pub browse: Option<(Browse, std::sync::mpsc::Receiver<Option<String>>)>,
+    /// llama.cpp, Advanced: the arguments box (join_args of the configured arguments) and the Port choices
+    /// (engine_profiles.port_choices); `cfg` is the config they were read from
+    pub args: String,
+    pub ports: Vec<(String, u16)>,
+    cfg: PyValue,
 }
+
+/// settings_dialog.PORT_OTHER / PORT_UNSET
+pub fn port_other(port: u32) -> String {
+    format!("Port {port} (in the arguments)")
+}
+pub const PORT_UNSET: &str = "No port set";
+
+/// Whether a config would launch (the engine's own plan_launch on it; nothing is run): Err is the reason.
+pub type LaunchCheck<'a> = &'a dyn Fn(&PyValue) -> Result<(), String>;
 
 /// The field a Browse… dialog fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,7 +246,60 @@ impl SettingsCtl {
             running: None,
             running_job: None,
             browse: None,
+            args: llama_models::join_args(&llama_args(cfg)),
+            ports: agent_start_core::engine_profiles::port_choices(cfg, "llama_cpp", llama_models::DEFAULT_PORT,
+                &[("strata", "Strata", 8080), ("llama_cpp", "llama.cpp", llama_models::DEFAULT_PORT)]),
+            cfg: cfg.clone(),
         }
+    }
+
+    /// The Port row: its labels and the one showing (a port no choice has, or none: an extra last entry, as
+    /// settings_dialog._sync_option_menus shows it).
+    pub fn port_view(&self) -> (Vec<String>, usize) {
+        let mut labels: Vec<String> = self.ports.iter().map(|(l, _)| l.clone()).collect();
+        let cur = llama_models::port_of(&llama_models::split_args(&self.args));
+        if let Some(i) = self.ports.iter().position(|(_, p)| cur == Some(u32::from(*p))) {
+            return (labels, i);
+        }
+        labels.push(cur.map_or_else(|| PORT_UNSET.to_string(), port_other));
+        let last = labels.len() - 1;
+        (labels, last)
+    }
+
+    /// Advanced > Arguments saved (settings_dialog._command_changed + save): split as Windows users write them
+    /// (a list, never a command line), then the engine's own launch check on the result; only then written.
+    pub fn set_args(&mut self, text: &str, check: LaunchCheck) -> Option<ConfigWrite> {
+        self.write_args(llama_models::split_args(text), check, "Arguments saved")
+    }
+
+    /// The Port row picked (settings_dialog._port_picked): --port in the arguments set to that choice. The extra
+    /// "in the arguments" / "No port set" entry changes nothing.
+    pub fn pick_port(&mut self, i: usize, check: LaunchCheck) -> Option<ConfigWrite> {
+        let port = self.ports.get(i)?.1;
+        let args = llama_models::with_port(&llama_models::split_args(&self.args), port);
+        self.write_args(args, check, &format!("Port set to {port}"))
+    }
+
+    fn write_args(&mut self, args: Vec<String>, check: LaunchCheck, done: &str) -> Option<ConfigWrite> {
+        let Some(program) = llama_models::configured_program(&self.cfg) else {
+            self.say("Choose the program to start (llama-server.exe) first", true);
+            return None;
+        };
+        let launch = move |c: &mut PyValue, args: &[String]| {
+            let models = llama_models::table_of(c);
+            let info = llama_models::LlamaLaunch { program: program.clone(), args: args.to_vec(), models };
+            llama_models::apply_launch(c, &info);
+        };
+        let mut trial = self.cfg.clone();
+        launch(&mut trial, &args);
+        if let Err(e) = check(&trial) {
+            self.say(e, true);
+            return None;
+        }
+        self.args = llama_models::join_args(&args);
+        self.cfg = trial;
+        self.say(done, false);
+        Some(Arc::new(move |c: &mut PyValue| launch(c, &args)))
     }
 
     /// One of the running apps (the list "Add a running app" shows) protected.
@@ -367,6 +434,11 @@ impl SettingsCtl {
     }
 }
 
+/// The configured llama-server.exe's arguments (none when no program is set).
+fn llama_args(cfg: &PyValue) -> Vec<String> {
+    if llama_models::configured_program(cfg).is_some() { llama_models::launch_cmd(cfg)[1..].to_vec() } else { Vec::new() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +449,46 @@ mod tests {
                           "launch_cmd": ["C:\\L\\llama-server.exe", "-m", "a.gguf", "--port", "9931"]}"#)
             .unwrap();
         SettingsCtl::load(&cfg, &PyValue::Dict(vec![]), r"C:\M".into(), AutostartNow::default())
+    }
+
+    #[test]
+    fn arguments_are_a_list_checked_before_they_are_saved() {
+        let mut c = ctl();
+        assert_eq!(c.args, "-m a.gguf --port 9931");
+        let ok = |_: &PyValue| Ok(());
+        let w = c.set_args(r#"-m "C:\My Models\b.gguf" --port 8080 -c 4096"#, &ok).expect("saved");
+        let mut cfg = c.cfg.clone();
+        w(&mut cfg);
+        let cmd = llama_models::launch_cmd(&cfg);
+        assert_eq!(cmd, ["C:\\L\\llama-server.exe", "-m", "C:\\My Models\\b.gguf", "--port", "8080", "-c", "4096"]);
+        assert_eq!(cfg.get("port"), Some(&PyValue::Int("8080".into())), "the port follows the arguments");
+        assert_eq!(c.args, r#"-m "C:\My Models\b.gguf" --port 8080 -c 4096"#);
+        // the engine's check refuses: nothing is written, the reason is shown
+        let no = |_: &PyValue| Err("--port must be a number".to_string());
+        assert!(c.set_args("--port x", &no).is_none() && c.error && c.message.contains("--port"));
+        assert_eq!(c.args, r#"-m "C:\My Models\b.gguf" --port 8080 -c 4096"#, "unchanged");
+        // no program yet: nothing to save
+        let cfg = loads(r#"{"backend": "llama_cpp"}"#).unwrap();
+        let mut bare = SettingsCtl::load(&cfg, &PyValue::Dict(vec![]), r"C:\M".into(), AutostartNow::default());
+        assert!(bare.set_args("-m a.gguf", &ok).is_none() && bare.error);
+    }
+
+    #[test]
+    fn the_port_row_sets_the_port_argument() {
+        let mut c = ctl();
+        let (labels, at) = c.port_view();
+        assert_eq!(labels, ["Same as Strata · 8080", "Own port · 9931"]);
+        assert_eq!(at, 1);
+        let ok = |_: &PyValue| Ok(());
+        c.pick_port(0, &ok).expect("saved");
+        assert_eq!(c.args, "-m a.gguf --port 8080");
+        assert_eq!(c.port_view().1, 0);
+        assert!(c.pick_port(5, &ok).is_none(), "the extra entry changes nothing");
+        c.set_args("-m a.gguf --port 7777", &ok).unwrap();
+        assert_eq!(c.port_view(), (vec!["Same as Strata · 8080".into(), "Own port · 9931".into(),
+                                        "Port 7777 (in the arguments)".into()], 2));
+        c.set_args("-m a.gguf", &ok).unwrap();
+        assert_eq!(c.port_view().0[2], "No port set");
     }
 
     #[test]

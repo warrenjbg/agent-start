@@ -736,6 +736,10 @@ fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &Engine
     w.set_is_llama(c.engine_id == "llama_cpp");
     w.set_launcher(c.launcher.clone().into());
     w.set_program(c.program.clone().into());
+    w.set_args(c.args.clone().into());
+    let (labels, at) = c.port_view();
+    w.set_port_labels(strings(labels));
+    w.set_port_index(at as i32);
     w.set_models_folder(c.models_folder.clone().into());
     w.set_message(c.message.clone().into());
     w.set_message_error(c.error);
@@ -761,6 +765,15 @@ fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &Engine
     w.set_data_folder(agent_start_system::engine_sys::data_dir().display().to_string().into());
     let api = ctl.cfg().get("endpoint_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
     w.set_api_url(api.into());
+}
+
+/// Would this config launch? The engine's own plan_launch (path and argument rules; nothing is run).
+fn launch_check(cfg: &agent_start_core::pyjson::PyValue) -> Result<(), String> {
+    let json = cfg.to_serde();
+    agent_start_core::engines::get_engine(&json)
+        .plan_launch(&json, &agent_start_system::WinHost)
+        .map(|_| ())
+        .map_err(|e| e.0)
 }
 
 /// A path the user typed and saved, or chose with Browse…: checked, then written (config.json, or state.json for
@@ -1082,6 +1095,26 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppH
                 rd();
             });
         }};
+    }
+    {
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_save_args(move |text| {
+            let write = cc.borrow_mut().set_args(&text, &launch_check);
+            if let Some(write) = write {
+                settings_write(&ctl, &cc, write, Some("llama_cpp".into()));
+            }
+            rd();
+        });
+    }
+    {
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_pick_port(move |i| {
+            let write = cc.borrow_mut().pick_port(i.max(0) as usize, &launch_check);
+            if let Some(write) = write {
+                settings_write(&ctl, &cc, write, Some("llama_cpp".into()));
+            }
+            rd();
+        });
     }
     save_cb!(on_save_launcher, settings_ctl::Browse::Launcher);
     save_cb!(on_save_program, settings_ctl::Browse::Program);
