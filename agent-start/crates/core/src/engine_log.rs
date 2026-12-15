@@ -69,6 +69,9 @@ pub struct EngineLoad {
     /// PLE table) is the guard's figure minus this. And the memory guard's floor (MiB in the log, GiB here).
     pub arena_seen_gib: Option<f64>,
     pub guard_floor_gib: Option<f64>,
+    /// The VRAM Strata keeps free next to its expert cache, MiB: the last `reserve N MiB` / `N MiB reserved` line of
+    /// the run, else the `--vram-reserve-mib N` it was started with.
+    pub vram_reserve_mib: Option<f64>,
 }
 
 impl Default for EngineLoad {
@@ -92,6 +95,7 @@ impl Default for EngineLoad {
             ple_fix: false,
             arena_seen_gib: None,
             guard_floor_gib: None,
+            vram_reserve_mib: None,
         }
     }
 }
@@ -278,6 +282,35 @@ fn guard_floor(s: &str) -> Option<f64> {
     py_float(c[0]).map(|m| m / 1024.0)
 }
 
+const RESERVE_NEW: [Tok; 3] = [Tok::Lit("reserve "), Tok::Num, Tok::Lit(" MiB")];
+const RESERVE_OLD: [Tok; 2] = [Tok::Num, Tok::Lit(" MiB reserved")];
+const RESERVE_ARG: [Tok; 2] = [Tok::Lit("--vram-reserve-mib "), Tok::Num];
+
+/// The VRAM reserve the run keeps free (MiB): the latest log line that states it (Strata 0.2.2x writes "reserve N
+/// MiB", 0.2.10 "N MiB reserved"), else the start's `--vram-reserve-mib N`.
+fn vram_reserve(block: &str) -> Option<f64> {
+    let new = find_all(block, &RESERVE_NEW, true).into_iter().map(|c| c[0]);
+    let mut seen: Vec<(usize, &str)> = new.map(|c| (offset(block, c), c)).collect();
+    let mut from = 0;
+    while let Some(p) = find_from(block, " MiB reserved", from) {
+        let start = block[..p].rfind(|c: char| !(c.is_ascii_digit() || c == '.')).map_or(0, |i| i + 1);
+        if start < p && seq_at(block, start, &RESERVE_OLD).is_some() {
+            seen.push((start, &block[start..p]));
+        }
+        from = p + 1;
+    }
+    seen.sort_by_key(|(at, _)| *at);
+    seen.last()
+        .and_then(|(_, v)| py_float(v))
+        .or_else(|| search(block, &RESERVE_ARG).and_then(|c| py_float(c[0])))
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+/// Where a slice of `s` starts in it.
+fn offset(s: &str, part: &str) -> usize {
+    part.as_ptr() as usize - s.as_ptr() as usize
+}
+
 fn two(b: &[u8], i: usize) -> u32 {
     u32::from(b[i] - b'0') * 10 + u32::from(b[i + 1] - b'0')
 }
@@ -438,6 +471,7 @@ pub fn parse(block: &str) -> EngineLoad {
         ple_fix: block.contains(PLE_FIX),
         arena_seen_gib: arena_seen(block),
         guard_floor_gib: guard_floor(block),
+        vram_reserve_mib: vram_reserve(block),
     }
 }
 
@@ -554,6 +588,27 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::{raw, text};
     use super::*;
+
+    #[test]
+    fn vram_reserve_from_the_log_or_the_flag() {
+        // 0.2.10: "2048 MiB reserved" (and the shrink line's "(reserve 2048 MiB)")
+        assert_eq!(parse(&text("full_ram_iq3_s.log")).vram_reserve_mib, Some(2048.0));
+        assert_eq!(parse(&text("full_ram_iq3_xxs.log")).vram_reserve_mib, Some(2048.0));
+        // 0.2.2x: "need 1544 MiB: reserve 1280 MiB + ..." in the last run (the first run said 512)
+        let q4 = text("ple_q4.log");
+        assert_eq!(parse(last_run(&q4).unwrap().0).vram_reserve_mib, Some(1280.0));
+        assert_eq!(parse(runs(&q4)[0]).vram_reserve_mib, Some(512.0));
+        // nothing in the log yet: the start's flag
+        let only = "[strata] 2026-12-16 00:13:20 engine started: strata.exe --serve --vram-reserve-mib 700\n";
+        assert_eq!(parse(only).vram_reserve_mib, Some(700.0));
+        // a later line beats the flag and an earlier line, in either spelling
+        let two = format!("{only}strata generate: x (reserve 512 MiB)\nstrata generate: 900 MiB reserved (+1 MiB)\n");
+        assert_eq!(parse(&two).vram_reserve_mib, Some(900.0));
+        let two = format!("{only}strata generate: 900 MiB reserved\nstrata generate: x (need 2 MiB: reserve 512 MiB)\n");
+        assert_eq!(parse(&two).vram_reserve_mib, Some(512.0));
+        // neither: unknown; STRATA_PIN_RESERVE_MIB is not the reserve
+        assert_eq!(parse("strata: STRATA_PIN_RESERVE_MIB changes it, 3 MiB\n").vram_reserve_mib, None);
+    }
 
     #[test]
     fn real_blocks() {
