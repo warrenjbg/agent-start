@@ -249,6 +249,7 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         row("Idle with no requests", &["Keep running", "15 min", "30 min", "1 hour", "2 hours"], 2),
     ])));
     w.set_reopen_after(true);
+    w.set_skip_sweep(true);
     w.set_reply_toast(true); // on by default; "Restart after a crash" is off by default
     w.set_hermes_default(true);
     w.set_hermes_context(true);

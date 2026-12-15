@@ -19,6 +19,15 @@ impl EngineCtl {
         Some(need.fit(avail, vram_free, closable))
     }
 
+    /// Turn on may skip the close-apps list: the configured model's badge is a sure "Fits" (Strata: its log
+    /// measured the load and the margin is kept; llama.cpp: RAM and the card's free memory together) for the RAM
+    /// free now, and the scan's RAM plan (when there is one) agrees that it fits without closing anything. Unknown
+    /// is never sure.
+    pub fn surely_fits(&self, plan: Option<&agent_start_core::ram_plan::RamPlan>) -> bool {
+        plan.is_none_or(|p| p.enough_now)
+            && fit_read::source_of(&self.cfg).and_then(|s| self.fit_for(&s)) == Some(Fit::Fits)
+    }
+
     /// The badge under the model's name while off (nothing over an error, a crash or a missing set-up).
     pub fn fit_badge(&self) -> Option<Fit> {
         if self.ui != Ui::Idle || self.setup_error.is_some() || self.failed.is_some() || self.crashed.is_some() {

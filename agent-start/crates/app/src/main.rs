@@ -1064,6 +1064,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
         .collect();
     w.set_choices(ModelRc::new(VecModel::from(rows)));
     w.set_reopen_after(b.reopen_after);
+    w.set_skip_sweep(ctl.skip_sweep_fits);
     w.set_crash_restart(ctl.crash_restart_once);
     w.set_reply_toast(ctl.reply_toast);
     w.set_autostart(c.autostart.on);
@@ -1424,6 +1425,13 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
         let (ctl, rd) = (ctl.clone(), redraw.clone());
         w.on_reopen_toggled(move |on| {
             ctl.borrow_mut().set_reopen_after(on);
+            rd();
+        });
+    }
+    {
+        let (ctl, rd) = (ctl.clone(), redraw.clone());
+        w.on_skip_sweep_toggled(move |on| {
+            ctl.borrow_mut().set_skip_sweep_fits(on);
             rd();
         });
     }

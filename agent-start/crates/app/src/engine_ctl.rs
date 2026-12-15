@@ -492,6 +492,9 @@ pub struct EngineCtl {
     /// how to start again what the last sweep closed (this run only, in memory), and whether to
     records: Vec<LaunchRecord>,
     pub reopen_after: bool,
+    /// Settings: Turn on skips the close-apps list when the fit check is sure the model fits (state.json
+    /// "skip_sweep_when_fits", on by default)
+    pub skip_sweep_fits: bool,
     /// (pid, create time) of apps this app started again: the detector offers them again (released set)
     relaunched: Arc<Mutex<Vec<(u32, f64)>>>,
     cfg: serde_json::Value,
@@ -692,6 +695,7 @@ impl EngineCtl {
             sweep: None,
             records: Vec::new(),
             reopen_after: saved.get("reopen_after").and_then(serde_json::Value::as_bool).unwrap_or(true),
+            skip_sweep_fits: saved.get("skip_sweep_when_fits").and_then(serde_json::Value::as_bool).unwrap_or(true),
             relaunched: Arc::new(Mutex::new(Vec::new())),
             cfg: cfg_copy,
             idle_minutes: idle_choice(&home.join("state.json")),
@@ -1361,6 +1365,12 @@ impl EngineCtl {
         self.save_state("reopen_after", serde_json::Value::Bool(on));
     }
 
+    /// Settings: skip the close-apps list when the model surely fits (on by default).
+    pub fn set_skip_sweep_fits(&mut self, on: bool) {
+        self.skip_sweep_fits = on;
+        self.save_state("skip_sweep_when_fits", serde_json::Value::Bool(on));
+    }
+
     /// Settings: keep Hermes' alias in step (AliasController.set_pref); on while serving brings it in step now.
     /// Settings: keep Hermes' default model in step (on by default); on brings it in step now while serving.
     pub fn set_hermes_default(&mut self, on: bool) {
@@ -1546,6 +1556,12 @@ impl EngineCtl {
                     }
                     if self.switch_before_launch() {
                         continue; // a model picked during the scan: its own turn-on (and scan) began instead
+                    }
+                    if !apps.is_empty() && self.skip_sweep_fits && self.surely_fits(plan.as_ref()) {
+                        // the fit check is sure the model fits as things are: no list, nothing closed
+                        self.keep_records = false; // the kept records stay as they are
+                        self.start_engine();
+                        continue;
                     }
                     if apps.is_empty() {
                         self.keep_records = false; // nothing to close: the kept records stay as they are

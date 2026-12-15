@@ -194,6 +194,8 @@ struct FakePc {
     hermes: Mutex<Option<String>>,
     hermes_jobs: Mutex<Vec<(String, String)>>,
     hermes_changes: AtomicBool,
+    /// the RAM free now (None: unknown, as the fit check then is)
+    avail: Mutex<Option<f64>>,
 }
 
 impl FakePc {
@@ -213,6 +215,7 @@ impl FakePc {
             hermes: Mutex::new(Some(r"C:\hermes\hermes.exe".into())),
             hermes_jobs: Mutex::new(Vec::new()),
             hermes_changes: AtomicBool::new(false),
+            avail: Mutex::new(None),
         })
     }
     fn builds(&self) -> usize {
@@ -283,7 +286,7 @@ impl Pc for FakePc {
         Some((self.apps.lock().unwrap().clone(), BTreeMap::new()))
     }
     fn avail_mb(&self) -> Option<f64> {
-        None
+        *self.avail.lock().unwrap()
     }
     fn close(&self, targets: &[Target]) -> CloseResult {
         self.closed.lock().unwrap().push(targets.iter().map(|t| t.pid).collect());
@@ -1997,4 +2000,36 @@ fn an_exit_during_the_close_list_drops_a_pick() {
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
     assert_eq!(saved_model(&h), MODEL_A, "the exit wins");
     assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0);
+}
+
+// ---------------------------------------------------------------- skip the list when the model fits
+
+/// The owner's request: with "Skip choosing apps when the model fits" on (the default) and the fit check sure the
+/// model fits, Turn on starts at once and closes nothing; not sure, or the setting off: the list as before.
+#[test]
+fn turn_on_skips_the_close_list_only_when_the_model_surely_fits() {
+    use crate::fit_read::{Need, source_of};
+    for (need_gib, on, skips) in [(Some(4.0), true, true), (Some(4.0), false, false), (Some(100.0), true, false),
+                                   (None, true, false)] {
+        let (mut c, pc, h) = ctl(None);
+        assert!(c.skip_sweep_fits, "on by default (no key in state.json)");
+        if !on {
+            c.set_skip_sweep_fits(false);
+            let saved: Value = serde_json::from_slice(&std::fs::read(h.join("state.json")).unwrap()).unwrap();
+            assert_eq!(saved["skip_sweep_when_fits"], json!(false), "saved with the other settings");
+            assert!(!EngineCtl::with(h.clone(), pc.clone()).skip_sweep_fits, "read back off");
+        }
+        *pc.avail.lock().unwrap() = Some(64.0 * 1024.0);
+        c.fits.put(source_of(c.cfg()).expect("a llama.cpp model"), Need::Llama(need_gib));
+        *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+        c.toggle();
+        if skips {
+            pump(&mut c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
+            assert!(c.sweep.is_none(), "no list");
+            assert!(pc.closed.lock().unwrap().is_empty(), "nothing closed");
+        } else {
+            pump(&mut c, "the list", |c| c.sweep.is_some());
+            assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "need {need_gib:?}, on {on}");
+        }
+    }
 }
