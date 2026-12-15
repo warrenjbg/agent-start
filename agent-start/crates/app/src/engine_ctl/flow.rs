@@ -131,6 +131,10 @@ impl EngineCtl {
         if self.ui != Ui::Serving {
             return; // it stopped meanwhile
         }
+        if self.update_installing.get() {
+            self.note = Some(super::INSTALLING_NOTE.into());
+            return; // the installer runs and the app exits in a moment
+        }
         match d {
             Busy::Now => {
                 if !self.execute(act, true) {
@@ -156,7 +160,12 @@ impl EngineCtl {
     /// The pending line and the main button while a stop waits: ("Turns off after this reply · ", "Stop now").
     pub fn pending_texts(&self) -> Option<(String, &'static str)> {
         let act = self.stop_pending.as_ref().filter(|_| self.ui == Ui::Serving)?;
-        let what = if act.is_off() { "Turns off" } else { "Switches model" };
+        let what = match act {
+            StopAct::Off if self.exit_pending => "Turns off and exits",
+            StopAct::Off => "Turns off",
+            StopAct::Switch(..) => "Switches model",
+            StopAct::Engine(..) => "Switches engine",
+        };
         let whose = if self.tool_running().is_some() { "the agent's reply" } else { "this reply" };
         Some((format!("{what} after {whose}"), if act.is_off() { "Stop now" } else { "Switch now" }))
     }
@@ -244,6 +253,14 @@ impl EngineCtl {
 }
 
 /// The exit question's answers (main.quit_app's Yes / No / Cancel).
+/// What the exit question asked about (the state it was drawn in).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ExitKind {
+    Off,
+    Loading,
+    Serving,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Exit {
     /// Serving: turn the engine off (the safe stop), then exit. Loading: cancel the start, then exit.
@@ -263,24 +280,46 @@ impl EngineCtl {
             return;
         }
         match self.ui {
-            Ui::Idle => self.quit_req = true,
+            Ui::Idle if !self.exit_ask => self.quit_when_idle(),
             Ui::Stopping => self.note = Some("Stopping · please wait before closing…".into()),
-            Ui::Preparing | Ui::Starting(_) | Ui::Serving => self.exit_ask = true,
+            _ => self.exit_ask = true,
+        }
+    }
+
+    /// Off: quit now, or once the apps being reopened are all started again.
+    fn quit_when_idle(&mut self) {
+        if self.reopening > 0 {
+            self.exit_pending = true; // the end of drain quits once the reopen worker is done
+        } else {
+            self.quit_req = true;
+        }
+    }
+
+    /// What the exit question asks about now.
+    pub fn exit_kind(&self) -> ExitKind {
+        match self.ui {
+            Ui::Serving | Ui::Stopping => ExitKind::Serving,
+            Ui::Starting(_) | Ui::Preparing => ExitKind::Loading,
+            Ui::Idle => ExitKind::Off,
         }
     }
 
     /// The exit question's answer. The question belongs to the state it was asked in: when that changed meanwhile,
     /// it is asked again (main.quit_app's "state changed under the modal box").
-    pub fn exit_decide(&mut self, d: Exit, asked_serving: bool) {
+    pub fn exit_decide(&mut self, d: Exit, asked: ExitKind) {
         if !std::mem::take(&mut self.exit_ask) || d == Exit::Cancel {
             return;
         }
-        if asked_serving != (self.ui == Ui::Serving) {
-            self.request_exit();
+        if self.update_installing.get() {
+            self.note = Some(super::INSTALLING_NOTE.into());
+            return;
+        }
+        if asked != self.exit_kind() {
+            self.exit_ask = true; // the state changed under the question: it is asked again, in its new words
             return;
         }
         match self.ui {
-            Ui::Idle => self.quit_req = true,
+            Ui::Idle => self.quit_when_idle(),
             Ui::Serving if d == Exit::Leave => self.quit_req = true, // the engine keeps running
             Ui::Serving => {
                 self.exit_pending = true;
@@ -324,11 +363,6 @@ impl EngineCtl {
             }
             Ui::Stopping => self.exit_pending = true,
         }
-    }
-
-    /// The exit question is about a serving engine (its words and its middle answer).
-    pub fn exit_ask_serving(&self) -> bool {
-        self.ui == Ui::Serving
     }
 }
 
@@ -399,5 +433,13 @@ impl EngineCtl {
     /// Serving, but the supervisor says the model is not loaded yet (adopted mid-load, or unloaded).
     pub fn still_loading(&self) -> bool {
         self.ui == Ui::Serving && self.loaded == Some(false)
+    }
+}
+
+#[cfg(test)]
+impl EngineCtl {
+    /// A game stop as the watch controller asks for it.
+    pub fn request_stop_for_test(&mut self, title: &str) {
+        agent_start_core::watch_controller::WatchHost::request_stop(self, title, "game");
     }
 }

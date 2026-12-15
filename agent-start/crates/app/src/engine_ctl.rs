@@ -274,8 +274,10 @@ pub struct EngineCtl {
     exit_pending: bool,
     pub exit_ask: bool,
     pub quit_req: bool,
-    /// the reopen worker runs (an exit waits for it)
-    reopening: bool,
+    /// how many reopen workers run (an exit waits for them)
+    reopening: u32,
+    /// the running stop is the idle auto-off's: refused as busy, it gives up quietly (main._on_stopped's idle_stop)
+    idle_stop: bool,
     /// the load progress and the engine log's verdict (main._log_reader), when this start was launched, whether the
     /// reading still runs, and the usual cold-load time (state.json last_cold_load_s)
     load: crate::load_watch::LoadWatch,
@@ -445,7 +447,8 @@ impl EngineCtl {
             exit_pending: false,
             exit_ask: false,
             quit_req: false,
-            reopening: false,
+            reopening: 0,
+            idle_stop: false,
             load: Default::default(),
             launched_at: None,
             load_reading: false,
@@ -642,7 +645,7 @@ impl EngineCtl {
         if records.is_empty() || !self.reopen_after {
             return;
         }
-        self.reopening = true;
+        self.reopening += 1;
         let me = self.worker_view();
         std::thread::spawn(move || {
             let host = me.pc.host();
@@ -682,6 +685,7 @@ impl EngineCtl {
     /// A new run is serving (our start, or an engine found running): fresh history, fresh poll counters.
     fn new_run(&mut self) {
         self.idle.reset();
+        self.clear_busy_state(); // nothing of the last run's busy question or waiting stop
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.metrics.reset();
         self.metrics_fails = 0;
@@ -912,7 +916,8 @@ impl EngineCtl {
                 if self.mgr.is_none() {
                     return Err("No engine is set up".into());
                 }
-                // a running reply asks first (when it's done / now / keep running)
+                // a running reply asks first (when it's done / now / keep running); a waiting exit gives way
+                self.exit_pending = false;
                 self.request_stop(StopAct::Switch(write, label))
             }
             _ => Err(format!("{} is starting or stopping · try again in a moment", self.name)),
@@ -937,6 +942,7 @@ impl EngineCtl {
             if self.mgr.is_none() {
                 return Err("No engine is set up".into());
             }
+            self.exit_pending = false;
             return self.request_stop(StopAct::Engine(write, name.to_string()));
         }
         if self.ui != Ui::Idle {
@@ -1094,9 +1100,11 @@ impl EngineCtl {
                 self.reopen();
             }
             Ui::Serving => {
+                self.exit_pending = false; // the user's own Turn off from here on
                 if let Some(act) = self.stop_pending.take() {
                     self.pending_idle_since = None;
-                    if !self.execute(act, true) {
+                    if !self.execute(act.clone(), true) {
+                        self.stop_pending = Some(act); // still waiting
                         self.note = Some(format!("{} could not be turned off now", self.name));
                     }
                 } else if let Err(e) = self.request_stop(StopAct::Off) {
@@ -1211,7 +1219,7 @@ impl EngineCtl {
                     }
                 }
                 Ev::Reopened(text) => {
-                    self.reopening = false;
+                    self.reopening = self.reopening.saturating_sub(1);
                     if !text.is_empty() {
                         self.note = Some(text);
                     }
@@ -1268,6 +1276,7 @@ impl EngineCtl {
                 Ev::Stopped(r) => {
                     let stop_game = self.last_stop_game.take();
                     let was_pending = std::mem::take(&mut self.pending_retry);
+                    let was_idle_stop = std::mem::take(&mut self.idle_stop);
                     let cancel_game = self.watch.take_cancel_game();
                     if r.released || r.cancelled_start && r.ok {
                         // stopped (or a load cancelled) for a game / an app: offer the turn-on once it closes
@@ -1316,6 +1325,14 @@ impl EngineCtl {
                         self.ui = Ui::Serving;
                         self.game_stop = stop_game;
                         self.game_idle_since = (!self.polled).then(Instant::now);
+                    } else if r.error.as_deref() == Some("busy") && was_idle_stop {
+                        // a request arrived just as the idle auto-off ran: nobody is at the PC to ask; it keeps
+                        // serving and the idle time counts from now
+                        self.clear_stop_toast();
+                        self.skip_reopen_once = false;
+                        self.ui = Ui::Serving;
+                        self.note = None;
+                        self.idle.reset();
                     } else if r.error.as_deref() == Some("busy") {
                         // a reply arrived just as the stop ran: nothing was switched or written. A stop that waited
                         // for the reply waits again; any other asks (when it's done / now / keep running)
@@ -1331,7 +1348,8 @@ impl EngineCtl {
                             StopAct::Off
                         };
                         if was_pending {
-                            (self.stop_pending, self.pending_idle_since) = (Some(act), None);
+                            // without polls it is tried again after GAME_STOP_RETRY_S, not at the next tick
+                            (self.stop_pending, self.pending_idle_since) = (Some(act), (!self.polled).then(Instant::now));
                         } else {
                             self.busy_ask = Some(act);
                             self.show_window_req = true;
@@ -1410,11 +1428,8 @@ impl EngineCtl {
             self.load.report = None; // a verdict belongs to its run
         }
         // an exit waiting for the engine: it is off, and the apps closed for it were started again
-        if self.exit_pending && self.ui == Ui::Idle && !self.reopening {
+        if self.exit_pending && self.ui == Ui::Idle && self.reopening == 0 {
             self.quit_req = true;
-        }
-        if self.ui == Ui::Idle && std::mem::take(&mut self.exit_ask) {
-            self.quit_req = true; // off meanwhile (a game, the engine ended): nothing left to ask, as quit_app
         }
         // a Settings change waiting for the engine to be off: retried at most every 10 s (the check probes the port)
         if self.reload_when_idle
@@ -1596,8 +1611,10 @@ impl EngineCtl {
         }
         let Some((title, reason)) = self.game_stop.take() else { return };
         self.game_idle_since = None;
-        // the game's stop replaces a stop waiting for the reply and the busy question (a waiting switch is dropped)
+        // the game's stop replaces a stop waiting for the reply, the busy question and an exit waiting on them (a
+        // waiting switch is dropped)
         (self.stop_pending, self.busy_ask, self.pending_idle_since) = (None, None, None);
+        self.exit_pending = false;
         let Some(m) = self.mgr.clone() else { return };
         let name = self.name.clone();
         let what = if reason == "memory" { "needed the memory" } else { "started" };
@@ -1813,9 +1830,12 @@ impl EngineCtl {
     /// The idle time is up: the normal Turn off (not forced), not while a reply runs or the list is open. Nobody is
     /// at the PC, so the apps closed for the engine are not started again by this stop.
     fn idle_off(&mut self) {
-        let running = self.metrics.activity().is_some();
+        // not while a reply (or an agent's tool) runs, a question waits for the user, a stop waits for the reply,
+        // or the app exits (main._idle_off)
+        let running = self.metrics.activity().is_some() || self.tool_wait.is_some();
         if self.ui != Ui::Serving || self.metrics_fails != 0 || running || self.sweep.is_some()
-            || self.update_installing.get()
+            || self.update_installing.get() || self.busy_ask.is_some() || self.stop_pending.is_some()
+            || self.exit_pending || self.exit_ask
         {
             return;
         }
@@ -1839,6 +1859,7 @@ impl EngineCtl {
         }
         {
             self.skip_reopen_once = true;
+            self.idle_stop = true;
             self.ui = Ui::Stopping;
             self.note = Some(format!("No requests for {span}: turning {name} off"));
         }
@@ -2012,7 +2033,7 @@ fn load(path: &Path) -> Result<serde_json::Value, String> {
 }
 
 mod flow;
-pub use flow::{Busy, Exit, StopAct};
+pub use flow::{Busy, Exit, ExitKind, StopAct};
 
 #[cfg(test)]
 mod tests;

@@ -1736,16 +1736,25 @@ fn main() -> Result<(), slint::PlatformError> {
         let (ctl, weak) = (ctl.clone(), ui.as_weak());
         move |i| {
             let mut c = ctl.borrow_mut();
-            if c.exit_ask {
-                let serving = weak.upgrade().is_some_and(|ui| ui.get_ask_serving());
+            // the answer goes to the question the user saw
+            let drawn = weak.upgrade().map_or(0, |ui| ui.get_ask_kind());
+            if drawn >= 2 {
+                let asked = match drawn {
+                    2 => engine_ctl::ExitKind::Off,
+                    3 => engine_ctl::ExitKind::Loading,
+                    _ => engine_ctl::ExitKind::Serving,
+                };
                 c.exit_decide(
                     match i {
                         0 => engine_ctl::Exit::Stop,
                         1 => engine_ctl::Exit::Leave,
                         _ => engine_ctl::Exit::Cancel,
                     },
-                    serving,
+                    asked,
                 );
+                return;
+            }
+            if drawn != 1 {
                 return;
             }
             c.busy_decide(match i {
@@ -2129,10 +2138,31 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             });
             // the exit question comes first: it is what the user asked last
+            let kind = c.exit_kind();
+            ui.set_ask_kind(if c.exit_ask {
+                match kind {
+                    engine_ctl::ExitKind::Off => 2,
+                    engine_ctl::ExitKind::Loading => 3,
+                    engine_ctl::ExitKind::Serving => 4,
+                }
+            } else if ask.is_some() {
+                1
+            } else {
+                0
+            });
             let ask = if c.exit_ask {
-                let serving = c.exit_ask_serving();
-                ui.set_ask_serving(serving);
-                Some(if serving {
+                Some(if kind == engine_ctl::ExitKind::Off {
+                    // off meanwhile (a game, the engine ended): the question stays until it is answered
+                    Ask {
+                        title: "Exit Agent Start?".into(),
+                        line: String::new(),
+                        note: format!("{name} is off now."),
+                        a: "Exit".into(),
+                        b: String::new(),
+                        b_danger: false,
+                        c: "Cancel".into(),
+                    }
+                } else if kind == engine_ctl::ExitKind::Serving {
                     Ask {
                         title: format!("Turn {name} off before exit?"),
                         line: String::new(),

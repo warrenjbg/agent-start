@@ -1135,10 +1135,10 @@ fn exit_while_serving_asks_and_leave_keeps_the_engine_running() {
     serve(&mut c, &pc);
     c.request_exit();
     assert!(c.exit_ask && !c.quit_req, "asked first");
-    c.exit_decide(super::Exit::Cancel, true);
+    c.exit_decide(super::Exit::Cancel, super::ExitKind::Serving);
     assert!(!c.exit_ask && !c.quit_req, "Cancel: nothing");
     c.request_exit();
-    c.exit_decide(super::Exit::Leave, true);
+    c.exit_decide(super::Exit::Leave, super::ExitKind::Serving);
     assert!(c.quit_req, "exit");
     assert_eq!(pc.sup().stop_count(), 0, "the engine keeps running");
 }
@@ -1149,7 +1149,7 @@ fn turn_off_and_exit_stops_safely_reopens_the_apps_then_quits() {
     let editor = record("Editor", r"C:\Apps\editor.exe", None);
     serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
     c.request_exit();
-    c.exit_decide(super::Exit::Stop, true);
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Serving);
     assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false], "the normal stop, not forced");
     pc.sup().fire_stopped(released(2048.0));
     pump(&mut c, "quit", |c| c.quit_req);
@@ -1163,7 +1163,7 @@ fn turn_off_and_exit_while_a_reply_runs_asks_and_keep_running_stays() {
     c.polled = true;
     poll(&mut c, "generating", None, None);
     c.request_exit();
-    c.exit_decide(super::Exit::Stop, true);
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Serving);
     assert!(c.busy_ask.is_some(), "the busy question");
     assert_eq!(pc.sup().stop_count(), 0);
     c.busy_decide(Busy::Keep);
@@ -1181,7 +1181,7 @@ fn exit_while_loading_cancels_the_start_then_quits() {
     pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
     c.request_exit();
     assert!(c.exit_ask);
-    c.exit_decide(super::Exit::Stop, false);
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Loading);
     assert_eq!(c.ui, Ui::Stopping);
     let r = StopResult { cancelled_start: true, released: false, ..released(0.0) };
     pc.sup().fire_stopped(r);
@@ -1196,7 +1196,7 @@ fn an_exit_answer_to_a_question_that_went_stale_asks_again() {
     c.request_exit(); // asked while loading
     pc.sup().fire_ready();
     pump(&mut c, "serving", |c| c.ui == Ui::Serving);
-    c.exit_decide(super::Exit::Stop, false); // "cancel the start" - but it is serving now
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Loading); // "cancel the start" - but it is serving now
     assert_eq!(pc.sup().stop_count(), 0, "nothing stopped on a stale answer");
     assert!(c.exit_ask, "asked again, about the serving engine");
 }
@@ -1206,7 +1206,7 @@ fn an_exit_whose_stop_failed_does_not_quit_later() {
     let (mut c, pc, _h) = ctl(None);
     serve(&mut c, &pc);
     c.request_exit();
-    c.exit_decide(super::Exit::Stop, true);
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Serving);
     let failed = StopResult { ok: false, released: false, error: Some("access denied".into()), ..released(0.0) };
     pc.sup().fire_stopped(failed);
     pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
@@ -1261,4 +1261,85 @@ fn low_ram_mode_and_still_loading_show_while_serving() {
     pc.sup().fire_stopped(released(0.0));
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
     assert!(c.load.report().is_none(), "the verdict belongs to its run");
+}
+
+// ---------------------------------------------------------------- review fixes (busy / exit)
+
+#[test]
+fn an_idle_auto_off_refused_as_busy_asks_nothing_and_keeps_serving() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.idle_off();
+    assert_eq!(c.ui, Ui::Stopping);
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    assert!(c.busy_ask.is_none() && !c.show_window_req, "nobody is at the PC: no question, no window");
+    // nor does it run under a question or a waiting stop
+    c.busy_ask = Some(StopAct::Off);
+    c.idle_off();
+    assert_eq!(pc.sup().stop_count(), 1, "not under an open question");
+    (c.busy_ask, c.stop_pending) = (None, Some(StopAct::Off));
+    c.idle_off();
+    assert_eq!(pc.sup().stop_count(), 1, "not while a stop waits for the reply");
+}
+
+#[test]
+fn without_polls_a_waiting_stop_refused_as_busy_is_not_retried_at_the_next_tick() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    assert!(!c.polled);
+    c.stop_pending = Some(StopAct::Off);
+    c.check_pending_stop();
+    assert_eq!(pc.sup().stop_count(), 1);
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    assert!(c.stop_pending.is_some(), "waits again");
+    c.check_pending_stop();
+    c.check_pending_stop();
+    assert_eq!(pc.sup().stop_count(), 1, "not before GAME_STOP_RETRY_S");
+}
+
+#[test]
+fn exit_while_apps_are_reopened_waits_for_them() {
+    let (mut c, _pc, _h) = ctl(None);
+    c.reopening = 1;
+    c.request_exit();
+    assert!(!c.quit_req && c.exit_pending, "waits for the reopen worker");
+    c.tx.send(Ev::Reopened(String::new())).unwrap();
+    c.drain();
+    assert!(c.quit_req);
+}
+
+#[test]
+fn an_open_exit_question_is_not_answered_by_a_game_stop() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.request_exit();
+    c.request_stop_for_test("Big Game");
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert!(!c.quit_req && c.exit_ask, "the question stays, in its new words");
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Serving);
+    assert!(!c.quit_req && c.exit_ask, "a stale answer asks again");
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Off);
+    assert!(c.quit_req);
+}
+
+#[test]
+fn a_game_stop_drops_an_exit_waiting_for_the_reply() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.polled = true;
+    poll(&mut c, "generating", None, None);
+    c.request_exit();
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Serving);
+    c.busy_decide(Busy::WhenDone);
+    assert!(c.pending_texts().is_some_and(|p| p.0.contains("exits")));
+    c.request_stop_for_test("Big Game");
+    c.metrics_fails = super::GAME_STOP_METRICS_FAILS; // the game stop runs now
+    c.check_game_stop();
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    c.request_exit();
+    assert!(c.exit_ask, "Exit works again: no exit left hanging");
 }
