@@ -172,7 +172,9 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_view(3);
     let w = ui.global::<SettingsData>();
     let row =
-        |label: &str, choices: &[&str], index: i32| ChoiceRow { label: label.into(), choices: strs(choices), index };
+        |label: &str, choices: &[&str], index: i32| ChoiceRow {
+            label: label.into(), choices: strs(choices), index, enabled: true, hint: Default::default(),
+        };
     let act = ["Turn llama.cpp off", "Ask", "Do nothing"];
     w.set_choices(ModelRc::new(VecModel::from(vec![
         row("A game starts", &act, 0),
@@ -408,6 +410,23 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_status_detail("· Low-RAM mode".into());
     ui.set_warning("Reading from SSD (slower) · ~3.2 GB short".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-{t}.bmp")));
+    // the polls keep failing: the speeds say so
+    ui.set_metrics_down(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-nometrics-{t}.bmp")));
+    ui.set_metrics_down(false);
+    // stopping: a greyed "Stopping…" that does nothing, Settings locked
+    ui.set_serving(false);
+    ui.set_busy(true);
+    ui.set_stopping(true);
+    ui.set_settings_locked(true);
+    ui.set_state_title("Stopping".into());
+    ui.set_status_detail("· turning Strata off".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-stopping-{t}.bmp")));
+    ui.set_stopping(false);
+    ui.set_settings_locked(false);
+    ui.set_busy(false);
+    ui.set_serving(true);
+    ui.set_state_title("Serving".into());
     // an agent between two requests: its tool runs
     ui.set_warning("".into());
     ui.set_state_tone(1);

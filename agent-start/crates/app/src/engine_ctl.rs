@@ -380,6 +380,8 @@ pub struct Behaviour {
     pub reopen_after: bool,
     pub alias: bool,
     pub alias_supported: bool,
+    /// the engine reports the model's activity and its finished requests: the idle auto-off can work
+    pub idle_supported: bool,
     pub engine: String,
 }
 
@@ -966,6 +968,7 @@ impl EngineCtl {
             reopen_after: self.reopen_after,
             alias: self.alias.pref,
             alias_supported: self.mgr.as_ref().is_some_and(|m| m.engine().id() == "llama_cpp"),
+            idle_supported: self.mgr.as_ref().is_some_and(|m| matches!(m.engine().id(), "strata" | "llama_cpp")),
             engine: self.name.clone(),
         }
     }

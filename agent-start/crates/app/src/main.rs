@@ -37,6 +37,8 @@ use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 slint::include_modules!();
 
+/// main_view.METRICS_FAILS_SHOWN: failed polls in a row before the speeds say "Metrics unavailable".
+const METRICS_FAILS_SHOWN: u32 = 3;
 /// The speed rows show the last 7 requests.
 const BARS: usize = 7;
 fn rgb(hex: u32) -> Color {
@@ -894,7 +896,17 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_sum_engine(format!("{} · {}", b.engine, engine_file.unwrap_or_else(|| "not set up".into())).into());
     let rows: Vec<ChoiceRow> = behaviour
         .into_iter()
-        .map(|(_, label, choices, i)| ChoiceRow { label: label.into(), choices: strings(choices), index: i as i32 })
+        .map(|(key, label, choices, i)| {
+            // the idle auto-off needs an engine that says what the model is doing and lists its requests
+            let off = key == "idle" && !b.idle_supported;
+            ChoiceRow {
+                label: label.into(),
+                choices: strings(choices),
+                index: i as i32,
+                enabled: !off,
+                hint: if off { format!("{} cannot tell when the model is idle", b.engine) } else { String::new() }.into(),
+            }
+        })
         .collect();
     w.set_choices(ModelRc::new(VecModel::from(rows)));
     w.set_reopen_after(b.reopen_after);
@@ -1594,7 +1606,15 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = agent_start_core::config_store::save_state(&path, &[("stats_expanded", v)]);
         }
     });
-    ui.set_ram_open(flag("--ram-open"));
+    // the per-app RAM list open or not, as saved (state.json ram_list_open, the Python app's key)
+    ui.set_ram_open(flag("--ram-open") || saved.get("ram_list_open") == Some(&agent_start_core::pyjson::PyValue::Bool(true)));
+    ui.on_ram_open_toggled({
+        let path = state_path.clone();
+        move |on| {
+            let v = agent_start_core::pyjson::PyValue::Bool(on);
+            let _ = agent_start_core::config_store::save_state(&path, &[("ram_list_open", v)]);
+        }
+    });
     // review only: show the message panel with a long error, to check it wraps (no engine is touched)
     let demo_message = flag("--demo-message");
 
@@ -2120,6 +2140,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 None => ui.set_ctx_shown(false),
             }
             ui.set_busy(matches!(c.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing));
+            // while it stops the button is a greyed "Stopping…"; Settings is locked while it starts or stops (as
+            // Python's gear); three failed polls in a row: "Metrics unavailable" instead of the speeds
+            ui.set_stopping(c.ui == Ui::Stopping);
+            ui.set_settings_locked(matches!(c.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing));
+            ui.set_metrics_down(c.ui == Ui::Serving && c.metrics_fails >= METRICS_FAILS_SHOWN);
             // a stop waiting for the reply: its line, and the button stops now
             let pending = c.pending_texts();
             ui.set_pending_line(pending.as_ref().map(|p| p.0.clone()).unwrap_or_default().into());

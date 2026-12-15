@@ -319,9 +319,11 @@ component NavItem inherits Rectangle {
     in property <string> icon;
     in property <string> label;
     in property <bool> on;
+    in property <bool> enabled: true;
     callback clicked();
     horizontal-stretch: 1;
     accessible-role: tab;
+    accessible-enabled: root.enabled;
     accessible-label: root.label;
     accessible-item-selected: root.on;
     accessible-action-default => { root.clicked(); }
@@ -342,7 +344,7 @@ component NavItem inherits Rectangle {
             font-family: Theme.icon-font;
             font-size: 16px;
             horizontal-alignment: center;
-            color: root.on ? Theme.accent : ta.has-hover ? Theme.text-2 : Theme.muted;
+            color: root.on ? Theme.accent : !root.enabled ? Theme.apps : ta.has-hover ? Theme.text-2 : Theme.muted;
             animate color { duration: Theme.fast; easing: Motion.ease; }
         }
         Text {
@@ -350,12 +352,13 @@ component NavItem inherits Rectangle {
             font-size: Theme.fs-nav;
             font-weight: root.on ? 600 : 400;
             horizontal-alignment: center;
-            color: root.on ? Theme.accent : ta.has-hover ? Theme.text-2 : Theme.muted;
+            color: root.on ? Theme.accent : !root.enabled ? Theme.apps : ta.has-hover ? Theme.text-2 : Theme.muted;
             animate color { duration: Theme.fast; easing: Motion.ease; }
         }
     }
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 }
@@ -410,6 +413,10 @@ export component AppWindow inherits Window {
     // stopping it reads a greyed "Stopping…" and does nothing
     in property <string> main-label;
     in property <bool> stopping;
+    // Settings cannot be opened while the engine starts or stops; the polls keep failing
+    in property <bool> settings-locked;
+    in property <bool> metrics-down;
+    callback ram-open-toggled(bool);
     // while the engine loads: how far (0..1; below 0 no bar) and the line under the bar ("about 45 GB · usually
     // 1:05"), in the warn colour when the engine log says it loads the slow way
     in property <float> load-frac: -1;
@@ -478,7 +485,7 @@ export component AppWindow inherits Window {
     // the window grew (or may have): main.rs keeps it on the screen
     callback layout-changed();
     changed expanded => { root.layout-changed(); }
-    changed ram-open => { root.layout-changed(); }
+    changed ram-open => { root.layout-changed(); root.ram-open-toggled(root.ram-open); }
     changed sweep-open => { root.layout-changed(); }
     changed ask-title => { root.layout-changed(); }
 
@@ -834,11 +841,17 @@ export component AppWindow inherits Window {
             }
             if root.serving && (root.pin-decode || root.pin-prompt): Section {
                 line: root.pin-memory || root.pin-vram || (root.ctx-shown && root.pin-context);
-                if root.pin-decode: SpeedRow {
+                if root.metrics-down: Text {
+                    text: "Metrics unavailable · the engine does not answer its polls";
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                }
+                if root.pin-decode && !root.metrics-down: SpeedRow {
                     label: "Generating"; bars: root.decode; number: root.decode-value; pinned: true;
                     toggle-pin => { root.toggle-pin("decode"); }
                 }
-                if root.pin-prompt: SpeedRow {
+                if root.pin-prompt && !root.metrics-down: SpeedRow {
                     label: "Reading prompt"; bars: root.prompt; number: root.prompt-value; pinned: true;
                     toggle-pin => { root.toggle-pin("prompt"); }
                 }
@@ -957,7 +970,11 @@ export component AppWindow inherits Window {
             NavItem { icon: Theme.i-home; label: "Overview"; on: root.view == 0; clicked => { root.navigate(0); } }
             NavItem { icon: Theme.i-models; label: "Models"; on: root.view == 1; clicked => { root.navigate(1); } }
             NavItem { icon: Theme.i-history; label: "History"; on: root.view == 2; clicked => { root.navigate(2); } }
-            NavItem { icon: Theme.i-settings; label: "Settings"; on: root.view == 3; clicked => { root.navigate(3); } }
+            NavItem {
+                icon: Theme.i-settings; label: "Settings"; on: root.view == 3;
+                enabled: !root.settings-locked || root.view == 3;
+                clicked => { root.navigate(3); }
+            }
         }
     }
 

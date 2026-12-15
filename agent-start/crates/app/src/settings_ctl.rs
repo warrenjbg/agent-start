@@ -584,6 +584,7 @@ mod tests {
             reopen_after: true,
             alias: false,
             alias_supported: true,
+            idle_supported: true,
             engine: "llama.cpp".into(),
         };
         let rows = behaviour_rows(&b);

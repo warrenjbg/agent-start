@@ -12,6 +12,8 @@ export struct ChoiceRow {
     label: string,
     choices: [string],
     index: int,
+    enabled: bool,
+    hint: string,
 }
 
 export global SettingsData {
@@ -154,23 +156,34 @@ component Choice inherits VerticalLayout {
     in property <[string]> choices;
     in property <int> index;
     in property <string> field;
+    in property <bool> enabled: true;
+    in property <string> hint;
     callback chosen(int);
     property <bool> open;
     Rectangle {
         min-height: 44px;
         HorizontalLayout {
             spacing: 12px;
-            Text {
-                text: root.label;
-                color: Theme.text;
-                font-size: Theme.fs-body;
-                vertical-alignment: center;
+            VerticalLayout {
                 horizontal-stretch: 1;
-                overflow: elide;
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: root.label;
+                    color: root.enabled ? Theme.text : Theme.muted;
+                    font-size: Theme.fs-body;
+                    overflow: elide;
+                }
+                if root.hint != "": Text {
+                    text: root.hint;
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                }
             }
             Text {
                 text: root.index >= 0 && root.index < root.choices.length ? root.choices[root.index] : "";
-                color: ta.has-hover ? Theme.text : Theme.text-2;
+                color: !root.enabled ? Theme.muted : ta.has-hover ? Theme.text : Theme.text-2;
                 font-size: Theme.fs-body;
                 vertical-alignment: center;
                 horizontal-alignment: right;
@@ -186,10 +199,12 @@ component Choice inherits VerticalLayout {
             }
         }
         ta := TouchArea {
-            mouse-cursor: pointer;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
             clicked => { root.open = !root.open; }
         }
         accessible-role: combobox;
+        accessible-enabled: root.enabled;
         accessible-label: root.label;
         accessible-value: root.index >= 0 && root.index < root.choices.length ? root.choices[root.index] : "";
         accessible-action-default => { root.open = !root.open; }
@@ -542,6 +557,8 @@ export component SettingsView inherits Rectangle {
                         label: c.label;
                         choices: c.choices;
                         index: c.index;
+                        enabled: c.enabled;
+                        hint: c.hint;
                         chosen(k) => { SettingsData.choice(i, k); }
                     }
                     SwitchRow {
