@@ -190,12 +190,12 @@ fn sweep_gb(mb: Option<f64>) -> String {
     mb.filter(|v| *v >= 0.1 * 1024.0).map_or_else(|| "–".to_string(), |v| format!("{:.1} GB", v / 1024.0))
 }
 
-/// The close-apps list's display names by exe path (core::app_names on the exe's version strings). Filled by a
-/// short-lived worker the first time a list asks for an exe; until then (and when the read fails) the process
-/// name, raised, stands in. Display text only.
 /// An exe's (product name, file description), as read.
 type VersionStrings = (Option<String>, Option<String>);
 
+/// The close-apps list's display names by exe path (core::app_names on the exe's version strings). Filled by a
+/// short-lived worker the first time a list asks for an exe; until then (and when the read fails) the process
+/// name, raised, stands in. Display text only.
 #[derive(Default)]
 struct AppNames {
     known: Arc<Mutex<std::collections::HashMap<String, VersionStrings>>>,

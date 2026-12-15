@@ -1784,7 +1784,8 @@ fn the_apps_section_rows_while_off() {
     c.toggle();
     pc.sup().fire_stopped(released(3686.4));
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
-    assert_eq!(c.closed_row(), Some(("Editor was closed last time".to_string(), true)), "no size: the 3.6 GB was the engine's");
+    let row = Some(("Editor was closed last time".to_string(), true));
+    assert_eq!(c.closed_row(), row, "no size: the 3.6 GB was the engine's");
     c.reopen_now();
     pump(&mut c, "reopened", |c| c.reopening == 0);
     assert_eq!(c.closed_row(), None, "nothing left closed: the row goes");
@@ -1841,12 +1842,38 @@ fn a_queued_switch_is_dropped_when_the_start_fails_or_is_cancelled_and_says_so()
     c.toggle();
     c.drain();
     assert_eq!(c.ui, Ui::Stopping);
-    assert!(c.queued_line().is_none());
-    assert_eq!(c.note.as_deref(), Some("Not switched to b: the start was cancelled"));
+    assert!(c.queued_line().is_none(), "the line goes at the cancel");
     pc.sup().fire_stopped(StopResult { cancelled_start: true, ..released(0.0) });
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_eq!(c.note.as_deref(), Some("Not switched to b: the start was cancelled"), "said once off, and kept");
     assert_eq!(saved_model(&h), MODEL_A);
     assert_eq!(pc.builds(), 1, "no switch ran");
+}
+
+/// Review of 1dba9bf: the start was cancelled (or Exit asked) just as it became ready: the late Ready must not
+/// run the queued switch (it would cancel the exit and stop the engine a second time).
+#[test]
+fn a_late_ready_after_a_cancel_runs_no_queued_switch() {
+    for exit in [false, true] {
+        let (mut c, pc, h) = ctl(None);
+        starting(&mut c, &pc);
+        c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+        if exit {
+            c.exit_ask = true;
+            c.exit_decide(super::Exit::Stop, super::ExitKind::Loading);
+            assert!(c.exit_pending, "exit: {:?}", c.ui);
+        } else {
+            c.toggle();
+        }
+        assert_eq!(c.ui, Ui::Stopping);
+        let stops = pc.sup().stop_count();
+        pc.sup().fire_ready(); // the start's Ready was already on its way
+        c.drain();
+        assert_eq!(pc.sup().stop_count(), stops, "exit {exit}: no second stop");
+        assert!(c.queued_line().is_none());
+        assert_eq!(c.exit_pending, exit, "an exit stays an exit");
+        assert_eq!(saved_model(&h), MODEL_A);
+    }
 }
 
 #[test]

@@ -338,6 +338,7 @@ impl EngineCtl {
             self.note = Some(super::INSTALLING_NOTE.into());
             return;
         }
+        self.abandon_queued_switch(); // the app is leaving: no switch afterwards
         if asked != self.exit_kind() {
             self.exit_ask = true; // the state changed under the question: it is asked again, in its new words
             return;
@@ -404,6 +405,14 @@ impl EngineCtl {
         self.queued_switch.as_ref().map(|(_, l)| format!("Switching to {} when ready", name(l)))
     }
 
+    /// The start a pick waits for is being cancelled (the main button, the list's Cancel, Exit, a game): the pick
+    /// goes now, and why is said once the engine is off.
+    pub(super) fn abandon_queued_switch(&mut self) {
+        if let Some((_, l)) = self.queued_switch.take() {
+            self.queued_dropped = Some(l);
+        }
+    }
+
     /// The line's Cancel: the start goes on, the switch is forgotten.
     pub fn cancel_queued_switch(&mut self) {
         if let Some((_, l)) = self.queued_switch.take() {
@@ -412,10 +421,15 @@ impl EngineCtl {
     }
 
     /// After every drain: the start reached Serving: the normal switch now (a running reply asks first, as any
-    /// switch does); the start is over without serving (failed, cancelled, stopping, an exit): the switch is
-    /// dropped and the reason said. While it still starts: kept.
+    /// switch does); the start ended without serving (failed, crashed, stopped): the switch is dropped and the
+    /// reason said once it is off. While it starts or stops: kept. A pick a cancel dropped is said once off.
     pub(super) fn settle_queued_switch(&mut self) {
-        if self.queued_switch.is_none() || matches!(self.ui, Ui::Starting(_) | Ui::Preparing) {
+        if self.ui == Ui::Idle
+            && let Some(l) = self.queued_dropped.take()
+        {
+            self.note = Some(format!("Not switched to {l}: the start was cancelled"));
+        }
+        if self.queued_switch.is_none() || matches!(self.ui, Ui::Starting(_) | Ui::Preparing | Ui::Stopping) {
             return;
         }
         let Some((write, label)) = self.queued_switch.take() else { return };
@@ -426,7 +440,7 @@ impl EngineCtl {
                 }
             }
             _ => {
-                let why = if self.failed.is_some() { "the start failed" } else { "the start was cancelled" };
+                let why = if self.failed.is_some() { "the start failed" } else { "the start ended" };
                 let words = format!("Not switched to {label}: {why}");
                 match self.failed.as_mut() {
                     // the failure's own message is what the window shows: the dropped switch goes under it

@@ -524,6 +524,9 @@ pub struct EngineCtl {
     /// a model picked while the engine starts ("Switch when ready"): switched to, the normal way, once the start
     /// reaches Serving; dropped (and said so) when the start fails or is cancelled. A second pick replaces it.
     pub(crate) queued_switch: Option<(ConfigWrite, String)>,
+    /// a queued pick the user's cancel (or exit) dropped: said once the engine is off (the stop's own note would
+    /// overwrite it sooner)
+    queued_dropped: Option<String>,
     /// an engine switch waiting for the running engine's safe stop (main.set_backend): (the change, the new name)
     pending_engine: Option<(ConfigWrite, String)>,
     /// the start after a switch adds to the apps closed for the old model (they stay closed, as in Python)
@@ -704,6 +707,7 @@ impl EngineCtl {
             generation: Arc::new(AtomicU64::new(0)),
             pending_switch: None,
             queued_switch: None,
+            queued_dropped: None,
             pending_engine: None,
             keep_records: false,
             reload_when_idle: false,
@@ -820,6 +824,7 @@ impl EngineCtl {
     }
 
     pub fn sweep_cancel(&mut self) {
+        self.abandon_queued_switch(); // the start it waited for will not happen
         self.sweep = None;
         self.ui = Ui::Idle;
         if std::mem::take(&mut self.keep_records) {
@@ -1443,6 +1448,11 @@ impl EngineCtl {
             return; // the installer runs and the app exits in a moment: nothing starts or stops now
         }
         let Some(m) = self.mgr.clone() else { return };
+        if matches!(self.ui, Ui::Starting(_)) {
+            // the main button cancels the start: a pick waiting for it is dropped now, before a late Ready could
+            // still be read as "it serves"
+            self.abandon_queued_switch();
+        }
         match self.ui {
             Ui::Idle if self.crashed.is_some() => self.restart_after_crash(false),
             Ui::Idle => self.begin_turn_on(),
@@ -2179,6 +2189,7 @@ impl WatchHost for EngineCtl {
         if !matches!(self.ui, Ui::Starting(_)) {
             return false;
         }
+        self.abandon_queued_switch();
         if self.fit_pending.take().is_some() {
             // still in the GPU-fit pre-check: nothing was launched, and its answer now launches nothing (Python's
             // cancel_start bumps the start token). It ends as a cancelled start does (the next drain): the turn-on
