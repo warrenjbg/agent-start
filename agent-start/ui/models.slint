@@ -100,6 +100,7 @@ export component ModelsWindow inherits Window {
     default-font-size: Theme.fs-body;
 
     in property <string> folder;
+    in property <string> free;
     // in this folder
     in property <[FileRow]> rows;
     in property <string> hint;
@@ -134,11 +135,21 @@ export component ModelsWindow inherits Window {
             font-size: 15px;
             font-weight: 600;
         }
-        Text {
-            text: root.folder;
-            color: Theme.muted;
-            font-size: Theme.fs-caption;
-            overflow: elide;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.folder;
+                color: Theme.muted;
+                font-size: Theme.fs-caption;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            // the drive's free space beside it ("212 GB free"), as download_dialog shows it
+            if root.free != "": Text {
+                text: "· " + root.free;
+                color: Theme.muted;
+                font-size: Theme.fs-caption;
+            }
         }
         FileList {
             rows: root.rows;

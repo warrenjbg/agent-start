@@ -11,7 +11,9 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
+use agent_start_core::download_fmt::{DownloadProgress, fmt_free};
 use agent_start_core::folder_flow::{Answer, FolderFiles, FolderFlow, Job, Tone, fmt_size};
 use agent_start_core::hf_download::{HfError, HfFile, Hub, Kind, RepoListing};
 use agent_start_core::model_files::{self, ModelFile, ModelFileError};
@@ -59,11 +61,15 @@ enum HfMsg {
     Listed(Result<RepoListing, HfError>),
     Progress(u64, u64),
     Done(Result<String, HfError>),
+    /// the models folder's free space (read on a worker; None: unknown)
+    Free(Option<u64>),
 }
 
 /// What the window shows (a snapshot taken after each change).
 pub struct View {
     pub folder: String,
+    /// "212 GB free" beside the folder ('' when unknown)
+    pub free: String,
     pub rows: Vec<(String, String, String, bool, bool)>,
     pub hint: String,
     pub can_delete: bool,
@@ -91,6 +97,10 @@ pub struct ModelsCtl {
     stop: Arc<AtomicBool>,
     dl_status: String,
     dl_tone: i32,
+    /// the running download's progress (rate and time left) and the clock it is measured on
+    progress: DownloadProgress,
+    t0: Instant,
+    free: Option<u64>,
 }
 
 fn tone(t: Tone) -> i32 {
@@ -122,6 +132,15 @@ impl ModelsCtl {
         let dest = self.flow.dest_dir().to_string();
         (self.flow, self.answers) = Self::make_flow(&dest, &self.dirty);
         self.flow.refresh();
+        self.read_free();
+    }
+
+    /// The folder's free space, read on a worker (a slow drive never holds the window); poll() takes it.
+    fn read_free(&self) {
+        let (tx, dest) = (self.hf_tx.clone(), self.flow.dest_dir().to_string());
+        let _ = std::thread::Builder::new().name("models-free".into()).spawn(move || {
+            let _ = tx.send(HfMsg::Free(hf::free_space(&dest)));
+        });
     }
 
     /// Something here would be cut short by the app exiting for an update: a download, a delete, or the delete
@@ -142,9 +161,10 @@ impl ModelsCtl {
         let mut me = ModelsCtl {
             flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx, listing: None, hf_chosen: None,
             listing_busy: false, downloading: false, stop: Arc::new(AtomicBool::new(false)), dl_status: String::new(),
-            dl_tone: 0,
+            dl_tone: 0, progress: DownloadProgress::default(), t0: Instant::now(), free: None,
         };
         me.flow.refresh();
+        me.read_free();
         me
     }
 
@@ -204,6 +224,7 @@ impl ModelsCtl {
         self.downloading = true;
         self.stop.store(false, Ordering::SeqCst);
         let kept = hf::pending_part(&dest, &f, &l);
+        self.progress = DownloadProgress::start(kept as i64);
         self.say(&if kept > 0 { format!("Resuming {} at {}…", f.name, fmt_size(kept)) } else {
             format!("Downloading {}…", f.name)
         }, 0);
@@ -254,8 +275,15 @@ impl ModelsCtl {
                     }
                 }
                 HfMsg::Progress(d, t) => {
-                    let pct = if t > 0 { d as f64 * 100.0 / t as f64 } else { 0.0 };
-                    self.say(&format!("{} of {} ({pct:.0}%)", fmt_size(d), fmt_size(t)), 0);
+                    self.progress.update(self.t0.elapsed().as_secs_f64(), d as i64, t as i64);
+                    let text = self.progress.text();
+                    if !text.is_empty() {
+                        self.say(&text, 0);
+                    }
+                }
+                HfMsg::Free(n) => {
+                    self.free = n;
+                    self.dirty.set(true);
                 }
                 HfMsg::Done(r) => {
                     self.downloading = false;
@@ -265,6 +293,7 @@ impl ModelsCtl {
                         Err(e) => self.say(&e.message, 2),
                     }
                     self.flow.refresh();
+                    self.read_free(); // a fresh reading of the same folder
                 }
             }
         }
@@ -286,6 +315,7 @@ impl ModelsCtl {
         });
         View {
             folder: f.dest_dir().to_string(),
+            free: fmt_free(self.free.map(|n| n as i64)),
             rows,
             hint: f.hint().to_string(),
             can_delete: f.can_delete(),
@@ -371,7 +401,8 @@ mod picture {
         ])));
         ui.set_can_download(false);
         ui.set_downloading(true);
-        ui.set_dl_status("4.1 GB of 17.3 GB (24%)".into());
+        ui.set_free("212 GB free".into());
+        ui.set_dl_status("4.1 of 17.3 GB · 23% · 41 MB/s · about 5 min left".into());
         win.set_size(slint::PhysicalSize::new(w, h));
         ui.show().unwrap();
         let mut buf = vec![Rgb565Pixel(0); (w * h) as usize];

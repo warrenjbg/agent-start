@@ -326,6 +326,7 @@ fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow
 fn draw_models(w: &ModelsWindow, c: &models_ctl::ModelsCtl) {
     let v = c.view();
     w.set_folder(v.folder.into());
+    w.set_free(v.free.into());
     w.set_rows(file_rows(v.rows));
     w.set_hint(v.hint.into());
     w.set_can_delete(v.can_delete);
