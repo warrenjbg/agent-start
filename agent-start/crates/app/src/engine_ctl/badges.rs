@@ -37,9 +37,10 @@ impl EngineCtl {
     /// off and the model surely fits. The Off block's "Closes … first" line reads the same rule, so it never
     /// promises a close that Turn on will not do.
     pub fn sweep_skipped(&self, plan: Option<&agent_start_core::ram_plan::RamPlan>) -> bool {
-        self.sweep_skipped_when(plan.map(|p| p.enough_now))
+        self.skip_sweep_fits && self.surely_fits(plan)
     }
 
+    /// sweep_skipped on what the plan said alone (the preview keeps only that).
     fn sweep_skipped_when(&self, enough_now: Option<bool>) -> bool {
         self.skip_sweep_fits && self.surely_fits_when(enough_now)
     }
