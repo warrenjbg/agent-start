@@ -81,6 +81,14 @@ pub fn fmt_progress(done: i64, total: i64, rate: Option<f64>) -> String {
     parts.join(" · ")
 }
 
+/// fmt_progress under a progress bar: the same line without the share, which the bar shows ('4.6 of 12.2 GB ·
+/// 41 MB/s · about 3 min left').
+pub fn fmt_progress_bar(done: i64, total: i64, rate: Option<f64>) -> String {
+    let t = total.max(1);
+    let share = format!(" · {}%", done.clamp(0, t) * 100 / t);
+    fmt_progress(done, total, rate).replacen(&share, "", 1)
+}
+
 /// A smoothed transfer rate: bytes per second over the last RATE_WINDOW_S seconds of (time, bytes) samples.
 #[derive(Debug, Clone)]
 pub struct RateMeter {
@@ -175,6 +183,19 @@ impl DownloadProgress {
         }
         String::new()
     }
+
+    /// The line under the bar: as text(), without the share ('' before the first figure).
+    pub fn bar_text(&self) -> String {
+        if self.total > 0 && !self.checking && (self.done > 0 || self.rate.is_some_and(|r| r != 0.0)) {
+            return fmt_progress_bar(self.done, self.total, self.rate);
+        }
+        self.text()
+    }
+
+    /// How far, for the bar (0..1); None while the kept part is checked or before the size is known.
+    pub fn frac(&self) -> Option<f64> {
+        (self.total > 0 && !self.checking).then(|| (self.done as f64 / self.total as f64).clamp(0.0, 1.0))
+    }
 }
 
 #[cfg(test)]
@@ -225,6 +246,9 @@ mod tests {
         fresh.update(0.0, 0, 100 * (1 << 20));
         fresh.update(10.0, 50 * (1 << 20), 100 * (1 << 20));
         assert_eq!(fresh.text(), "50 of 100 MB · 50% · 5.0 MB/s · less than a minute left");
+        assert_eq!(fresh.bar_text(), "50 of 100 MB · 5.0 MB/s · less than a minute left", "the bar shows the share");
+        assert_eq!(fresh.frac(), Some(0.5));
+        assert_eq!(DownloadProgress::start(2 * G).frac(), None, "nothing known yet");
         assert_eq!(fmt_rate(Some(f64::NAN)), "");
         assert_eq!(fmt_eta(Some(f64::INFINITY)), "");
     }

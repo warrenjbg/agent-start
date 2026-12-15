@@ -20,7 +20,7 @@ which one, how much room is left" at a glance, follows the Windows light/dark se
 | Density | Comfortable |
 | Navigation | Bottom bar with icon + label: Overview, Models, History, Settings. One window with four views, instead of separate windows |
 | Theme | Follow the Windows app theme (light/dark) by default, both designed, switching live; Settings > Theme can fix Light or Dark (state.json `theme`) |
-| Pins | Each stat can be pinned; unpinned stats fold into a "More stats" row at the bottom of Overview |
+| Pins | Each stat can be pinned (shown open); an unpinned stat is its header row with a dropdown chevron and opens on its own. Every stat is always shown, in the user's order (drag a stat anywhere on it) |
 
 Impeccable (impeccable.style) was used as the critique; it agreed with all of the above except the centered engine
 block (it prefers one left alignment line). The owner chose centered; keep it centered.
@@ -75,7 +75,7 @@ follows the theme, caption colour `bg`, border `border`, caption text `text-2`, 
 Applied again when the theme changes.
 
 Motion: 150 ms ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) for hover, press and colour changes; 200 ms for the
-"More stats" fold and view changes (fade only, no sliding); exits faster than entrances. Nothing pulses or loops;
+a stat opening by its chevron and view changes (fade only, no sliding); exits faster than entrances. Nothing pulses or loops;
 the status dot never blinks. Honour Windows' "Animation effects" off: no motion, only the state change.
 
 ## Overview
@@ -83,19 +83,20 @@ the status dot never blinks. Honour Windows' "Animation effects" off: no motion,
 Top to bottom:
 
 1. **Engine block** (raised, centered): model name with a small selector icon; status line (dot, state word, then
-   muted "· Strata · up 2h 14m" / "· Strata · about 3 s left" / "· Strata · 512k context"); the full-width button.
+   muted "· Strata · up 2h 14m" / "· Strata · about 3 s left" / "· Strata · 512k context"; while off the fit
+   verdict ends it, in its own colour: "Off · Strata · fits in RAM"); the full-width button; while off, under it,
+   "Closes Epic Games, Steam first · 1.7 GB  Change" only when Turn on will really close apps.
    Clicking the name opens the model switcher (a list in a surface panel over Overview, not a new window).
 2. **Memory**: label "Memory", number "21.0 of 32 GB"; bar segments engine (accent), apps (`apps`), free (track);
    legend "Strata 9.6 · Apps 11.4 · Free 11.0". When off: "Apps 11.4 · Free 20.6 · Needs about 9.6".
 3. **Video memory**: one segment; `warn` for the bar and number above 90%, else `second`.
-4. **Context** (serving only): segments prompt (accent) and replies (`second`) where the engine reports the split;
+4. **Context**: segments prompt (accent) and replies (`second`) where the engine reports the split;
    one "used" segment where it doesn't. Legend "Prompt 78.9k · Replies 17.5k".
-5. **Speeds** (serving only): two inline rows, "Generating" and "Reading prompt", 7-bar recent history (newest in
+5. **Speeds**: two inline rows, "Generating" and "Reading prompt", 7-bar recent history (newest in
    accent), number "41 tok/s".
-6. **More stats** row: the unpinned stats, folded; opens in place.
-
-Off and loading: sections 4-5 are replaced by one muted line ("Context and speeds show here once the model is
-serving." / "Speeds appear once the model is loaded."), never by dashes or empty graphs.
+Every stat is always shown, in the user's order: pinned ones open, unpinned ones as their header row (label,
+number, pin, dropdown chevron) until the chevron opens that one stat (state.json `stats_open`). Off and loading:
+Context and the speeds keep their header with a muted "—" (Context also an empty bar), not a sentence.
 
 Warnings (GPU fit, errors, update available) appear as one line under the engine block in `warn` / `danger`
 text with a word, not as banners or extra boxes.
@@ -110,12 +111,16 @@ badge for "in use" / "current". No dense run-on lines: a second line holds two o
 open in place with a back chevron and the page title (14 px semibold); a click on the bottom bar returns to a view's
 first page.
 
-**Models.** Header line: folder name · count · total size (Strata: "Strata · N launchers"), "Download" at the right
-(llama.cpp only), which opens the Hugging Face download as a sub-page. Rows: the name; size plus one fact (the
-precision read from the file name, "4-bit (Q4_K_M)", or "pictures add-on"; for Strata, the launcher file). The
-selected row gets the `surface` fill with a border, "Use" (the tray's "Switch model" path, never for the current
-model, not while the engine starts or stops) and, for a .gguf, a red delete icon; delete asks in place, naming the
-file and size.
+**Models.** Header: the folder's name (14 px semibold; Strata: "Strata"), then muted "3 models · 24.9 GB · 212 GB
+free" ("3 launchers"); at the right a refresh icon button (tooltip and accessible label "Refresh the list") and,
+llama.cpp only, a secondary "Download" button that opens the Hugging Face download as a sub-page. Rows on dividers,
+no boxes: the name; size plus one fact (the precision read from the file name, "4-bit (Q4_K_M)", or "pictures
+add-on"; for Strata, the launcher file); the "in use" / "current" badge. "Use" (the tray's "Switch model" path,
+never for the current model, not while the engine starts or stops) and, for a .gguf, a red delete icon show while
+the pointer is over the row or it has the keyboard's focus (a ring; Enter uses it, Delete asks); delete asks in
+place, naming the file and size. The download page: the repo field and List in one row, the files as ticked rows
+on dividers, a thin progress bar with "1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the buttons at the
+right with Download last.
 
 **History.** The range (7 days / 30 days / All) as a segmented control at the top; three totals in a row (Tokens out,
 Requests, Served); the bar chart (newest bar in the accent, the hovered day lighter and named under the chart);

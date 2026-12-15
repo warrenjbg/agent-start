@@ -164,8 +164,10 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     let w = ui.global::<ModelsData>();
     let row = |n: &str, s: &str, note: &str, sel: bool, ch: bool| FileRow {
         name: n.into(), size: s.into(), note: note.into(), selectable: sel, chosen: ch,
+        usable: sel && note.is_empty() && !n.starts_with("mmproj"),
     };
-    w.set_header("llama-models · 3 models · 24.9 GB".into());
+    w.set_title("llama-models".into());
+    w.set_facts("3 models · 24.9 GB · 212 GB free".into());
     w.set_folder(r"C:\…\Downloads\llama-models".into());
     w.set_free("212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(vec![
@@ -176,6 +178,9 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_can_delete(true);
     w.set_can_use(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-{t}.bmp")));
+    // the pointer over the second row: its delete and Use show; then over refresh: its tooltip
+    hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-hover-{t}.bmp")));
+    hover_shot(win, &ui, (REFRESH_X, 30.0), &dir.join(format!("models-refresh-tip-{t}.bmp")));
     // the delete question, in place
     w.set_question("Delete gemma-3-12b-it-Q4_K_M.gguf (6.8 GB) for good? It does not go to the Recycle Bin.".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-delete-{t}.bmp")));
@@ -190,7 +195,8 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     ])));
     w.set_can_download(false);
     w.set_downloading(true);
-    w.set_dl_status("1.2 of 2.5 GB · 48% · 41 MB/s · about 32 s left".into());
+    w.set_dl_status("1.2 of 2.5 GB · 41 MB/s · less than a minute left".into());
+    w.set_dl_frac(0.48);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-download-{t}.bmp")));
     // two files ticked: one after the other
     w.set_hf_rows(ModelRc::new(VecModel::from(vec![
@@ -199,7 +205,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         row("gemma-3-4b-it-Q8_0.gguf", "4.1 GB", "", false, false),
     ])));
     w.set_download_label("Download 2 files".into());
-    w.set_dl_status("File 1 of 2: gemma-3-4b-it-Q4_K_M.gguf \u{b7} 1.2 of 2.5 GB \u{b7} 48% \u{b7} 41 MB/s".into());
+    w.set_dl_status("File 1 of 2: gemma-3-4b-it-Q4_K_M.gguf \u{b7} 1.2 of 2.5 GB \u{b7} 41 MB/s".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-batch-{t}.bmp")));
     // a cancelled download kept its part: it can be discarded
     w.set_downloading(false);
@@ -207,26 +213,47 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_download_label("Download".into());
     w.set_can_discard(true);
     w.set_dl_status("Cancelled \u{b7} 1.2 GB kept to resume".into());
+    w.set_dl_frac(-1.0);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-discard-{t}.bmp")));
     w.set_can_discard(false);
     // Strata's launchers
     w.set_page(0);
     w.set_strata(true);
-    w.set_header("Strata · 3 launchers".into());
+    w.set_title("Strata".into());
+    w.set_facts("3 launchers".into());
     w.set_rows(ModelRc::new(VecModel::from(vec![
         row("Qwen3-235B", "run-qwen.bat", "in use", true, false),
         row("GLM-4.5-Air", "run-glm.bat", "", true, true),
         row("gpt-oss-120b", "run-oss.bat", "", true, false),
     ])));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-{t}.bmp")));
+    hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-strata-hover-{t}.bmp")));
     // empty
     w.set_strata(false);
-    w.set_header("llama-models · 0 models · 0.0 GB".into());
+    w.set_title("llama-models".into());
+    w.set_facts("0 models · 0.0 GB · 212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
     w.set_hint("No .gguf files in this folder yet · Download one".into());
     w.set_can_delete(false);
     w.set_can_use(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-empty-{t}.bmp")));
+}
+
+/// Where the Models pictures point (logical px): the second row of the list, the refresh button.
+const ROW2_Y: f32 = 118.0;
+const REFRESH_X: f32 = 216.0;
+
+/// The window with the pointer resting at `at` (hover only, nothing pressed), drawn, then the pointer gone.
+fn hover_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), path: &std::path::Path) {
+    use slint::platform::WindowEvent;
+    let (w, h) = (330u32, 900u32);
+    win.set_size(slint::PhysicalSize::new(w, h));
+    ui.show().unwrap();
+    win.dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(at.0, at.1) });
+    frame(win, w, h, path);
+    win.dispatch_event(WindowEvent::PointerExited);
+    slint::platform::update_timers_and_animations();
+    ui.hide().unwrap();
 }
 
 fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
@@ -571,15 +598,28 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     shoot(win, &ui, 330, 900, &dir.join(format!("vram-off-{t}.bmp")));
 }
 
-/// Pins or unpins one stat as its pin button does (the design's order, as an old state.json gives it).
-fn set_pin(ui: &AppWindow, key: &str, on: bool) {
-    let now: Vec<i32> = ui.get_stat_slots().iter().collect();
-    let pinned = now.iter().position(|s| *s == crate::panels::MORE).is_some_and(|more| {
-        now[..more].contains(&(crate::panels::DEFAULT_ORDER.iter().position(|d| *d == key).unwrap() as i32))
-    });
-    if pinned != on {
-        crate::show_stat_slots(ui, &crate::panels::toggle(&now, key));
+/// Pins or unpins one stat as its pin button does (unpinning closes it), or opens / closes an unpinned one as its
+/// chevron does.
+fn set_flag(ui: &AppWindow, key: &str, pin: Option<bool>, open: Option<bool>) {
+    let k = crate::panels::DEFAULT_ORDER.iter().position(|d| *d == key).unwrap();
+    let mut pinned: Vec<bool> = ui.get_stat_pinned().iter().collect();
+    let mut opened: Vec<bool> = ui.get_stat_open().iter().collect();
+    if let Some(on) = pin {
+        (pinned[k], opened[k]) = (on, false);
     }
+    if let Some(on) = open {
+        opened[k] = on;
+    }
+    ui.set_stat_pinned(ModelRc::new(VecModel::from(pinned)));
+    ui.set_stat_open(ModelRc::new(VecModel::from(opened)));
+}
+
+fn set_pin(ui: &AppWindow, key: &str, on: bool) {
+    set_flag(ui, key, Some(on), None);
+}
+
+fn set_open(ui: &AppWindow, key: &str, on: bool) {
+    set_flag(ui, key, None, Some(on));
 }
 
 /// Draws the window as it is now, without hiding it (a pointer held down stays down).
@@ -593,9 +633,10 @@ fn frame(win: &Rc<MinimalSoftwareWindow>, w: u32, h: u32, path: &std::path::Path
     std::fs::write(path, bmp(&buf, w, h)).unwrap();
 }
 
-/// Overview's stats dragged with the pointer, as the user does it: the grip on hover, mid-drag (the stat dimmed, the
-/// drop line in the gap), and the order after the drop (Video memory moved under More stats, between Generating
-/// and Reading prompt). The window's callback does what main.rs does.
+/// Overview's stats dragged with the pointer, as the user does it: a still press is a click on the
+/// label, then a press anywhere on the stat that moves: mid-drag (the stat
+/// lifted, the drop line in the gap), and the order after the drop (Video memory moved between Generating and
+/// Reading prompt). The window's callback does what main.rs does.
 fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     use slint::platform::{PointerEventButton, WindowEvent};
     let t = if light { "light" } else { "dark" };
@@ -604,35 +645,48 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     overview_figures(&ui);
     serving(&ui);
     set_pin(&ui, "vram", true);
-    ui.set_expanded(true);
+    for k in ["context", "decode", "prompt"] {
+        set_open(&ui, k, true);
+    }
     let weak = ui.as_weak();
     ui.on_stat_move(move |from, to| {
         let Some(ui) = weak.upgrade() else { return };
         let now: Vec<i32> = ui.get_stat_slots().iter().collect();
         crate::show_stat_slots(&ui, &crate::panels::move_slot(&now, from as usize, to as usize).0);
     });
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 5, 2, 3, 4]);
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
     let (w, h) = (330u32, 900u32);
     win.set_size(slint::PhysicalSize::new(w, h));
     ui.show().unwrap();
     let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
-    // the pointer over Video memory's label: its grip shows in the margin
+    // a press on Video memory's label that does not move is a click: it opens the label's list, nothing moves
+    let click = |x: f32, y: f32| {
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
+        win.dispatch_event(WindowEvent::PointerPressed { position: at(x, y), button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x + 2.0, y + 3.0) });
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(x + 2.0, y + 3.0), button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    };
+    click(40.0, VRAM_LABEL_Y);
+    assert!(ui.get_vram_open(), "a still press on the label is the label's click");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4], "a click moves nothing");
+    click(40.0, VRAM_LABEL_Y);
+    assert!(!ui.get_vram_open());
+    // pressed on the label (anywhere on the stat would do) and moved down to the lower half of Generating
     win.dispatch_event(WindowEvent::PointerMoved { position: at(60.0, VRAM_LABEL_Y) });
-    frame(win, w, h, &dir.join(format!("stats-grip-{t}.bmp")));
-    // pressed on the grip and moved down to the lower half of Generating
-    win.dispatch_event(WindowEvent::PointerMoved { position: at(8.0, VRAM_LABEL_Y) });
-    win.dispatch_event(WindowEvent::PointerPressed { position: at(8.0, VRAM_LABEL_Y), button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerPressed { position: at(60.0, VRAM_LABEL_Y), button: PointerEventButton::Left });
     for y in [VRAM_LABEL_Y + 10.0, VRAM_LABEL_Y + 60.0, DROP_Y - 20.0, DROP_Y] {
-        win.dispatch_event(WindowEvent::PointerMoved { position: at(8.0, y) });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(60.0, y) });
         slint::platform::update_timers_and_animations();
     }
     frame(win, w, h, &dir.join(format!("stats-drag-{t}.bmp")));
-    win.dispatch_event(WindowEvent::PointerReleased { position: at(8.0, DROP_Y), button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerReleased { position: at(60.0, DROP_Y), button: PointerEventButton::Left });
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "vram dropped after Generating");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 2, 3, 1, 4], "vram dropped after Generating");
+    assert!(!ui.get_vram_open(), "the drag was no click");
     frame(win, w, h, &dir.join(format!("stats-reordered-{t}.bmp")));
-    // from the keys: Tab reaches Memory's grip; Down moves it past More stats (unpinned), and the focus follows it
+    // from the keys: Tab reaches Memory (a ring around it); Down moves it under Context, and the focus follows it
     let key = |k: slint::platform::Key| {
         win.dispatch_event(WindowEvent::KeyPressed { text: k.into() });
         win.dispatch_event(WindowEvent::KeyReleased { text: k.into() });
@@ -640,17 +694,17 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     };
     key(slint::platform::Key::Tab);
     key(slint::platform::Key::DownArrow);
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![5, 0, 2, 3, 1, 4], "Down crossed More stats");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![2, 0, 3, 1, 4], "Down moved it one place");
     frame(win, w, h, &dir.join(format!("stats-keys-{t}.bmp")));
     key(slint::platform::Key::UpArrow);
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "Up pinned it again");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 2, 3, 1, 4], "Up moved it back");
     ui.hide().unwrap();
 }
 
-/// Where stats_drag points (logical px, from the picture overview-fold with Video memory pinned): Video memory's
-/// label row, and the lower half of the Generating row under More stats.
+/// Where stats_drag points (logical px, from the picture stats-drag: Video memory pinned, the others opened): Video memory's
+/// label row (its first 60 px: the label and its fold chevron), and the lower half of the Generating row under More stats.
 const VRAM_LABEL_Y: f32 = 244.0;
-const DROP_Y: f32 = 458.0;
+const DROP_Y: f32 = 421.0;
 
 fn serving(ui: &AppWindow) {
     ui.set_state_title("Serving".into());
@@ -673,15 +727,17 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         set_pin(&ui, k, true);
     }
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-serving-{t}.bmp")));
-    // the default pins (memory only), More stats open
+    // the default pins (memory only): the others as their header rows; then two of them opened by their chevrons
     set_pin(&ui, "vram", false);
     set_pin(&ui, "context", false);
     set_pin(&ui, "decode", false);
     set_pin(&ui, "prompt", false);
-    ui.set_expanded(true);
-    shoot(win, &ui, 330, 900, &dir.join(format!("overview-fold-{t}.bmp")));
-    ui.set_expanded(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-default-{t}.bmp")));
+    set_open(&ui, "vram", true);
+    set_open(&ui, "decode", true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-fold-{t}.bmp")));
+    set_open(&ui, "vram", false);
+    set_open(&ui, "decode", false);
     // loading: Cancel, the waiting line
     set_pin(&ui, "vram", true);
     set_pin(&ui, "decode", true);
@@ -749,8 +805,8 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     breakdown_view::show_ram(&ui, Some((32768.0, 21094.4)), None, "Strata", Some(&many_apps()));
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6 GB".into());
-    // the Apps section: only the preview row
-    ui.set_apps_close_names("Steam, Spotify".into());
+    // what Turn on closes first (shown only when it will close them), by the apps' display names
+    ui.set_apps_close_names("Epic Games, Steam".into());
     ui.set_apps_close_gb("1.7 GB".into());
     ui.set_need_tick(0.66);
     ui.set_need_line("Needs ~10 GB".into());
@@ -758,23 +814,24 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_need_tick(1.0);
     ui.set_need_short(true);
     ui.set_need_line("Needs ~46 GB".into());
-    ui.set_fit_badge("Needs ~14.0 GB more (close apps)".into()); // the one verdict, in the block
+    ui.set_fit_word("~14.0 GB short".into()); // the one verdict, in the status line
     ui.set_fit_tone(1);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-short-{t}.bmp")));
-    ui.set_fit_badge("".into());
     ui.set_need_short(false);
     ui.set_need_tick(0.66);
     ui.set_need_line("Needs ~10 GB".into());
-    // the fit badge under the name while off, in its four words
-    for (k, (label, tone)) in [("fits", ("Fits in RAM", 0)), ("short", ("Needs ~4.0 GB more (close apps)", 1)),
-                               ("ssd", ("Will read from SSD", 1)), ("unknown", ("Size unknown until first start", 2)),
-                               ("maybe", ("May need SSD mode", 1))]
+    // the fit verdict in the status line, in its words; "fits" with the list skipped closes nothing (no line),
+    // "fits-ask" is the same with "Ask which apps to close" on (the line stays)
+    for (k, (word, tone), closes) in [("fits", ("fits in RAM", 0), false), ("fits-ask", ("fits in RAM", 0), true),
+                                      ("short", ("~4.0 GB short", 1), true), ("ssd", ("reads from SSD", 1), true),
+                                      ("unknown", ("size unknown", 2), true), ("maybe", ("may need SSD mode", 1), true)]
     {
-        ui.set_fit_badge(label.into());
+        ui.set_fit_word(word.into());
         ui.set_fit_tone(tone);
+        ui.set_apps_close_names(if closes { "Epic Games, Steam +1 more" } else { "" }.into());
         shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
     }
-    ui.set_fit_badge("".into());
+    ui.set_fit_word("".into());
     ui.set_apps_close_names("".into());
     ui.set_need_tick(-1.0);
     ui.set_need_line("".into());
