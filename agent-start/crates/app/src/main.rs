@@ -1817,6 +1817,24 @@ fn tray_model_pick(ctl: &Rc<RefCell<EngineCtl>>, now: &tray_models::TrayModels, 
     }
 }
 
+/// The stats' slots on Overview (panels::slots). The model is changed in place when it keeps its length, so the
+/// window keeps its slots (and the grip that has the keyboard focus) instead of building them again.
+pub(crate) fn show_stat_slots(ui: &AppWindow, slots: &[i32]) {
+    let model = ui.get_stat_slots();
+    match model.as_any().downcast_ref::<VecModel<i32>>() {
+        Some(vm) if vm.row_count() == slots.len() => {
+            for (i, s) in slots.iter().enumerate() {
+                if vm.row_data(i) != Some(*s) {
+                    vm.set_row_data(i, *s);
+                }
+            }
+        }
+        _ => ui.set_stat_slots(ModelRc::new(VecModel::from(slots.to_vec()))),
+    }
+    let more = slots.iter().position(|s| *s == panels::MORE).unwrap_or(slots.len());
+    ui.set_stat_more_at(more as i32);
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     // one running copy (AgentStart.Singleton, as the Python app and the installer's AppMutex): a second start hands
     // its request over (a fixed event per action, no text) and exits. A review run on a throwaway data folder
@@ -1859,32 +1877,41 @@ fn main() -> Result<(), slint::PlatformError> {
     // screenshot / review flags: open the app in a given look without clicking
     let args: Vec<String> = std::env::args().collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
-    // the pinned panels and the expanded look, as the Python app saved them (state.json pinned / stats_expanded)
+    // the stats' order and pins and the expanded look, as saved (state.json stat_order; pinned / stats_expanded as
+    // the Python app saved them)
     let state_path = agent_start_system::engine_sys::data_dir().join("state.json");
     let saved = agent_start_core::config_store::load_state(&state_path);
-    let pinned = Rc::new(RefCell::new(panels::pinned_of(&saved)));
-    let show_pins = {
-        let weak = ui.as_weak();
-        move |pins: &[String]| {
+    let slots = Rc::new(RefCell::new(panels::slots(&panels::order_of(&saved), &panels::pinned_of(&saved))));
+    show_stat_slots(&ui, &slots.borrow());
+    ui.set_expanded(flag("--expanded") || panels::expanded_of(&saved));
+    // a new order (a pin, a drag, a key move): shown, then saved with the pins it implies
+    let put_slots = {
+        let (weak, slots, path) = (ui.as_weak(), slots.clone(), state_path.clone());
+        move |now: Vec<i32>| {
             let Some(ui) = weak.upgrade() else { return };
-            let has = |k: &str| pins.iter().any(|p| p == k);
-            ui.set_pin_memory(has("memory"));
-            ui.set_pin_context(has("context"));
-            ui.set_pin_vram(has("vram"));
-            ui.set_pin_decode(has("decode"));
-            ui.set_pin_prompt(has("prompt"));
+            show_stat_slots(&ui, &now);
+            keep_on_screen_soon(); // a pin or a move can open the fold or move a panel into the always-shown part
+            let (order, pinned) = panels::from_slots(&now);
+            let _ = agent_start_core::config_store::save_state(
+                &path,
+                &[("stat_order", panels::to_state(&order)), ("pinned", panels::to_state(&pinned))],
+            );
+            *slots.borrow_mut() = now;
         }
     };
-    show_pins(&pinned.borrow());
-    ui.set_expanded(flag("--expanded") || panels::expanded_of(&saved));
     ui.on_toggle_pin({
-        let (pinned, path) = (pinned.clone(), state_path.clone());
+        let (slots, put) = (slots.clone(), put_slots.clone());
         move |key| {
-            let now = panels::toggle(&pinned.borrow(), key.as_str());
-            show_pins(&now);
-            keep_on_screen_soon(); // a pin can move a panel into the always-shown card
-            let _ = agent_start_core::config_store::save_state(&path, &[("pinned", panels::to_state(&now))]);
-            *pinned.borrow_mut() = now;
+            let now = panels::toggle(&slots.borrow(), key.as_str());
+            put(now);
+        }
+    });
+    ui.on_stat_move({
+        let slots = slots.clone();
+        move |from, to| {
+            let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else { return };
+            let (now, _) = panels::move_slot(&slots.borrow(), from, to);
+            put_slots(now);
         }
     });
     ui.on_layout_changed(keep_on_screen_soon);
