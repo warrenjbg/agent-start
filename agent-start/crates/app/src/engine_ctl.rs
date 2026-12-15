@@ -269,8 +269,13 @@ pub struct EngineCtl {
     tool_wait: Option<(String, Instant)>,
     req_end: Option<agent_start_core::metrics_store::RequestEnd>,
     was_busy: bool,
-    /// the app exits once the running stop (or cancelled start) has finished
+    /// the app exits once the running stop (or cancelled start) has finished and the apps closed for the engine were
+    /// started again; the exit question is open; the window is asked to quit the app
     exit_pending: bool,
+    pub exit_ask: bool,
+    pub quit_req: bool,
+    /// the reopen worker runs (an exit waits for it)
+    reopening: bool,
     tx: Sender<Ev>,
     rx: Receiver<Ev>,
     /// clicks on this run's toasts (their buttons, or the toast itself), from Windows' threads
@@ -432,6 +437,9 @@ impl EngineCtl {
             req_end: None,
             was_busy: false,
             exit_pending: false,
+            exit_ask: false,
+            quit_req: false,
+            reopening: false,
             tx,
             rx,
             toast_tx,
@@ -610,7 +618,8 @@ impl EngineCtl {
         });
     }
 
-    /// After Turn off: start again what the last sweep closed (not games; never twice), one per second.
+    /// After Turn off: start again what the last sweep closed (not games; never twice), one per second. The worker
+    /// always reports back when it is done (an exit waits for it).
     fn reopen(&mut self) {
         if std::mem::take(&mut self.skip_reopen_once) {
             return;
@@ -619,6 +628,7 @@ impl EngineCtl {
         if records.is_empty() || !self.reopen_after {
             return;
         }
+        self.reopening = true;
         let me = self.worker_view();
         std::thread::spawn(move || {
             let host = me.pc.host();
@@ -651,9 +661,7 @@ impl EngineCtl {
             for (r, why) in skipped {
                 lines.push(format!("{}: {why}", r.name));
             }
-            if !lines.is_empty() {
-                let _ = me.tx.send(Ev::Reopened(lines.join(" · ")));
-            }
+            let _ = me.tx.send(Ev::Reopened(lines.join(" · ")));
         });
     }
 
@@ -1107,6 +1115,12 @@ impl EngineCtl {
                     if self.ui != Ui::Preparing {
                         continue;
                     }
+                    if self.exit_pending {
+                        self.ui = Ui::Idle; // exit asked while the apps were scanned: nothing is shown or started
+                        self.keep_records = false;
+                        self.reopen(); // the kept apps of a model switch come back
+                        continue;
+                    }
                     if apps.is_empty() {
                         self.keep_records = false; // nothing to close: the kept records stay as they are
                         if plan.as_ref().is_some_and(|p| !p.enough_now) {
@@ -1165,12 +1179,23 @@ impl EngineCtl {
                     } else {
                         self.records = res.records;
                     }
+                    if self.exit_pending {
+                        // exit asked while the ticked apps were closed: nothing starts, they come back, then it quits
+                        self.ui = Ui::Idle;
+                        self.reopen();
+                        continue;
+                    }
                     self.start_engine();
                     if !parts.is_empty() {
                         self.note = Some(parts.join(" · "));
                     }
                 }
-                Ev::Reopened(text) => self.note = Some(text),
+                Ev::Reopened(text) => {
+                    self.reopening = false;
+                    if !text.is_empty() {
+                        self.note = Some(text);
+                    }
+                }
                 Ev::Alias(model, res) => {
                     if let Some(n) = self.alias.result(&model, &res, false) {
                         self.note = Some(n.replace('\n', " · "));
@@ -1231,6 +1256,10 @@ impl EngineCtl {
                         self.watch.arm_resume(cause);
                         self.ui = Ui::Idle;
                         self.loaded = None;
+                        if self.exit_pending {
+                            // stopped for the exit: no switch follows; the apps come back, then the app quits
+                            (self.pending_switch, self.pending_engine) = (None, None);
+                        }
                         let switch = self.pending_switch.take();
                         let engine_switch = self.pending_engine.take();
                         if switch.is_none() {
@@ -1292,6 +1321,7 @@ impl EngineCtl {
                         self.skip_reopen_once = false;
                         self.pending_switch = None;
                         self.pending_engine = None;
+                        self.exit_pending = false; // it did not stop: the app does not exit over it
                         self.ui = Ui::Serving;
                         self.note = r.error.or(Some("The engine did not stop".into()));
                     }
@@ -1339,6 +1369,13 @@ impl EngineCtl {
         }
         self.drain_watch();
         self.drain_toasts();
+        // an exit waiting for the engine: it is off, and the apps closed for it were started again
+        if self.exit_pending && self.ui == Ui::Idle && !self.reopening {
+            self.quit_req = true;
+        }
+        if self.ui == Ui::Idle && std::mem::take(&mut self.exit_ask) {
+            self.quit_req = true; // off meanwhile (a game, the engine ended): nothing left to ask, as quit_app
+        }
         // a Settings change waiting for the engine to be off: retried at most every 10 s (the check probes the port)
         if self.reload_when_idle
             && self.ui == Ui::Idle
@@ -1607,7 +1644,7 @@ impl WatchHost for EngineCtl {
     }
 
     fn exit_pending(&self) -> bool {
-        false
+        self.exit_pending
     }
 
     fn destroyed(&self) -> bool {
@@ -1935,7 +1972,7 @@ fn load(path: &Path) -> Result<serde_json::Value, String> {
 }
 
 mod flow;
-pub use flow::{Busy, StopAct};
+pub use flow::{Busy, Exit, StopAct};
 
 #[cfg(test)]
 mod tests;

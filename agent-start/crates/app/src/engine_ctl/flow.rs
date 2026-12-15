@@ -242,3 +242,92 @@ impl EngineCtl {
         (self.tool_wait, self.req_end, self.was_busy) = (None, None, false);
     }
 }
+
+/// The exit question's answers (main.quit_app's Yes / No / Cancel).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Exit {
+    /// Serving: turn the engine off (the safe stop), then exit. Loading: cancel the start, then exit.
+    Stop,
+    /// Serving: exit and leave the engine running.
+    Leave,
+    Cancel,
+}
+
+impl EngineCtl {
+    /// Exit (the tray's Exit, or closing the window with the tray off), as main.quit_app: off, at once; serving,
+    /// "Stop Strata before exit?"; loading, "Cancel start and exit?"; while it stops, not yet. Nothing quits while
+    /// the update installs (the installer ends the app itself).
+    pub fn request_exit(&mut self) {
+        self.show_window_req = true;
+        if self.update_installing.get() || self.exit_pending {
+            return;
+        }
+        match self.ui {
+            Ui::Idle => self.quit_req = true,
+            Ui::Stopping => self.note = Some("Stopping · please wait before closing…".into()),
+            Ui::Preparing | Ui::Starting(_) | Ui::Serving => self.exit_ask = true,
+        }
+    }
+
+    /// The exit question's answer. The question belongs to the state it was asked in: when that changed meanwhile,
+    /// it is asked again (main.quit_app's "state changed under the modal box").
+    pub fn exit_decide(&mut self, d: Exit, asked_serving: bool) {
+        if !std::mem::take(&mut self.exit_ask) || d == Exit::Cancel {
+            return;
+        }
+        if asked_serving != (self.ui == Ui::Serving) {
+            self.request_exit();
+            return;
+        }
+        match self.ui {
+            Ui::Idle => self.quit_req = true,
+            Ui::Serving if d == Exit::Leave => self.quit_req = true, // the engine keeps running
+            Ui::Serving => {
+                self.exit_pending = true;
+                // the busy question and a waiting stop give way to the exit's own Turn off (which asks again
+                // while a reply runs)
+                (self.stop_pending, self.pending_idle_since) = (None, None);
+                if let Err(e) = self.request_stop(StopAct::Off) {
+                    self.exit_pending = false;
+                    self.note = Some(e);
+                }
+            }
+            Ui::Starting(_) if self.fit_pending.take().is_some() => {
+                // still in the GPU-fit pre-check: nothing was launched; the apps closed for it come back first
+                self.ui = Ui::Idle;
+                self.exit_pending = true;
+                self.reopen(); // the app quits once they were started again
+            }
+            Ui::Starting(_) => {
+                let Some(m) = self.mgr.clone() else {
+                    self.quit_req = true;
+                    return;
+                };
+                let tx = self.tx.clone();
+                if m.stop_endpoint(Box::new(move |r| {
+                    let _ = tx.send(Ev::Stopped(r));
+                }), false)
+                {
+                    (self.ui, self.exit_pending) = (Ui::Stopping, true);
+                } else {
+                    self.note = Some(format!("{} could not be stopped now", self.name));
+                }
+            }
+            Ui::Preparing if self.sweep.is_some() => {
+                self.exit_pending = true;
+                self.sweep_cancel(); // nothing started, nothing closed (the kept apps of a switch come back)
+            }
+            Ui::Preparing => {
+                // the scan or the closing of the ticked apps runs: it ends first, then nothing starts
+                self.exit_pending = true;
+                self.note = Some("Finishing the app sweep, then exiting…".into());
+            }
+            Ui::Stopping => self.exit_pending = true,
+        }
+    }
+
+    /// The exit question is about a serving engine (its words and its middle answer).
+    pub fn exit_ask_serving(&self) -> bool {
+        self.ui == Ui::Serving
+    }
+}

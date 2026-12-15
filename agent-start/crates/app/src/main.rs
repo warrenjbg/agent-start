@@ -1639,10 +1639,12 @@ fn main() -> Result<(), slint::PlatformError> {
         tray_on.set(false); // closing the window exits and --tray starts minimised (the saved choice is kept)
     }
     ui.window().on_close_requested({
-        let tray_on = tray_on.clone();
+        let (tray_on, ctl) = (tray_on.clone(), ctl.clone());
         move || {
             if !tray_on.get() {
-                let _ = slint::quit_event_loop();
+                // no tray to go on in: closing the window is Exit, which asks about a running engine first
+                ctl.borrow_mut().request_exit();
+                return slint::CloseRequestResponse::KeepWindowShown;
             }
             slint::CloseRequestResponse::HideWindow
         }
@@ -1730,9 +1732,21 @@ fn main() -> Result<(), slint::PlatformError> {
         move || toggle()
     });
     ui.on_ask_chosen({
-        let ctl = ctl.clone();
+        let (ctl, weak) = (ctl.clone(), ui.as_weak());
         move |i| {
             let mut c = ctl.borrow_mut();
+            if c.exit_ask {
+                let serving = weak.upgrade().is_some_and(|ui| ui.get_ask_serving());
+                c.exit_decide(
+                    match i {
+                        0 => engine_ctl::Exit::Stop,
+                        1 => engine_ctl::Exit::Leave,
+                        _ => engine_ctl::Exit::Cancel,
+                    },
+                    serving,
+                );
+                return;
+            }
             c.busy_decide(match i {
                 0 => engine_ctl::Busy::WhenDone,
                 1 => engine_ctl::Busy::Now,
@@ -1882,7 +1896,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else if ev.id == toggle_id {
                     toggle();
                 } else if ev.id == quit_id {
-                    let _ = slint::quit_event_loop();
+                    ctl_t.borrow_mut().request_exit(); // asks about a running engine first (main.quit_app)
                 } else if let Some(key) = tray_pick.borrow().get(&ev.id).cloned() {
                     // tray_switch: the window comes forward, then the picker's own switch path
                     if let Some(ui) = weak.upgrade() {
@@ -1960,6 +1974,9 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let mut c = ctl.borrow_mut();
             c.drain();
+            if std::mem::take(&mut c.quit_req) {
+                let _ = slint::quit_event_loop(); // Exit: the engine is off, or the user chose to leave it running
+            }
             if std::mem::take(&mut c.show_window_req) {
                 ui.window().set_minimized(false); // a second start finds the window minimised: it comes back
                 let _ = ui.show(); // the controller asked for the window (an old toast's button, a question)
@@ -2089,6 +2106,34 @@ fn main() -> Result<(), slint::PlatformError> {
                     c: "Keep running".into(),
                 }
             });
+            // the exit question comes first: it is what the user asked last
+            let ask = if c.exit_ask {
+                let serving = c.exit_ask_serving();
+                ui.set_ask_serving(serving);
+                Some(if serving {
+                    Ask {
+                        title: format!("Turn {name} off before exit?"),
+                        line: String::new(),
+                        note: format!("Exit can leave {name} running: it keeps its memory until you turn it off."),
+                        a: "Turn off and exit".into(),
+                        b: format!("Exit, keep {name} on"),
+                        b_danger: false,
+                        c: "Cancel".into(),
+                    }
+                } else {
+                    Ask {
+                        title: "Cancel the start and exit?".into(),
+                        line: String::new(),
+                        note: format!("{name} is starting. The apps closed for it are opened again."),
+                        a: "Cancel start and exit".into(),
+                        b: String::new(),
+                        b_danger: false,
+                        c: "Keep starting".into(),
+                    }
+                })
+            } else {
+                ask
+            };
             show_ask(&ui, ask);
             // the sweep list (open while the user chooses)
             match &c.sweep {

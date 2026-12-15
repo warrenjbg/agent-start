@@ -1112,3 +1112,107 @@ fn a_game_during_the_gpu_fit_precheck_launches_nothing() {
     assert_eq!(pc.sup().stop_count(), 0, "nothing to stop");
     assert_eq!(c.ui, Ui::Idle);
 }
+
+// ---------------------------------------------------------------- Exit (main.quit_app)
+
+#[test]
+fn exit_while_off_quits_at_once_and_while_stopping_waits() {
+    let (mut c, pc, _h) = ctl(None);
+    c.request_exit();
+    assert!(c.quit_req && !c.exit_ask, "off: nothing to ask");
+    c.quit_req = false;
+    serve(&mut c, &pc);
+    c.toggle();
+    assert_eq!(c.ui, Ui::Stopping);
+    c.request_exit();
+    assert!(!c.exit_ask && !c.quit_req, "not while it stops");
+    assert!(c.note.as_deref().unwrap_or_default().starts_with("Stopping"), "{:?}", c.note);
+}
+
+#[test]
+fn exit_while_serving_asks_and_leave_keeps_the_engine_running() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.request_exit();
+    assert!(c.exit_ask && !c.quit_req, "asked first");
+    c.exit_decide(super::Exit::Cancel, true);
+    assert!(!c.exit_ask && !c.quit_req, "Cancel: nothing");
+    c.request_exit();
+    c.exit_decide(super::Exit::Leave, true);
+    assert!(c.quit_req, "exit");
+    assert_eq!(pc.sup().stop_count(), 0, "the engine keeps running");
+}
+
+#[test]
+fn turn_off_and_exit_stops_safely_reopens_the_apps_then_quits() {
+    let (mut c, pc, _h) = ctl(None);
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
+    c.request_exit();
+    c.exit_decide(super::Exit::Stop, true);
+    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false], "the normal stop, not forced");
+    pc.sup().fire_stopped(released(2048.0));
+    pump(&mut c, "quit", |c| c.quit_req);
+    assert_eq!(pc.launched.lock().unwrap().clone(), vec![r"C:\Apps\editor.exe".to_string()], "reopened first");
+}
+
+#[test]
+fn turn_off_and_exit_while_a_reply_runs_asks_and_keep_running_stays() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.polled = true;
+    poll(&mut c, "generating", None, None);
+    c.request_exit();
+    c.exit_decide(super::Exit::Stop, true);
+    assert!(c.busy_ask.is_some(), "the busy question");
+    assert_eq!(pc.sup().stop_count(), 0);
+    c.busy_decide(Busy::Keep);
+    c.toggle(); // the busy question again (the reply still runs); the exit is not waiting any more
+    c.busy_decide(Busy::Now);
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert!(!c.quit_req, "Keep running dropped the exit");
+}
+
+#[test]
+fn exit_while_loading_cancels_the_start_then_quits() {
+    let (mut c, pc, _h) = ctl(None);
+    c.toggle();
+    pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
+    c.request_exit();
+    assert!(c.exit_ask);
+    c.exit_decide(super::Exit::Stop, false);
+    assert_eq!(c.ui, Ui::Stopping);
+    let r = StopResult { cancelled_start: true, released: false, ..released(0.0) };
+    pc.sup().fire_stopped(r);
+    pump(&mut c, "quit", |c| c.quit_req);
+}
+
+#[test]
+fn an_exit_answer_to_a_question_that_went_stale_asks_again() {
+    let (mut c, pc, _h) = ctl(None);
+    c.toggle();
+    pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
+    c.request_exit(); // asked while loading
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+    c.exit_decide(super::Exit::Stop, false); // "cancel the start" - but it is serving now
+    assert_eq!(pc.sup().stop_count(), 0, "nothing stopped on a stale answer");
+    assert!(c.exit_ask, "asked again, about the serving engine");
+}
+
+#[test]
+fn an_exit_whose_stop_failed_does_not_quit_later() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.request_exit();
+    c.exit_decide(super::Exit::Stop, true);
+    let failed = StopResult { ok: false, released: false, error: Some("access denied".into()), ..released(0.0) };
+    pc.sup().fire_stopped(failed);
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    assert!(!c.quit_req);
+    c.toggle(); // the user's own Turn off later
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert!(!c.quit_req, "the failed exit's stop is not carried into this one");
+}

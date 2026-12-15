@@ -400,6 +400,8 @@ export component AppWindow inherits Window {
     in property <bool> ask-b-danger;
     in property <string> ask-c;
     callback ask-chosen(int);
+    // the exit question as shown was about a serving engine (an answer to a stale question is asked again)
+    in-out property <bool> ask-serving;
     // a stop waiting for the reply to finish: "Turns off after this reply" and its Cancel
     in property <string> pending-line;
     callback pending-cancel();

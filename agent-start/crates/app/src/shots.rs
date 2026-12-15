@@ -471,6 +471,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-pending-{t}.bmp")));
     ui.set_pending_line("".into());
     ui.set_main_label("".into());
+    // Exit from the tray while it serves (main.quit_app)
+    ask(&ui, ["Turn Strata off before exit?", "",
+              "Exit can leave Strata running: it keeps its memory until you turn it off.", "Turn off and exit",
+              "Exit, keep Strata on", "Cancel"], false);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-exit-{t}.bmp")));
+    ask(&ui, ["", "", "", "", "", ""], false);
 }
 
 /// A question in place: title, activity line, note, and the three answers.
