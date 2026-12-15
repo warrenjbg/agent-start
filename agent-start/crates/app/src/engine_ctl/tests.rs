@@ -19,7 +19,9 @@ use agent_start_core::pyjson::{PyValue, from_serde};
 use agent_start_core::resume_watch::target_for_game;
 use agent_start_core::server_manager::{Phase, ProcessIdentity, Status, StopResult};
 use agent_start_core::sweep::{LaunchPlan, LaunchRecord, Target};
+use agent_start_core::toasts::ToastAction;
 use agent_start_system::sweep::CloseResult;
+use agent_start_system::toasts::OnAction;
 use serde_json::{Value, json};
 
 use super::{ConfigWrite, EngineCtl, Ev, Pc, Supervisor, Ui};
@@ -34,7 +36,7 @@ const PORT: u16 = 19931;
 
 type Ready = (Box<dyn FnOnce() + Send>, Box<dyn FnOnce(String) + Send>);
 type Stopped = Box<dyn FnOnce(StopResult) + Send>;
-type Shown = (String, String, Vec<(String, String)>);
+type Shown = (String, String, Vec<(String, ToastAction)>, OnAction);
 
 /// The supervisor: start / stop are recorded and wait for the test to fire their callback.
 struct FakeSup {
@@ -203,6 +205,17 @@ impl FakePc {
     fn toast_titles(&self) -> Vec<String> {
         self.toasts.lock().unwrap().iter().map(|t| t.0.clone()).collect()
     }
+    /// The last toast with this title: its message and buttons.
+    fn toast(&self, title: &str) -> (String, Vec<(String, ToastAction)>) {
+        let t = self.toasts.lock().unwrap();
+        let t = t.iter().rev().find(|t| t.0 == title).unwrap_or_else(|| panic!("no toast {title:?}"));
+        (t.1.clone(), t.2.clone())
+    }
+    /// Windows hands a click on that toast to its Activated handler (on one of its own threads).
+    fn click(&self, title: &str, a: ToastAction) {
+        let on = self.toasts.lock().unwrap().iter().rev().find(|t| t.0 == title).expect("toast").3.clone();
+        std::thread::spawn(move || on(a)).join().unwrap();
+    }
 }
 
 impl Pc for FakePc {
@@ -249,8 +262,8 @@ impl Pc for FakePc {
         self.launched.lock().unwrap().push(plan.program.clone());
         Ok(ProcessIdentity { pid: 1, create_time: 1.0 })
     }
-    fn toast(&self, title: &str, msg: &str, buttons: &[(String, String)]) {
-        self.toasts.lock().unwrap().push((title.into(), msg.into(), buttons.to_vec()));
+    fn toast(&self, title: &str, msg: &str, buttons: &[(String, ToastAction)], on_action: OnAction) {
+        self.toasts.lock().unwrap().push((title.into(), msg.into(), buttons.to_vec(), on_action));
     }
     fn workers(&self) -> bool {
         false
@@ -775,4 +788,97 @@ fn a_new_start_voids_the_last_sessions_closing_watch() {
     c.toggle(); // the user's own Turn on
     pump(&mut c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
     assert_eq!(pc.with_last(|b| b.probe.resume()), None, "no stale turn-on offer for an engine already on");
+}
+
+// ---------------------------------------------------------------- toast buttons
+
+#[test]
+fn the_game_toasts_turn_off_button_stops_the_engine() {
+    let (mut c, pc, _h) = ctl(Some(json!({"game_action": "ask"})));
+    serve(&mut c, &pc);
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Game(game("Big Game"))).is_ok()));
+    c.drain();
+    let (msg, buttons) = pc.toast("Game started");
+    assert_eq!(buttons, vec![("Turn off llama.cpp".to_string(), ToastAction::GameOff),
+                             ("Not a game".to_string(), ToastAction::NotGame)]);
+    assert!(!msg.contains("Open Agent Start"), "the buttons do it: {msg}");
+    assert_eq!(c.ui, Ui::Serving, "asked, not stopped");
+
+    pc.click("Game started", ToastAction::GameOff);
+    c.drain();
+    assert_eq!(c.ui, Ui::Stopping);
+    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false], "the normal stop, not forced");
+}
+
+#[test]
+fn an_old_game_toasts_button_only_opens_the_window() {
+    let (mut c, pc, _h) = ctl(Some(json!({"game_action": "ask"})));
+    serve(&mut c, &pc);
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Game(game("Big Game"))).is_ok()));
+    c.drain();
+    c.toggle(); // the user turned it off and on again: that toast belongs to the last session
+    pc.sup().fire_stopped(released(5000.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    serve(&mut c, &pc);
+    pc.click("Game started", ToastAction::GameOff);
+    pc.click("Game started", ToastAction::NotGame);
+    c.drain();
+    assert_eq!(c.ui, Ui::Serving, "not stopped by an old toast");
+    assert_eq!(pc.sup().stop_count(), 1, "only the user's own Turn off");
+    assert!(c.show_window_req, "the window opens instead");
+}
+
+#[test]
+fn not_a_game_goes_on_the_list_and_drops_the_alert() {
+    let (mut c, pc, h) = ctl(Some(json!({"game_action": "ask"})));
+    serve(&mut c, &pc);
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Game(game("Big Game"))).is_ok()));
+    c.drain();
+    pc.click("Game started", ToastAction::NotGame);
+    c.drain();
+    let v: Value = serde_json::from_slice(&std::fs::read(h.join("config.json")).unwrap()).unwrap();
+    let list = v["game_exclude"].as_array().unwrap();
+    assert_eq!(list.last(), Some(&json!("game.exe")), "added to the list (after its defaults): {list:?}");
+    assert_eq!(v["launch_cmd"][2], MODEL_A, "nothing else changed");
+    assert_eq!(c.note.as_deref(), Some("game is not treated as a game any more"));
+    assert_eq!(c.ui, Ui::Serving);
+    assert!(c.reload_when_idle, "the watchers read it after Turn off");
+    pc.click("Game started", ToastAction::GameOff); // the alert is gone
+    c.drain();
+    assert_eq!(pc.sup().stop_count(), 0);
+}
+
+#[test]
+fn the_closed_toasts_turn_on_button_starts_the_normal_turn_on() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Game(game("Big Game"))).is_ok()));
+    pump(&mut c, "the game stop", |c| c.ui == Ui::Stopping);
+    pc.sup().fire_stopped(released(6000.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    let target = target_for_game(&game("Big Game"), &[], 1000.0, r"C:\cwd");
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Closed(target, 30.0)).is_ok()));
+    c.drain();
+    let (_, buttons) = pc.toast("Big Game closed");
+    assert_eq!(buttons, vec![("Turn on llama.cpp".to_string(), ToastAction::ResumeOn)]);
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "asked, not started");
+
+    pc.click("Big Game closed", ToastAction::ResumeOn);
+    pump(&mut c, "the turn-on", |_| pc.sup().starts.load(Ordering::SeqCst) == 2);
+    assert!(c.show_window_req);
+}
+
+#[test]
+fn a_click_on_the_toast_itself_opens_the_window_and_after_exit_reaches_nothing() {
+    let (mut c, pc, _h) = ctl(Some(json!({"game_action": "ask"})));
+    serve(&mut c, &pc);
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Game(game("Big Game"))).is_ok()));
+    c.drain();
+    pc.click("Game started", ToastAction::Open);
+    c.drain();
+    assert!(c.show_window_req);
+    assert_eq!(c.ui, Ui::Serving);
+    drop(c); // the app exited: a click goes nowhere and nothing breaks
+    pc.click("Game started", ToastAction::GameOff);
+    assert_eq!(pc.sup().stop_count(), 0);
 }

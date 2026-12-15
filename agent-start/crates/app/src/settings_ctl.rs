@@ -110,7 +110,7 @@ fn protected_write(name: String, add: bool) -> ConfigWrite {
 }
 
 /// Not a game: game_watch.exclude_add / exclude_remove on the list on disk.
-fn not_game_write(name: String, add: bool) -> ConfigWrite {
+pub(crate) fn not_game_write(name: String, add: bool) -> ConfigWrite {
     Arc::new(move |c: &mut PyValue| {
         let cur = serde_json::json!({ "game_exclude": strs(c.get("game_exclude")) });
         let next = if add { game_watch::exclude_add(&cur, &name) } else { game_watch::exclude_remove(&cur, &name) };

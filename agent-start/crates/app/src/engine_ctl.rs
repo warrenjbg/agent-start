@@ -21,7 +21,9 @@ use agent_start_core::server_manager::{EndpointManager, Phase, ProcessIdentity, 
 use agent_start_system::WinHost;
 use agent_start_system::engine_sys::{WinEngineSys, data_dir};
 use agent_start_system::sweep::CloseResult;
+use agent_start_core::toasts::ToastAction;
 use agent_start_core::watch_controller::{HostState, Src, WatchController, WatchHost};
+use agent_start_system::toasts::OnAction;
 
 use agent_start_core::alias_controller::{AliasController, AliasView};
 
@@ -107,7 +109,8 @@ pub trait Pc: Send + Sync {
     fn close(&self, targets: &[Target]) -> CloseResult;
     fn running_exes(&self) -> HashSet<String>;
     fn launch(&self, plan: &LaunchPlan) -> Result<ProcessIdentity, String>;
-    fn toast(&self, title: &str, msg: &str, buttons: &[(String, String)]);
+    /// A toast whose buttons (and the toast itself) come back to `on_action` when clicked while the app runs.
+    fn toast(&self, title: &str, msg: &str, buttons: &[(String, ToastAction)], on_action: OnAction);
     /// The status / metrics polling threads run (off in the tests: they drive the events themselves).
     fn workers(&self) -> bool {
         true
@@ -153,11 +156,13 @@ impl Pc for WinPc {
     fn launch(&self, plan: &LaunchPlan) -> Result<ProcessIdentity, String> {
         agent_start_system::sweep::launch(plan)
     }
-    fn toast(&self, title: &str, msg: &str, buttons: &[(String, String)]) {
+    fn toast(&self, title: &str, msg: &str, buttons: &[(String, ToastAction)], on_action: OnAction) {
         let (title, msg, buttons) = (title.to_string(), msg.to_string(), buttons.to_vec());
         std::thread::spawn(move || {
-            let b: Vec<(&str, &str)> = buttons.iter().map(|(l, u)| (l.as_str(), u.as_str())).collect();
-            agent_start_system::toasts::show(&title, &msg, "Agent Start", "", &b, "");
+            let b: Vec<(&str, ToastAction)> = buttons.iter().map(|(l, a)| (l.as_str(), *a)).collect();
+            // The AUMID names no shortcut, so a click after the app exited starts nothing. Never use the installer's
+            // "warrenjbg.AgentStart" here: Windows could then start the Python exe for these toasts.
+            agent_start_system::toasts::show_actions(&title, &msg, "Agent Start", &b, on_action);
         });
     }
 }
@@ -228,6 +233,9 @@ pub struct EngineCtl {
     busy_at: Option<Instant>,
     tx: Sender<Ev>,
     rx: Receiver<Ev>,
+    /// clicks on this run's toasts (their buttons, or the toast itself), from Windows' threads
+    toast_tx: Sender<ToastAction>,
+    toast_rx: Receiver<ToastAction>,
     /// the engine's pids for the RAM list (shared with the breakdown worker)
     pub pids: Arc<Mutex<Vec<u32>>>,
     /// the engine's monitoring data (UI thread only) and how many polls in a row failed
@@ -333,6 +341,7 @@ impl EngineCtl {
     /// The controller for the data folder `home`, acting on the PC through `pc`.
     pub fn with(home: PathBuf, pc: Arc<dyn Pc>) -> Self {
         let (tx, rx) = channel();
+        let (toast_tx, toast_rx) = channel();
         let t0 = Instant::now();
         let (cfg, setup_error, name) = read_settings(&home);
         let saved = saved_state(&home.join("state.json"));
@@ -360,6 +369,8 @@ impl EngineCtl {
             busy_at: None,
             tx,
             rx,
+            toast_tx,
+            toast_rx,
             pids: Arc::new(Mutex::new(Vec::new())),
             metrics: MetricsStore::new(MAX_REQUESTS),
             metrics_fails: 0,
@@ -1102,6 +1113,7 @@ impl EngineCtl {
             }
         }
         self.drain_watch();
+        self.drain_toasts();
         // a Settings change waiting for the engine to be off: retried at most every 10 s (the check probes the port)
         if self.reload_when_idle
             && self.ui == Ui::Idle
@@ -1138,6 +1150,43 @@ impl EngineCtl {
             w.arm(h);
             w.deliver_queued(h);
         });
+    }
+
+    /// What was clicked on a toast (only [`ToastAction`]s ever arrive): the watch controller decides, as for
+    /// Python's agentstart:// buttons; a button of an old toast only opens the window.
+    fn drain_toasts(&mut self) {
+        while let Ok(a) = self.toast_rx.try_recv() {
+            match a {
+                ToastAction::GameOff => self.with_watch(|w, h| w.game_off_requested(h)),
+                ToastAction::ResumeOn => self.with_watch(|w, h| w.resume_on_requested(h)),
+                ToastAction::NotGame => {
+                    let mut exe = None;
+                    self.with_watch(|w, h| exe = w.take_not_game(h));
+                    if let Some(exe) = exe {
+                        self.not_a_game(&exe);
+                    }
+                }
+                ToastAction::Open => self.show_window_req = true,
+            }
+        }
+    }
+
+    /// The game toast's "Not a game": that program goes on the not-a-game list (config.json, as Settings writes
+    /// it); the watchers read it once the supervisor is rebuilt (after Turn off, as any Settings change).
+    fn not_a_game(&mut self, exe: &str) {
+        let write = crate::settings_ctl::not_game_write(exe.to_string(), true);
+        let res = config_store::update::<config_store::ConfigError>(&self.home.join("config.json"), |c| {
+            write(c);
+            Ok(())
+        });
+        let short = agent_start_core::watch_controller::short(exe, 30);
+        match res {
+            Ok(_) => {
+                self.note = Some(format!("{short} is not treated as a game any more"));
+                self.config_changed();
+            }
+            Err(e) => self.note = Some(format!("Not saved ({short} is not a game): {e:?}")),
+        }
     }
 
     /// Run `f` with the controller and this app as its host (the controller is out of `self` meanwhile).
@@ -1274,15 +1323,21 @@ impl WatchHost for EngineCtl {
         self.t0.elapsed().as_secs_f64()
     }
 
+    /// The controller's buttons are agentstart:// URLs (Python's protocol, registered for the Python exe): here each
+    /// becomes its [`ToastAction`], which the running app receives itself; any other URL is no button.
     fn toast(&mut self, title: &str, msg: &str, buttons: Vec<(String, String)>) {
-        self.pc.toast(title, msg, &buttons);
+        let b: Vec<(String, ToastAction)> =
+            buttons.into_iter().filter_map(|(l, u)| ToastAction::from_button(&u).map(|a| (l, a))).collect();
+        let tx = self.toast_tx.clone();
+        let on_action: OnAction = Arc::new(move |a| {
+            let _ = tx.send(a); // the app has exited: nothing receives it
+        });
+        self.pc.toast(title, msg, &b, on_action);
     }
 
-    /// Toast buttons need agentstart:// to open THIS exe and the running app to receive it (Python: a second
-    /// launch sets a named event). Neither exists in this build (the installer registers the Python exe), so the
-    /// toasts carry no buttons and say "Open Agent Start"; the window's own Turn off / Turn on do the rest.
+    /// Toast buttons reach this app through the toast's own Activated event while it runs.
     fn toast_buttons(&self) -> bool {
-        false
+        true
     }
 
     /// A choice made in Settings goes to state.json (merged, the Python app's format); a failed write only loses it.
