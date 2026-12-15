@@ -429,6 +429,10 @@ impl EngineCtl {
         {
             self.note = Some(format!("Not switched to {l}: the start was cancelled"));
         }
+        if self.ui == Ui::Serving {
+            // the stop that would have cancelled the start did not happen and it serves: nothing to say later
+            self.queued_dropped = None;
+        }
         if self.queued_switch.is_none() || matches!(self.ui, Ui::Starting(_) | Ui::Preparing | Ui::Stopping) {
             return;
         }

@@ -1895,3 +1895,21 @@ fn a_queued_switch_can_be_cancelled_and_stopping_still_refuses() {
     assert!(err.contains("stopping"), "{err}");
     assert!(c.queued_line().is_none());
 }
+
+/// Review of aac2053: a cancel whose stop did not happen leaves no "start was cancelled" for a later turn-off.
+#[test]
+fn a_dropped_pick_says_nothing_later_when_the_start_went_on_serving() {
+    let (mut c, pc, _h) = ctl(None);
+    starting(&mut c, &pc);
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    pc.sup().stop_ok.store(false, Ordering::SeqCst);
+    c.toggle(); // the stop is refused: the start goes on
+    assert!(matches!(c.ui, Ui::Starting(_)), "{:?}", c.ui);
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+    pc.sup().stop_ok.store(true, Ordering::SeqCst);
+    c.toggle();
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_ne!(c.note.as_deref(), Some("Not switched to b: the start was cancelled"));
+}
