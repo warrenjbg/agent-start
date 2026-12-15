@@ -274,7 +274,8 @@ pub fn default_roots() -> Vec<String> {
     #[cfg(windows)]
     {
         use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads};
-        let known = [("Downloads", FOLDERID_Downloads), ("Desktop", FOLDERID_Desktop), ("Documents", FOLDERID_Documents)];
+        let known =
+            [("Downloads", FOLDERID_Downloads), ("Desktop", FOLDERID_Desktop), ("Documents", FOLDERID_Documents)];
         for (name, id) in known {
             cands.push(known_folder(&id).unwrap_or_else(|| ntpath::join(&home, name)));
         }
