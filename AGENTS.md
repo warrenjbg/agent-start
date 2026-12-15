@@ -19,6 +19,9 @@ There are two versions of it in this repository:
 
 The rules below hold for both.
 
+If a `LOCAL-NOTES.md` file sits next to this one, read it too: it is the owner's machine-local pointer to their
+own project notes (status, decisions, design preferences) and is kept out of git.
+
 ## Rules that are never broken
 
 1. **Never contact a running engine from a test, a tool or a script.** No request to the engine's port
