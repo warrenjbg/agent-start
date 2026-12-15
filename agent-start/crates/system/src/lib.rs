@@ -6,6 +6,7 @@ pub mod engine_sys;
 pub mod hermes;
 pub mod hf_download;
 pub mod launchers;
+pub mod llama_finder;
 pub mod model_files;
 pub mod host;
 pub mod nvml;

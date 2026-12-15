@@ -79,7 +79,19 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.set_message("llama.cpp is on: switching turns it off and starts the new model".into());
     ui.set_can_apply(true);
     ui.set_apply_label("Switch (restarts it)".into());
+    ui.set_can_search(true);
     shoot(win, &ui, 460, 520, &dir.join("picker.bmp"));
+    // after "Search this PC": the builds found, and the models found beside the models folder's
+    ui.set_source("Models in the models folder and on this PC".into());
+    ui.set_builds(strs(&["CUDA · b5123 · llama-b5123-bin-win-cuda-x64", "Vulkan · winget", "CPU · b4800 · bin"]));
+    ui.set_build_index(0);
+    ui.set_message("Found 3 models and CUDA · b5123 · llama-b5123-bin-win-cuda-x64 (best of 3 builds).".into());
+    ui.set_apply_label("Use this model".into());
+    shoot(win, &ui, 460, 560, &dir.join("picker-search.bmp"));
+    ui.set_searching(true);
+    ui.set_builds(strs(&[]));
+    ui.set_message("Searching this PC for llama.cpp and .gguf models…".into());
+    shoot(win, &ui, 460, 520, &dir.join("picker-searching.bmp"));
 }
 
 fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {

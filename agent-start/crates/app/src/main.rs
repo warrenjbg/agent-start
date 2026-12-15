@@ -425,7 +425,7 @@ fn open_models(slot: &ModelsSlot, cfg: &serde_json::Value) {
     *slot.borrow_mut() = Some((w, c, timer));
 }
 
-type PickerSlot = Rc<RefCell<Option<(PickerWindow, Rc<RefCell<picker_ctl::PickerCtl>>)>>>;
+type PickerSlot = Rc<RefCell<Option<(PickerWindow, Rc<RefCell<picker_ctl::PickerCtl>>, Timer)>>>;
 
 fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     let v = c.view();
@@ -451,6 +451,11 @@ fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     w.set_message(msg.into());
     w.set_can_apply(v.can_apply);
     w.set_apply_label(if ctl.ui == Ui::Serving { "Switch (restarts it)" } else { "Use this model" }.into());
+    w.set_can_search(v.can_search);
+    w.set_searching(v.searching);
+    let builds: Vec<SharedString> = v.builds.into_iter().map(SharedString::from).collect();
+    w.set_builds(ModelRc::new(VecModel::from(builds)));
+    w.set_build_index(v.build_index);
 }
 
 /// "Model…": the engine and the model it starts. The list is read again at every open (launchers are parsed, never
@@ -458,8 +463,8 @@ fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
 fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
     let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
     let fresh = picker_ctl::PickerCtl::load(&cfg_path);
-    if let Some((w, c)) = slot.borrow().as_ref() {
-        *c.borrow_mut() = fresh;
+    if let Some((w, c, _)) = slot.borrow().as_ref() {
+        *c.borrow_mut() = fresh; // the old one's search (if any) is told to stop
         draw_picker(w, &c.borrow(), &ctl.borrow());
         let _ = w.show();
         return;
@@ -496,6 +501,31 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         });
     }
     {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        w.on_search(move || {
+            cc.borrow_mut().start_search();
+            rd();
+        });
+    }
+    {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        w.on_build_chosen(move |i| {
+            cc.borrow_mut().choose_build(i.max(0) as usize);
+            rd();
+        });
+    }
+    // the search's answer (a worker thread) is taken on the UI thread; the timer does nothing while none runs
+    let timer = Timer::default();
+    {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
+            let changed = cc.borrow_mut().poll();
+            if changed {
+                rd();
+            }
+        });
+    }
+    {
         let (cc, rd, ctl, path) = (c.clone(), redraw.clone(), ctl.clone(), cfg_path.clone());
         w.on_pick_engine(move |i| {
             let Some((id, name)) = picker_ctl::ENGINES.get(i.max(0) as usize) else { return };
@@ -528,16 +558,24 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         });
     }
     {
-        let ww = w.as_weak();
+        let (ww, cc) = (w.as_weak(), c.clone());
         w.on_close_window(move || {
+            cc.borrow_mut().stop_search();
             if let Some(w) = ww.upgrade() {
                 let _ = w.hide();
             }
         });
     }
+    {
+        let cc = c.clone();
+        w.window().on_close_requested(move || {
+            cc.borrow_mut().stop_search();
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
     redraw();
     let _ = w.show();
-    *slot.borrow_mut() = Some((w, c));
+    *slot.borrow_mut() = Some((w, c, timer));
 }
 
 type SettingsSlot = Rc<RefCell<Option<(SettingsWindow, Rc<RefCell<settings_ctl::SettingsCtl>>)>>>;

@@ -51,6 +51,12 @@ export component PickerWindow inherits Window {
     in property <string> message;
     in property <bool> can-apply;
     in property <string> apply-label: "Use this model";
+    in property <bool> can-search;       // llama.cpp: "Search this PC" for builds and .gguf models
+    in property <bool> searching;
+    in property <[string]> builds;       // the builds the search found (none: no Build row)
+    in property <int> build-index;
+    callback search();
+    callback build-chosen(int);
     callback pick-engine(int);
     callback choose(int);
     callback context-chosen(int);
@@ -77,7 +83,38 @@ export component PickerWindow inherits Window {
                 }
             }
         }
-        Text { text: root.source; color: Theme.muted; font-size: Theme.fs-caption; overflow: elide; }
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.source;
+                color: Theme.muted;
+                font-size: Theme.fs-caption;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if root.can-search: Text {
+                text: root.searching ? "Searching…" : "Search this PC";
+                color: root.searching ? Theme.muted : st.has-hover ? Theme.accent-hover : Theme.accent;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
+                st := TouchArea {
+                    enabled: !root.searching;
+                    mouse-cursor: self.enabled ? pointer : default;
+                    clicked => { root.search(); }
+                }
+            }
+        }
+        if root.builds.length > 0: HorizontalLayout {
+            spacing: 10px;
+            Text { text: "Build"; color: Theme.text2; vertical-alignment: center; horizontal-stretch: 1; }
+            ComboBox {
+                width: 300px;
+                model: root.builds;
+                current-index: root.build-index;
+                selected => { root.build-chosen(self.current-index); }
+            }
+        }
         Rectangle {
             background: Theme.card;
             border-radius: Theme.radius;
