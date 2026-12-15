@@ -161,6 +161,7 @@ export struct SegRow {
     value: string,
     pct: string,
     tone: int,
+    sub: bool,      // a part of the line above it (Strata's expert cache): indented, no swatch
 }
 
 // The thin bar split into coloured slices (the Bar's look: 6 px, radius 2, 2 px apart). Free is the track; the
@@ -186,20 +187,21 @@ export component SegLine inherits HorizontalLayout {
     in property <SegRow> item;
     height: 22px;
     spacing: 8px;
+    padding-left: root.item.sub ? 16px : 0px;
     VerticalLayout {
         alignment: center;
         Rectangle {
             width: 8px;
             height: 8px;
             border-radius: 2px;
-            background: Theme.seg(root.item.tone);
-            border-width: root.item.tone >= 14 ? 1px : 0px;
-            border-color: Theme.second;
+            background: root.item.sub ? transparent : Theme.seg(root.item.tone);
+            border-width: root.item.sub ? 1px : root.item.tone >= 14 ? 1px : 0px;
+            border-color: root.item.sub ? Theme.seg(root.item.tone) : Theme.second;
         }
     }
     Text {
         text: root.item.name;
-        color: Theme.text-2;
+        color: root.item.sub ? Theme.muted : Theme.text-2;
         font-size: Theme.fs-label;
         vertical-alignment: center;
         horizontal-stretch: 1;

@@ -21,19 +21,25 @@ pub fn segs(b: &Breakdown) -> Vec<Seg> {
         .collect()
 }
 
-/// The legend's lines: every slice above zero (Free always), its size in `unit` and its share.
+/// The legend's lines: every slice above zero (Free always), its size in `unit` and its share; a slice's named
+/// part (Strata's expert cache) on an indented line right under it.
 pub fn rows(b: &Breakdown, unit: impl Fn(f64) -> String) -> Vec<SegRow> {
-    b.slices
-        .iter()
-        .filter(|s| s.value > 0.0 || s.tone == Tone::Free)
-        .map(|s| SegRow {
-            name: crate::short(&s.label, 28).into(),
-            count: SharedString::new(),
-            value: unit(s.value).into(),
-            pct: b.pct(s.value).into(),
-            tone: s.tone.code(),
-        })
-        .collect()
+    let row = |s: &breakdowns::Slice, sub: bool| SegRow {
+        name: crate::short(&s.label, if sub { 24 } else { 28 }).into(),
+        count: SharedString::new(),
+        value: unit(s.value).into(),
+        pct: b.pct(s.value).into(),
+        tone: s.tone.code(),
+        sub,
+    };
+    let mut out = Vec::new();
+    for (i, s) in b.slices.iter().enumerate() {
+        if s.value > 0.0 || s.tone == Tone::Free {
+            out.push(row(s, false));
+            out.extend(b.subs.iter().filter(|(at, p)| *at == i && p.value > 0.0).map(|(_, p)| row(p, true)));
+        }
+    }
+    out
 }
 
 /// Memory's bar and its list: the engine, the top apps, Other apps, Windows & services, Free. `scan`: the last
@@ -109,6 +115,7 @@ mod tests {
                 Slice { label: "Free".into(), value: 50.0, tone: Tone::Free },
             ],
             total: 100.0,
+            subs: vec![(0, Slice { label: "Expert cache".into(), value: 20.0, tone: Tone::Engine })],
         }
     }
 
@@ -119,10 +126,12 @@ mod tests {
         assert_eq!((s[0].start, s[0].width, s[0].tone), (0.0, 0.5, 10));
         assert_eq!((s[1].start, s[1].width, s[1].tone), (0.5, 0.5, 15));
         let r = rows(&bar(), |v| format!("{v}"));
-        assert_eq!(r.iter().map(|r| r.name.to_string()).collect::<Vec<_>>(), ["Strata", "Free"]);
-        assert_eq!(r[1].pct, "50%");
+        assert_eq!(r.iter().map(|r| r.name.to_string()).collect::<Vec<_>>(), ["Strata", "Expert cache", "Free"]);
+        assert_eq!(r.iter().map(|r| r.sub).collect::<Vec<_>>(), [false, true, false], "the part under its slice");
+        assert_eq!((r[1].value.as_str(), r[1].pct.as_str()), ("20", "20%"));
+        assert_eq!(r[2].pct, "50%");
         let mut empty = bar();
         empty.slices[2].value = 0.0;
-        assert_eq!(rows(&empty, |v| format!("{v}")).len(), 2, "Free is listed even at 0");
+        assert_eq!(rows(&empty, |v| format!("{v}")).len(), 3, "Free is listed even at 0");
     }
 }

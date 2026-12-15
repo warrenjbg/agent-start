@@ -91,7 +91,7 @@ fn strata(engine_mb: Option<f64>) -> VramInputs {
     VramInputs {
         total_mb: 16384.0,
         used_mb: 12800.0,
-        engine_mb,
+        gpu: engine_mb.map(|e| GpuUse { engine: vec![e], apps: Vec::new() }),
         cache_gib: Some(7.59),
         reserve_mib: Some(1280.0),
         engine_on: true,
@@ -99,17 +99,20 @@ fn strata(engine_mb: Option<f64>) -> VramInputs {
     }
 }
 
+fn subs(b: &Breakdown) -> Vec<(usize, &str, f64)> {
+    b.subs.iter().map(|(i, s)| (*i, s.label.as_str(), s.value)).collect()
+}
+
 #[test]
 fn vram_strata_parts() {
     let b = vram(&strata(Some(10240.0)));
     sums_to_total(&b);
-    assert_eq!(labels(&b), ["Expert cache", "Rest of Strata", "Display & other apps", "Strata reserve", "Free"]);
+    assert_eq!(labels(&b), ["Strata", "Display & other apps", "Strata reserve", "Free"]);
+    assert_eq!(subs(&b), [(0, "Expert cache", 7.59 * 1024.0)], "the cache is a line under Strata, not a slice");
     let v: Vec<f64> = b.slices.iter().map(|s| s.value).collect();
-    assert!((v[0] - 7.59 * 1024.0).abs() < 1e-9);
-    assert!((v[1] - (10240.0 - 7.59 * 1024.0)).abs() < 1e-9);
-    assert_eq!((v[2], v[3], v[4]), (2560.0, 1280.0, 3584.0 - 1280.0));
+    assert_eq!((v[0], v[1], v[2], v[3]), (10240.0, 2560.0, 1280.0, 3584.0 - 1280.0));
     let tones: Vec<i32> = b.slices.iter().map(|s| s.tone.code()).collect();
-    assert_eq!(tones, [10, 11, 12, 14, 15]);
+    assert_eq!(tones, [10, 12, 14, 15]);
 }
 
 #[test]
@@ -117,40 +120,108 @@ fn vram_without_counters_or_engine() {
     // the counters were not read: the cache the log states is the engine's share
     let b = vram(&strata(None));
     sums_to_total(&b);
-    assert_eq!(labels(&b), ["Expert cache", "Display & other apps", "Strata reserve", "Free"]);
+    assert_eq!(labels(&b), ["Strata", "Display & other apps", "Strata reserve", "Free"]);
+    assert_eq!(b.slices[0].value, 7.59 * 1024.0);
     // the reserve is free memory: never more than is free
     let mut v = strata(Some(10240.0));
     v.used_mb = 16000.0;
     let b = vram(&v);
     sums_to_total(&b);
-    assert_eq!(b.slices[3].value, 384.0);
-    assert_eq!(b.slices[4].value, 0.0);
+    assert_eq!(b.slices[2].value, 384.0);
+    assert_eq!(b.slices[3].value, 0.0);
     // counters above what the card says is in use (two readings a moment apart): the engine is cut to it
     let mut high = strata(Some(14000.0));
     high.used_mb = 12800.0;
     let b = vram(&high);
     sums_to_total(&b);
-    assert_eq!(b.slices.iter().take(2).map(|s| s.value).sum::<f64>(), 12800.0);
-    // the engine is off: no engine slices, no reserve
+    assert_eq!(b.slices[0].value, 12800.0);
+    // the engine is off: no engine slice, no reserve
     v.engine_on = false;
     let b = vram(&v);
     sums_to_total(&b);
     assert_eq!(labels(&b), ["Display & other apps", "Free"]);
+    assert!(b.subs.is_empty());
     // llama.cpp: no cache line, no reserve
     let b = vram(&VramInputs {
         total_mb: 8192.0,
         used_mb: 6000.0,
-        engine_mb: Some(5000.0),
+        gpu: Some(GpuUse { engine: vec![5000.0], apps: Vec::new() }),
         engine_on: true,
         engine_name: "llama.cpp".into(),
         ..Default::default()
     });
     sums_to_total(&b);
     assert_eq!(labels(&b), ["llama.cpp", "Display & other apps", "Free"]);
+    assert!(b.subs.is_empty());
     // nothing known yet
     let b = vram(&VramInputs::default());
     assert_eq!(labels(&b), ["Free"]);
     assert!(b.spans().iter().all(|(a, w)| *a == 0.0 && *w == 0.0));
+}
+
+#[test]
+fn vram_names_strata_and_the_apps_and_ignores_impossible_counters() {
+    // the owner's card: 15.9 GB, 15.3 GB in use, Strata's reserve 0.6 GB, its expert cache 7.6 GB from its log.
+    // Before: "Display & other apps 15.3 GB / Strata reserve 0.6 / Free 0.0", no Strata. The counters said
+    // strata.exe 12.9 GB, dwm 63 GB (impossible on this card), NVIDIA Overlay 5.8, Discord 1.2, sunshine 0.45.
+    let g = 1024.0;
+    let mut procs = strata_table();
+    procs.extend([
+        proc(600, 50, 5.0, "dwm.exe", 0.1, 0.1),
+        proc(601, 50, 5.0, "NVIDIA Overlay.exe", 0.3, 0.2),
+        proc(602, 50, 5.0, "Discord.exe", 0.4, 0.3),
+        proc(603, 50, 5.0, "sunshine.exe", 0.1, 0.1),
+        proc(604, 50, 5.0, "tiny.exe", 0.1, 0.1),
+    ]);
+    let per: std::collections::HashMap<u32, f64> = [
+        (200, 12.9 * g),
+        (201, 0.0), // strata-vision: a counter of nothing
+        (600, 63.0 * g),
+        (601, 5.8 * g),
+        (602, 1.2 * g),
+        (603, 0.45 * g),
+        (604, 10.0),
+    ]
+    .into();
+    let gpu = gpu_use(&[200, 100], &procs, &per);
+    assert_eq!(gpu.engine.iter().sum::<f64>(), 12.9 * g, "the engine tree's counters");
+    let v = VramInputs {
+        total_mb: 15.9 * g,
+        used_mb: 15.3 * g,
+        gpu: Some(gpu),
+        cache_gib: Some(7.6),
+        reserve_mib: Some(0.6 * g),
+        engine_on: true,
+        engine_name: "Strata".into(),
+    };
+    let b = vram(&v);
+    sums_to_total(&b);
+    assert_eq!(labels(&b), ["Strata", "NVIDIA Overlay", "Discord", "sunshine", "Strata reserve", "Free"]);
+    assert_eq!(b.slices[0].value, 12.9 * g, "Strata first, as counted");
+    assert_eq!(subs(&b), [(0, "Expert cache", 7.6 * g)]);
+    // dwm's 63 GB is left out; the others' counters add up to more than the 2.4 GB left: scaled down together
+    let apps: f64 = b.slices[1..4].iter().map(|s| s.value).sum();
+    assert!((apps - 2.4 * g).abs() < 1e-6, "{apps}");
+    assert!((b.slices[1].value / b.slices[2].value - 5.8 / 1.2).abs() < 1e-9, "in proportion");
+    // what is in use (the header) + reserve + Free = the card; the shares add up to 100
+    let in_use: f64 = b.slices[..4].iter().map(|s| s.value).sum();
+    assert!((in_use - 15.3 * g).abs() < 1e-6);
+    assert!((b.slices[4].value - 0.6 * g).abs() < 1e-6 && b.slices[5].value.abs() < 1e-6);
+    // a quieter moment: the counters fit, so they are shown as read, and what no counter names is the display's
+    let mut quiet = v.clone();
+    quiet.used_mb = 15.0 * g;
+    quiet.gpu = Some(GpuUse { engine: vec![12.0 * g], apps: vec![("Discord.exe".into(), 1.2 * g)] });
+    let b = vram(&quiet);
+    sums_to_total(&b);
+    assert_eq!(labels(&b), ["Strata", "Discord", "Display & other apps", "Strata reserve", "Free"]);
+    assert_eq!(b.slices[1].value, 1.2 * g);
+    assert!((b.slices[2].value - 1.8 * g).abs() < 1e-6);
+    // every counter impossible or none: the engine falls back to the cache its log states
+    quiet.gpu = Some(GpuUse { engine: vec![80.0 * g], apps: vec![("dwm.exe".into(), 63.0 * g)] });
+    let b = vram(&quiet);
+    sums_to_total(&b);
+    assert_eq!(labels(&b), ["Strata", "Display & other apps", "Strata reserve", "Free"]);
+    assert_eq!(b.slices[0].value, 7.6 * g);
 }
 
 #[test]

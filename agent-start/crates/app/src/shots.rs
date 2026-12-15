@@ -10,7 +10,7 @@ use crate::{
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
 use crate::breakdown_view;
-use agent_start_core::breakdowns::{self, VramInputs};
+use agent_start_core::breakdowns::{self, GpuUse, VramInputs};
 use agent_start_core::ram_breakdown::{AppRam, RamScan};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -435,12 +435,19 @@ fn few_apps() -> RamScan {
     RamScan { groups: vec![AppRam { name: "explorer".into(), mb: 380.0, count: 1 }], engine_mb: 0.0, engine_count: 0 }
 }
 
-/// Strata on a 16 GB card: its processes' counters (None: not read), the cache and the reserve from its log.
+/// Strata on a 16 GB card: its processes' counters (None: not read) with a few apps', the cache and the reserve
+/// from its log.
 fn strata_vram(engine_mb: Option<f64>) -> VramInputs {
+    // dwm's impossible 63 GB is left out
+    let apps = vec![
+        ("NVIDIA Overlay.exe".to_string(), 620.0),
+        ("Discord.exe".to_string(), 410.0),
+        ("dwm.exe".to_string(), 64512.0),
+    ];
     VramInputs {
         total_mb: 16384.0,
         used_mb: 12697.6,
-        engine_mb,
+        gpu: engine_mb.map(|e| GpuUse { engine: vec![e], apps }),
         cache_gib: Some(7.59),
         reserve_mib: Some(1280.0),
         engine_on: true,

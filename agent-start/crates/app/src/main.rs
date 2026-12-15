@@ -149,15 +149,15 @@ fn tray_icon_rgba(tone: i32) -> Vec<u8> {
 }
 
 /// The breakdown worker: waits for a request (the window asks only while it is visible), reads the process table
-/// once and groups it by private working set (the RAM bar's apps), and reads the engine's processes' dedicated GPU
-/// memory from the performance counters (the VRAM bar's engine share; None: not readable, or no engine). The window
-/// reads both on its next tick. Idle (blocked) otherwise. Each request carries the window's scan generation (the
-/// count of settled engine starts and stops); the scan is kept with the newest one asked for.
+/// once and books the engine's whole tree to it, the rest grouped by private working set (the RAM bar's apps), and
+/// reads every process's dedicated memory on the card from the performance counters, split the same way (the VRAM
+/// bar's engine and apps; None: not readable). The window reads both on its next tick. Idle (blocked) otherwise.
+/// Each request carries the window's scan generation (the count of settled engine starts and stops); the scan is
+/// kept with the newest one asked for.
 fn start_ram_worker(
     last: Arc<Mutex<Option<(u64, RamScan)>>>,
-    engine_pids: Arc<Mutex<Vec<u32>>>,
     tree_pids: Arc<Mutex<Vec<u32>>>,
-    engine_vram: Arc<Mutex<Option<f64>>>,
+    gpu_use: Arc<Mutex<Option<breakdowns::GpuUse>>>,
 ) -> mpsc::Sender<u64> {
     let (tx, rx) = mpsc::channel::<u64>();
     std::thread::Builder::new()
@@ -170,12 +170,6 @@ fn start_ram_worker(
                 while let Ok(g) = rx.try_recv() {
                     generation = g;
                 }
-                let pids = engine_pids.lock().unwrap().clone();
-                *engine_vram.lock().unwrap() = if pids.is_empty() {
-                    None
-                } else {
-                    gpu.process_used_mb().map(|per| pids.iter().filter_map(|p| per.get(p)).sum())
-                };
                 let Some(table) = WinProcessTable.snapshot() else { continue };
                 // the engine's whole tree is booked to it, measured once from this table (core::breakdowns)
                 let procs: Vec<breakdowns::Proc> = table
@@ -191,6 +185,8 @@ fn start_ram_worker(
                     .collect();
                 let seeds = tree_pids.lock().unwrap().clone();
                 let scan = breakdowns::ram_scan(&seeds, &procs);
+                *gpu_use.lock().unwrap() =
+                    gpu.process_used_mb_busiest().map(|per| breakdowns::gpu_use(&seeds, &procs, &per));
                 drop(procs);
                 *last.lock().unwrap() = Some((generation, scan));
             }
@@ -1855,9 +1851,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // the per-app RAM list: a worker scans the process table every SCAN_S while the window is visible
     let ram_scan: Arc<Mutex<Option<(u64, RamScan)>>> = Arc::new(Mutex::new(None));
-    let engine_vram: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
-    let ram_tx = start_ram_worker(ram_scan.clone(), ctl.borrow().pids.clone(), ctl.borrow().tree_pids.clone(),
-                                  engine_vram.clone());
+    let gpu_use: Arc<Mutex<Option<breakdowns::GpuUse>>> = Arc::new(Mutex::new(None));
+    let ram_tx = start_ram_worker(ram_scan.clone(), ctl.borrow().tree_pids.clone(), gpu_use.clone());
     start_vram_worker(ui.as_weak(), ctl.borrow().energy_j.clone(), ctl.borrow().vram_now.clone());
 
     // tray icon + menu
@@ -2644,7 +2639,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let v = card.map(|(_, used_mb, total_mb)| VramInputs {
                     total_mb,
                     used_mb,
-                    engine_mb: if serving { *engine_vram.lock().unwrap() } else { None },
+                    gpu: gpu_use.lock().unwrap().clone(),
                     cache_gib,
                     reserve_mib,
                     engine_on: serving,

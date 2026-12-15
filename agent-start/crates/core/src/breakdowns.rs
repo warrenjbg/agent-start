@@ -53,11 +53,14 @@ pub struct Slice {
     pub tone: Tone,
 }
 
-/// A bar's slices with the whole they share. Every value is >= 0 and the values add up to `total`.
+/// A bar's slices with the whole they share. Every value is >= 0 and the values add up to `total`. `subs`: a part of
+/// a slice the list names on a line of its own under it (index of the slice, the part), not drawn on the bar and not
+/// counted again in the whole (Strata's expert cache under Strata).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Breakdown {
     pub slices: Vec<Slice>,
     pub total: f64,
+    pub subs: Vec<(usize, Slice)>,
 }
 
 impl Breakdown {
@@ -221,7 +224,7 @@ pub fn ram(total_mb: f64, avail_mb: f64, engine: Option<f64>, engine_name: &str,
         None => {}
     }
     slices.push(Slice { label: "Free".into(), value: free, tone: Tone::Free });
-    Breakdown { slices, total }
+    Breakdown { slices, total, subs: Vec::new() }
 }
 
 /// What the model needs against the RAM, for the Memory section while off: where the tick goes on the bar (the
@@ -263,46 +266,92 @@ pub fn used_of_total(used_mb: f64, total_mb: f64, whole_total: bool) -> String {
     format!("{used:.1} of {t} GB")
 }
 
+/// What the card holds per process, from one read of the per-process counters (dedicated MB, on the card only).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GpuUse {
+    /// each of the engine tree's processes
+    pub engine: Vec<f64>,
+    /// every other process: (process name, MB)
+    pub apps: Vec<(String, f64)>,
+}
+
+/// Split one read of the per-process counters ({pid: MB}) between the engine's whole tree (`engine_tree` of the
+/// seeds, as the RAM list books it) and the other processes by name. Processes without a counter are left out.
+pub fn gpu_use(seeds: &[u32], procs: &[Proc], per: &std::collections::HashMap<u32, f64>) -> GpuUse {
+    let tree = engine_tree(seeds, procs);
+    let mut g = GpuUse::default();
+    for p in procs.iter().filter(|p| p.pid != 0) {
+        let Some(mb) = per.get(&p.pid).copied() else { continue };
+        if tree.contains(&p.pid) {
+            g.engine.push(mb);
+        } else {
+            g.apps.push((p.name.clone(), mb));
+        }
+    }
+    g
+}
+
 /// What the VRAM bar is built from (MB unless named otherwise).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VramInputs {
     /// the card's size and what is in use on it now (NVML)
     pub total_mb: f64,
     pub used_mb: f64,
-    /// the engine's processes' dedicated GPU memory (the performance counters); None: not read
-    pub engine_mb: Option<f64>,
+    /// the per-process counters (None: not read)
+    pub gpu: Option<GpuUse>,
     /// the expert cache the engine log states (GiB)
     pub cache_gib: Option<f64>,
     /// the VRAM the engine keeps free (MiB, its log or its `--vram-reserve-mib`)
     pub reserve_mib: Option<f64>,
-    /// the engine runs (else no engine slices, and the reserve is not held)
+    /// the engine runs (else no engine slice, and the reserve is not held)
     pub engine_on: bool,
     pub engine_name: String,
 }
 
-/// The VRAM bar: the expert cache, the rest of the engine, display & other apps, the reserve the engine keeps free,
-/// and Free. The engine's share is its processes' counters; where they were not read, the cache the log states
-/// stands in for it. What is in use and not the engine's is "Display & other apps". The reserve is carved out of
-/// what is free (it is free memory the engine will not fill), never more than that.
+/// A named app below this (MB) is not worth a line: it stays in "Display & other apps".
+const VRAM_APP_MIN_MB: f64 = 50.0;
+
+/// The VRAM bar: the engine (its whole tree's counters, with the expert cache its log states as a line under it),
+/// the TOP_APPS apps holding the most, "Display & other apps" (the rest of what is in use: Windows' desktop, small
+/// apps, what no counter names), the reserve the engine keeps free, and Free. Where the engine's counters were not
+/// read, the cache stands in for its share. A counter above the card's size is impossible (dwm has read 63 GB on a
+/// 16 GB card) and is left out. The engine's share comes first and never exceeds what is in use; the apps' counters
+/// are scaled down together when they add up to more than the rest (the counters and the card's figure are read
+/// apart). So the slices add up to the card: what is in use (the header's figure), the reserve, and Free. The
+/// reserve is carved out of what is free (it is free memory the engine will not fill), never more than that.
 pub fn vram(v: &VramInputs) -> Breakdown {
     let total = pos(v.total_mb);
     let used = pos(v.used_mb).min(total);
+    let fine = |mb: &f64| mb.is_finite() && *mb > 0.0 && *mb <= total;
     let mut slices = Vec::new();
+    let mut subs = Vec::new();
     let mut engine = 0.0;
     if v.engine_on {
         let cache = v.cache_gib.map(|g| pos(g) * 1024.0);
-        engine = v.engine_mb.map(pos).or(cache).unwrap_or(0.0).min(used);
-        let cache = cache.unwrap_or(0.0).min(engine);
-        if cache > 0.0 {
-            slices.push(Slice { label: "Expert cache".into(), value: cache, tone: Tone::Engine });
-        }
-        let rest = engine - cache;
-        if rest > 0.0 {
-            let label = if cache > 0.0 { format!("Rest of {}", v.engine_name) } else { v.engine_name.clone() };
-            slices.push(Slice { label, value: rest, tone: Tone::EngineRest });
+        let counted = v.gpu.as_ref().map(|g| g.engine.iter().filter(|m| fine(m)).sum::<f64>()).filter(|e| *e > 0.0);
+        engine = counted.or(cache).unwrap_or(0.0).min(used);
+        if engine > 0.0 {
+            slices.push(Slice { label: v.engine_name.clone(), value: engine, tone: Tone::Engine });
+            let cache = cache.unwrap_or(0.0).min(engine);
+            if cache > 0.0 {
+                subs.push((0, Slice { label: "Expert cache".into(), value: cache, tone: Tone::Engine }));
+            }
         }
     }
-    let others = used - engine;
+    let budget = used - engine;
+    let mut named = 0.0;
+    if let Some(g) = &v.gpu {
+        let bytes = |mb: f64| mb * 1024.0 * 1024.0;
+        let groups = rb::group(g.apps.iter().filter(|(_, mb)| fine(mb)).map(|(n, mb)| (n.as_str(), bytes(*mb))));
+        let top: Vec<_> = groups.iter().filter(|a| a.mb >= VRAM_APP_MIN_MB).take(TOP_APPS).collect();
+        let sum: f64 = top.iter().map(|a| a.mb).sum();
+        let k = if sum > budget && sum > 0.0 { budget / sum } else { 1.0 };
+        for (i, a) in top.iter().enumerate() {
+            slices.push(Slice { label: a.name.clone(), value: a.mb * k, tone: Tone::Cat(i as u8) });
+        }
+        named = sum * k;
+    }
+    let others = (budget - named).max(0.0);
     if others > 0.0 {
         slices.push(Slice { label: "Display & other apps".into(), value: others, tone: Tone::Other });
     }
@@ -312,7 +361,7 @@ pub fn vram(v: &VramInputs) -> Breakdown {
         slices.push(Slice { label: format!("{} reserve", v.engine_name), value: reserve, tone: Tone::Reserve });
     }
     slices.push(Slice { label: "Free".into(), value: free - reserve, tone: Tone::Free });
-    Breakdown { slices, total }
+    Breakdown { slices, total, subs }
 }
 
 /// "235.2K", "1M", "1.5M", "812": tokens the way the context breakdown names them, on the same 1024 base as the
@@ -441,7 +490,7 @@ pub fn context_from_hermes(h: &HermesContext) -> ContextView {
     slices.push(Slice { label: "Free".into(), value: left, tone: Tone::Free });
     let shown = used.max(h.context_used.min(window)).max(sum);
     ContextView {
-        bar: Breakdown { slices, total: window },
+        bar: Breakdown { slices, total: window, subs: Vec::new() },
         header: header(shown, window),
         source: if h.estimated { "From Hermes · estimated".into() } else { "From Hermes".into() },
         from_hermes: true,
@@ -472,7 +521,7 @@ pub fn context_from_engine(used: f64, window: f64, split: Option<(f64, f64)>, re
     }
     slices.push(Slice { label: "Free".into(), value: left, tone: Tone::Free });
     ContextView {
-        bar: Breakdown { slices, total: window },
+        bar: Breakdown { slices, total: window, subs: Vec::new() },
         header: header(pos(used).min(window), window),
         source: if reason.is_empty() { "Engine figures".into() } else { format!("Engine figures · {reason}") },
         from_hermes: false,

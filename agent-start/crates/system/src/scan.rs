@@ -176,6 +176,21 @@ impl PdhGpu {
         Some(out)
     }
 
+    /// {pid: dedicated MB} on the busiest adapter only (the card the engine fills): a process's instances on another
+    /// adapter (an integrated GPU) are not added in. None when a counter cannot be read or names no adapter.
+    pub fn process_used_mb_busiest(&mut self) -> Option<HashMap<u32, f64>> {
+        if self.adapter.is_none() {
+            self.adapter = win::Query::open("\\GPU Adapter Memory(*)\\Dedicated Usage");
+        }
+        let adapters = self.adapter.as_ref()?.read()?;
+        let luid = busiest_luid(&adapters)?;
+        if self.process.is_none() {
+            self.process = win::Query::open("\\GPU Process Memory(*)\\Dedicated Usage");
+        }
+        let vals = self.process.as_ref()?.read()?;
+        Some(per_pid_on(&vals, &luid))
+    }
+
     /// detector._vram_snapshot: per-pid values clamped to the adapter's, and the adapter's.
     pub fn snapshot(&mut self) -> (Option<HashMap<u32, f64>>, Option<f64>) {
         let cap = self.adapter_used_mb();
@@ -188,6 +203,36 @@ impl PdhGpu {
 }
 
 const MB: f64 = 1024.0 * 1024.0;
+
+/// The adapter part of an instance name, "luid_0x00000000_0x0000d3b5" (lower case), from "luid_0x.._0x.._phys_0"
+/// or "pid_12_luid_0x.._0x.._phys_0".
+fn luid_of(inst: &str) -> Option<String> {
+    let low = inst.to_ascii_lowercase();
+    let at = low.find("luid_")?;
+    let parts: Vec<&str> = low[at + 5..].split('_').take(2).collect();
+    let hex = |p: &str| p.len() > 2 && p.starts_with("0x") && p[2..].chars().all(|c| c.is_ascii_hexdigit());
+    (parts.len() == 2 && parts.iter().all(|p| hex(p))).then(|| format!("luid_{}_{}", parts[0], parts[1]))
+}
+
+/// The adapter with the most dedicated memory in use (the card), from the adapter counter's instances.
+fn busiest_luid(adapters: &[(String, f64)]) -> Option<String> {
+    adapters.iter().filter(|(i, v)| v.is_finite() && luid_of(i).is_some()).max_by(|a, b| a.1.total_cmp(&b.1))
+        .and_then(|(i, _)| luid_of(i))
+}
+
+/// {pid: MB} of the process counter's instances on one adapter, summed per pid (unclamped).
+fn per_pid_on(vals: &[(String, f64)], luid: &str) -> HashMap<u32, f64> {
+    let mut out = HashMap::new();
+    for (inst, v) in vals {
+        if luid_of(inst).as_deref() != Some(luid) {
+            continue;
+        }
+        if let Some(pid) = pid_of_instance(inst) {
+            *out.entry(pid).or_insert(0.0) += v.max(0.0) / MB;
+        }
+    }
+    out
+}
 
 /// The pid in a "pid_1234_luid_..." instance name (re.search(r"pid_(\d+)_", re.IGNORECASE)).
 fn pid_of_instance(inst: &str) -> Option<u32> {
@@ -430,6 +475,30 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_memory_is_read_on_the_card_only() {
+        let gb = 1024.0 * MB;
+        let adapters = vec![
+            ("luid_0x00000000_0x0000A1B2_phys_0".to_string(), 0.3 * gb), // the integrated GPU
+            ("luid_0x00000000_0x0000D3B5_phys_0".to_string(), 15.3 * gb), // the card
+        ];
+        let luid = busiest_luid(&adapters).unwrap();
+        assert_eq!(luid, "luid_0x00000000_0x0000d3b5");
+        let vals = vec![
+            ("pid_100_luid_0x00000000_0x0000D3B5_phys_0".to_string(), 12.9 * gb),
+            ("pid_100_luid_0x00000000_0x0000A1B2_phys_0".to_string(), 0.2 * gb),
+            ("pid_7_luid_0x00000000_0x0000d3b5_phys_0".to_string(), 1.0 * gb),
+            ("pid_7_luid_0x00000000_0x0000d3b5_phys_1".to_string(), 0.5 * gb),
+            ("pid_9_luid_0x00000000_0x0000A1B2_phys_0".to_string(), 2.0 * gb),
+        ];
+        let per = per_pid_on(&vals, &luid);
+        assert!((per[&100] / 1024.0 - 12.9).abs() < 1e-9, "the integrated GPU's share is not added");
+        assert!((per[&7] / 1024.0 - 1.5).abs() < 1e-9, "both instances on the card");
+        assert!(!per.contains_key(&9));
+        assert_eq!(luid_of("luid_0x0_zz_phys_0"), None);
+        assert_eq!(busiest_luid(&[("junk".into(), 1.0)]), None);
+    }
 
     #[test]
     fn pid_of_instance_matches_python_regex() {
