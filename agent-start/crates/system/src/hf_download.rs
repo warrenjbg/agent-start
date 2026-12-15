@@ -504,6 +504,13 @@ fn timed_out(e: &ureq::Error) -> bool {
     }
 }
 
+/// A read error from a ureq body reader is a timeout: ureq hands its own per-read timeout back as an
+/// `ErrorKind::Other` wrapping `ureq::Error::Timeout`, not as `TimedOut`.
+fn io_timed_out(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::TimedOut
+        || e.get_ref().and_then(|i| i.downcast_ref::<ureq::Error>()).is_some_and(timed_out)
+}
+
 /// A network failure (no answer at all) as the user's error.
 fn net_error(e: &ureq::Error, what: &str) -> HfError {
     let text = e.to_string();
@@ -568,7 +575,7 @@ pub fn list_files(hub: &Hub, repo: &str, ua: &str, timeout_s: f64) -> Result<Rep
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
             Err(e) => {
                 dl.left()?;
-                let te = e.kind() == io::ErrorKind::TimedOut;
+                let te = io_timed_out(&e);
                 return Err(if te {
                     HfError::msg(Kind::Timeout, "Hugging Face did not answer in time. Try again later.")
                 } else {
@@ -1016,7 +1023,7 @@ impl Job<'_, '_> {
                 Ok(Err(e)) => {
                     stop_check(self.stop)?;
                     self.dl.left()?;
-                    return Err(lost(e.kind() == io::ErrorKind::TimedOut).into());
+                    return Err(lost(io_timed_out(&e)).into());
                 }
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return Err(lost(false).into()),

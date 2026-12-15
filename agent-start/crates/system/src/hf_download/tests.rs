@@ -637,3 +637,15 @@ fn a_models_folder_through_a_link_to_another_drive_is_refused() {
         timeout_s: 5.0, deadline_s: None, user_agent: UA }).unwrap_err();
     assert!(err.kind == Kind::Refused && err.message.contains("link"), "{err:?}");
 }
+
+#[test]
+fn a_ureq_read_timeout_counts_as_a_stall() {
+    // ureq's per-read timeout reaches the body reader as ErrorKind::Other wrapping ureq::Error::Timeout; it must read
+    // as "stopped answering", not "connection lost" (cancel_and_stall failed now and then when ureq's timer won).
+    let e = io::Error::other(ureq::Error::Timeout(ureq::Timeout::PerRead));
+    assert_eq!(e.kind(), io::ErrorKind::Other);
+    assert!(io_timed_out(&e));
+    assert!(io_timed_out(&io::Error::from(io::ErrorKind::TimedOut)));
+    assert!(!io_timed_out(&io::Error::from(io::ErrorKind::UnexpectedEof)), "a dropped line is not a stall");
+    assert!(!io_timed_out(&io::Error::other(ureq::Error::ConnectionFailed)));
+}
