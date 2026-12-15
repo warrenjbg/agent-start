@@ -215,7 +215,8 @@ pub fn local_root(path: &str) -> bool {
         return false;
     }
     let p = ntpath::normpath(path);
-    if !is_local_fixed_path(&p) {
+    // the path itself and every link on the way to it (and theirs) stay on a local fixed drive
+    if !is_local_fixed_path(&p) || !path_stays_local(&p) {
         return false;
     }
     let Ok(m) = fs::symlink_metadata(&p) else { return false };

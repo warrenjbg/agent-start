@@ -81,10 +81,14 @@ pub struct PickerCtl {
     fit_reason: Option<String>,
     fit_mark: Option<i64>,
     fit_job: Option<(mpsc::Receiver<Largest>, usize, usize)>,
-    /// test seams: the reason and the check (the real ones read the PC and run llama-fit-params.exe)
+    /// test seams: the reason, the check and the search (the real ones read the PC, run llama-fit-params.exe and
+    /// walk the disk; until load() sets them nothing is measured or searched)
     fit_reason_of: FitReasonFn,
     fit_run: FitRunFn,
+    search_fn: Option<SearchFn>,
 }
+
+type SearchFn = Arc<dyn Fn(String, &Arc<AtomicBool>) -> Found + Send + Sync>;
 
 type FitReasonFn = Arc<dyn Fn(&PyValue) -> Option<String> + Send + Sync>;
 type FitRunFn = Arc<dyn Fn(&PyValue) -> Largest + Send + Sync>;
@@ -123,6 +127,9 @@ impl PickerCtl {
         let mut me = Self::from_cfg(cfg, &|c| list_rows(c));
         me.fit_reason_of = Arc::new(agent_start_system::fit_run::largest_reason);
         me.fit_run = Arc::new(agent_start_system::fit_run::largest);
+        me.search_fn = Some(Arc::new(|folder: String, stop: &Arc<AtomicBool>| {
+            agent_start_system::llama_finder::find_all(&Search::whole_pc(vec![folder]), stop)
+        }));
         me.choose_current(); // the fit entry's label with the real reason
         if me.engine_id == "llama_cpp" {
             me.folder_models = launchers::list_models(&crate::settings_ctl::models_folder(&me.cfg.to_serde()));
@@ -163,6 +170,7 @@ impl PickerCtl {
             // until load() sets the real ones: nothing is measured
             fit_reason_of: Arc::new(|_| Some("not available".into())),
             fit_run: Arc::new(|_| Largest::Failed),
+            search_fn: None,
         };
         me.choose_current();
         me
@@ -181,13 +189,13 @@ impl PickerCtl {
         if self.engine_id != "llama_cpp" || self.search.is_some() {
             return;
         }
+        let Some(search) = self.search_fn.clone() else { return };
         let folder = crate::settings_ctl::models_folder(&self.cfg.to_serde());
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let st = stop.clone();
         let spawned = std::thread::Builder::new().name("llama-search".into()).spawn(move || {
-            let found = agent_start_system::llama_finder::find_all(&Search::whole_pc(vec![folder]), &st);
-            let _ = tx.send(found);
+            let _ = tx.send(search(folder, &st));
         });
         if spawned.is_ok() {
             self.search = Some((rx, stop));
@@ -423,8 +431,18 @@ impl PickerCtl {
             self.message.clear();
             return;
         }
-        let why =
-            if engine_on { Some(format!("turn {} off first", self.engine_name())) } else { self.fit_reason.clone() };
+        // the tool runs only beside the program the user set up (config.json), never beside a build the search
+        // found and nobody chose and saved yet
+        let unsaved = self.chosen_program().is_some_and(|p| {
+            llama_models::configured_program(&self.cfg).is_none_or(|c| ntpath::normcase(&c) != ntpath::normcase(&p))
+        });
+        let why = if engine_on {
+            Some(format!("turn {} off first", self.engine_name()))
+        } else if unsaved {
+            Some("use this build first (Use this model), then measure".into())
+        } else {
+            self.fit_reason.clone()
+        };
         if let Some(why) = why {
             self.message = format!("{}: {why}", llama_fit::FIT_LARGEST_LABEL);
             return; // ctx_index unchanged: the window shows the entry before again
@@ -825,6 +843,15 @@ mod tests {
         full.set_context(1, false);
         wait_fit(&mut full);
         assert_eq!(full.view().ctx_index, 0, "the whole context fits: Auto");
+    }
+
+    #[test]
+    fn largest_that_fits_never_runs_beside_an_unsaved_build() {
+        let mut p = fit_picker(Largest::Ok(1), None);
+        give(&mut p, Found { builds: vec![found_build(r"C:\found", "cuda")], models: Vec::new() });
+        p.set_context(1, false);
+        assert!(p.fit_job.is_none(), "nothing is run");
+        assert!(p.view().message.contains("use this build first"), "{}", p.view().message);
     }
 
     #[test]
