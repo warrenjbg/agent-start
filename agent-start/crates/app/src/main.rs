@@ -2485,7 +2485,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
         // the model list is read again when config.json changes and at least every LIST_S (new launcher files)
         type Stamp = (Option<std::time::SystemTime>, Option<std::time::SystemTime>);
-        let mut list: Option<(Stamp, Instant, Vec<(String, String)>, Option<String>)> = None;
+        type Listed = (Stamp, Instant, Vec<(String, String)>, Option<String>);
+        let mut list: Option<Listed> = None;
         let mut models_dir: Option<std::path::PathBuf> = None;
         let mut sub_shown = false;
         tray_sync.start(TimerMode::Repeated, Duration::from_millis(250), move || {

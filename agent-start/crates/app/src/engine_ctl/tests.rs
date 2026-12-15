@@ -1433,7 +1433,7 @@ fn the_close_list_states_its_cost_and_follows_the_ticks() {
     assert_eq!(button, "Close 2 & start · 5.0 GB");
     assert_eq!(line, Some(("Ticked apps free ~5.0 GB → full speed".to_string(), false)));
     sw.rows.iter_mut().for_each(|r| r.4 = false);
-    assert_eq!(sw.live("Strata").1, false, "nothing ticked: the close button is off");
+    assert!(!sw.live("Strata").1, "nothing ticked: the close button is off");
     let mut a = app(5, "Chrome", r"C:\c.exe");
     a.reason = "browser".into();
     assert_eq!(super::row_detail(&a), "0.9 GB RAM · VRAM n/a · browser");
