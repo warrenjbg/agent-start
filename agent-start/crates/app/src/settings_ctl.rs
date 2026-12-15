@@ -384,7 +384,10 @@ impl SettingsCtl {
         match read(&path) {
             Ok(info) => {
                 self.launcher = info.bat_path.clone();
-                self.say(format!("Launcher set · {}", info.model_name), false);
+                // a launcher whose server listens beyond this PC says so (main's _exposed_warning)
+                let warn = agent_start_core::strata_trust::exposed_warning("Strata", &info);
+                let tail = if warn.is_empty() { String::new() } else { format!(" · {warn}") };
+                self.say(format!("Launcher set · {}{tail}", info.model_name), false);
                 Some(Arc::new(move |c: &mut PyValue| model_menu::apply_strata(c, &info, None)))
             }
             Err(e) => {
@@ -572,6 +575,15 @@ mod tests {
         assert!(c.set_launcher("run-a.bat", &|_| panic!("a relative path is refused before any read")).is_none());
         assert!(c.set_launcher(r"C:\S\run-a.bat", &|_| Err("Python not found: x".into())).is_none());
         assert_eq!(c.message, "Python not found: x");
+        let info = |host: Option<&str>| agent_start_core::launcher_bat::LauncherInfo {
+            bat_path: r"C:\S\run-a.bat".into(), argv: vec![r"C:\S\py.exe".into()], cwd: r"C:\S".into(),
+            strata_dir: r"C:\S".into(), port: 8080, config_path: None, model_name: "Qwen3".into(),
+            host: host.map(String::from),
+        };
+        assert!(c.set_launcher(r"C:\S\run-a.bat", &|_| Ok(info(Some("0.0.0.0")))).is_some());
+        assert!(c.message.contains("other devices on the network can reach it"), "{}", c.message);
+        assert!(c.set_launcher(r"C:\S\run-a.bat", &|_| Ok(info(Some("127.0.0.1")))).is_some());
+        assert_eq!(c.message, "Launcher set · Qwen3");
     }
 
     #[test]
