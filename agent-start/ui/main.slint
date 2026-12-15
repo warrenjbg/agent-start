@@ -553,9 +553,9 @@ export component AppWindow inherits Window {
     // under the Low-RAM warning: why the engine log says it went slow, and the fix it names (selectable, to copy)
     in property <string> warning-why;
     in property <string> warning-fix;
-    // while off: will the model fit ("Fits in RAM" / "Needs ~4.0 GB more (close apps)" / "Will read from SSD");
-    // 0 fine, 1 warn, 2 muted
-    in property <string> fit-badge;
+    // while off: will the model fit, as the status line's last part ("fits in RAM" / "~4.0 GB short" / "reads from
+    // SSD"), in its tone: 0 fine, 1 warn, 2 muted
+    in property <string> fit-word;
     in property <int> fit-tone;
     // the update line: "Update available · v1.2.3" (empty: hidden) and its links
     in property <string> update-note;
@@ -867,15 +867,17 @@ export component AppWindow inherits Window {
                                 font-size: Theme.fs-label;
                                 vertical-alignment: center;
                                 overflow: elide;
-                                max-width: 200px;
+                                max-width: root.fit-word != "" ? 120px : 200px;
                             }
-                        }
-                        if root.fit-badge != "": Text {
-                            text: root.fit-badge;
-                            color: root.fit-tone == 0 ? Theme.ok : root.fit-tone == 1 ? Theme.warn : Theme.muted;
-                            font-size: Theme.fs-label;
-                            horizontal-alignment: center;
-                            overflow: elide;
+                            // while off: the fit verdict, the only coloured part ("· fits in RAM")
+                            if root.fit-word != "": Text {
+                                text: "· " + root.fit-word;
+                                color: root.fit-tone == 0 ? Theme.ok : root.fit-tone == 1 ? Theme.warn : Theme.muted;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                max-width: 140px;
+                            }
                         }
                     }
                     // the load progress: a thin bar and one line under it

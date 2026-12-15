@@ -231,6 +231,18 @@ impl Fit {
         }
     }
 
+    /// The verdict as the last part of the Off block's status line ("Off · Strata · fits in RAM"): short, lower
+    /// case; the "Closes … first" line under the button says what would be closed.
+    pub fn word(&self) -> String {
+        match self {
+            Fit::Fits => "fits in RAM".into(),
+            Fit::Short(gib) => format!("~{} GB short", one_decimal(*gib)),
+            Fit::Ssd => "reads from SSD".into(),
+            Fit::Maybe => "may need SSD mode".into(),
+            Fit::Unknown => "size unknown".into(),
+        }
+    }
+
     /// 0 fine, 1 warn, 2 muted.
     pub fn tone(&self) -> i32 {
         match self {
@@ -374,6 +386,11 @@ mod tests {
         }
         assert_eq!(Fit::Short(4.04).label(), "Needs ~4.1 GB more (close apps)");
         assert_eq!(strata_fit(None, 40.0, None).label(), "Size unknown until first start");
+        // the status line's short words
+        assert_eq!(Fit::Fits.word(), "fits in RAM");
+        assert_eq!(Fit::Short(4.04).word(), "~4.1 GB short");
+        assert_eq!(Fit::Ssd.word(), "reads from SSD");
+        assert_eq!(Fit::Unknown.word(), "size unknown");
     }
 
     #[test]

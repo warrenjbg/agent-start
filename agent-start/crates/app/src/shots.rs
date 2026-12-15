@@ -761,8 +761,8 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     breakdown_view::show_ram(&ui, Some((32768.0, 21094.4)), None, "Strata", Some(&many_apps()));
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6 GB".into());
-    // the Apps section: only the preview row
-    ui.set_apps_close_names("Steam, Spotify".into());
+    // what Turn on closes first (shown only when it will close them), by the apps' display names
+    ui.set_apps_close_names("Epic Games, Steam".into());
     ui.set_apps_close_gb("1.7 GB".into());
     ui.set_need_tick(0.66);
     ui.set_need_line("Needs ~10 GB".into());
@@ -770,23 +770,24 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_need_tick(1.0);
     ui.set_need_short(true);
     ui.set_need_line("Needs ~46 GB".into());
-    ui.set_fit_badge("Needs ~14.0 GB more (close apps)".into()); // the one verdict, in the block
+    ui.set_fit_word("~14.0 GB short".into()); // the one verdict, in the status line
     ui.set_fit_tone(1);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-short-{t}.bmp")));
-    ui.set_fit_badge("".into());
     ui.set_need_short(false);
     ui.set_need_tick(0.66);
     ui.set_need_line("Needs ~10 GB".into());
-    // the fit badge under the name while off, in its four words
-    for (k, (label, tone)) in [("fits", ("Fits in RAM", 0)), ("short", ("Needs ~4.0 GB more (close apps)", 1)),
-                               ("ssd", ("Will read from SSD", 1)), ("unknown", ("Size unknown until first start", 2)),
-                               ("maybe", ("May need SSD mode", 1))]
+    // the fit verdict in the status line, in its words; "fits" with the list skipped closes nothing (no line),
+    // "fits-ask" is the same with "Ask which apps to close" on (the line stays)
+    for (k, (word, tone), closes) in [("fits", ("fits in RAM", 0), false), ("fits-ask", ("fits in RAM", 0), true),
+                                      ("short", ("~4.0 GB short", 1), true), ("ssd", ("reads from SSD", 1), true),
+                                      ("unknown", ("size unknown", 2), true), ("maybe", ("may need SSD mode", 1), true)]
     {
-        ui.set_fit_badge(label.into());
+        ui.set_fit_word(word.into());
         ui.set_fit_tone(tone);
+        ui.set_apps_close_names(if closes { "Epic Games, Steam +1 more" } else { "" }.into());
         shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
     }
-    ui.set_fit_badge("".into());
+    ui.set_fit_word("".into());
     ui.set_apps_close_names("".into());
     ui.set_need_tick(-1.0);
     ui.set_need_line("".into());

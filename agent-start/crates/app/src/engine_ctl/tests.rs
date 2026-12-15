@@ -1776,8 +1776,10 @@ fn the_apps_section_rows_while_off() {
     assert_eq!(names(&["Brave"]), "Brave", "the case as the source gives it");
     assert_eq!(names(&["Brave", "Discord", "Spotify", "Steam"]), "Brave, Discord +2 more");
     let apps = vec![app(1, "Cyberpunk2077", r"C:\g.exe"), app(2, "Chat", r"C:\Apps\chat.exe")];
-    let (n, mb) = super::preview_row(&apps, None).unwrap();
-    assert!(n == "Cyberpunk2077, Chat" && (mb - 1800.0).abs() < 0.1);
+    let row = super::preview_row(&apps, None).unwrap();
+    let names: Vec<&str> = row.apps.iter().map(|a| a.0.as_str()).collect();
+    assert!(names == ["Cyberpunk2077", "Chat"] && (row.mb - 1800.0).abs() < 0.1);
+    assert_eq!(row.apps[1].1, r"C:\Apps\chat.exe", "the exe, for the display name");
     assert_eq!(super::preview_row(&[], None), None, "no apps: no row");
     // after a turn-off that freed RAM and left an app closed: "Closed last time" with Reopen
     let (mut c, pc, _h) = ctl(None);
@@ -2022,6 +2024,13 @@ fn turn_on_skips_the_close_list_only_when_the_model_surely_fits() {
         *pc.avail.lock().unwrap() = Some(64.0 * 1024.0);
         c.fits.put(source_of(c.cfg()).expect("a llama.cpp model"), Need::Llama(need_gib));
         *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+        // while off, the block's "Closes … first" line follows the same rule as the start below (the preview
+        // reads the model's files again, which the test has not got: its need is put back once that read is done)
+        let generation = c.fits.generation();
+        c.request_preview();
+        pump(&mut c, "the preview", |c| c.preview_apps.is_some() && c.fits.generation() > generation);
+        c.fits.put(source_of(c.cfg()).expect("a llama.cpp model"), Need::Llama(need_gib));
+        assert_eq!(c.turn_on_closes().is_none(), skips, "the line agrees with Turn on: need {need_gib:?}, on {on}");
         c.toggle();
         if skips {
             pump(&mut c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);

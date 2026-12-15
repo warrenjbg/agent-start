@@ -239,7 +239,7 @@ pub enum Ev {
     ReopenProgress(String),
     /// the read-only preview while off: what Turn on would offer to close, what the engine needs (MB), and how
     /// much the apps that could close hold (MB; None: no scan)
-    Preview(Option<String>, Option<f64>, Option<f64>, Option<(String, f64)>),
+    Preview(Option<String>, Option<f64>, Option<f64>, Option<PreviewApps>),
     /// one Hermes alias update finished: (the model it was for, its result)
     Alias(String, agent_start_core::hermes_alias::AliasResult),
     /// one update of Hermes' default model finished: (the model it was for, its result)
@@ -307,9 +307,18 @@ const PREVIEW_S: f64 = 30.0;
 
 /// app_workers.format_preview: "2 apps to close · 4.1 GB · Chrome, Discord" (the apps the RAM plan would tick, else
 /// all that could close), the names cut to one line with "+2 more".
-/// The Apps section's "To close at start" row: the apps Turn on would close (the RAM plan's ticks, else all that
-/// could close) as "Chrome, Discord +2 more" (names as the scan gives them) and their RAM in MB. None: nothing.
-pub fn preview_row(apps: &[App], plan: Option<&RamPlan>) -> Option<(String, f64)> {
+/// The Off block's "Closes … first" line: the apps Turn on would close (the RAM plan's ticks, else all that could
+/// close) as (process name, exe path), their RAM in MB, and the scan's RAM plan, which the start flow's own rule
+/// (EngineCtl::sweep_skipped) reads to tell whether Turn on closes anything at all. Display text only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewApps {
+    pub apps: Vec<(String, String)>,
+    pub mb: f64,
+    pub plan: Option<RamPlan>,
+}
+
+/// The preview's apps (see PreviewApps). None: nothing could close.
+pub fn preview_row(apps: &[App], plan: Option<&RamPlan>) -> Option<PreviewApps> {
     let ticked: Vec<&App> = match plan {
         Some(p) => apps.iter().filter(|a| p.preticked_pids.contains(&i64::from(a.pid))).collect(),
         None => apps.iter().filter(|a| a.preselect).collect(),
@@ -318,7 +327,11 @@ pub fn preview_row(apps: &[App], plan: Option<&RamPlan>) -> Option<(String, f64)
     if pool.is_empty() {
         return None;
     }
-    Some((names_row(pool.iter().map(|a| a.name.as_str())), pool.iter().map(|a| a.ram_mb).sum()))
+    Some(PreviewApps {
+        apps: pool.iter().map(|a| (a.name.clone(), a.exe.clone())).collect(),
+        mb: pool.iter().map(|a| a.ram_mb).sum(),
+        plan: plan.cloned(),
+    })
 }
 
 /// An app's name as the window says it: "Brave" for brave.exe (display text only, core::app_names).
@@ -456,8 +469,8 @@ pub struct EngineCtl {
     /// the fit badge: the models' needs as read (one short-lived worker) and what the apps that could close hold
     pub fits: crate::fit_read::FitCache,
     pub closable_mb: Option<f64>,
-    /// while off: what Turn on would close (names, MB), and the reopen's progress line while it runs
-    pub preview_apps: Option<(String, f64)>,
+    /// while off: what Turn on would close (the preview scan's apps and RAM plan), and the reopen's progress line
+    pub preview_apps: Option<PreviewApps>,
     reopen_progress: Option<String>,
     /// a launcher or program saved in Settings while the engine runs: it applies at the next start (the file name)
     pub applies_next: Option<String>,
@@ -1557,7 +1570,7 @@ impl EngineCtl {
                     if self.switch_before_launch() {
                         continue; // a model picked during the scan: its own turn-on (and scan) began instead
                     }
-                    if !apps.is_empty() && self.skip_sweep_fits && self.surely_fits(plan.as_ref()) {
+                    if !apps.is_empty() && self.sweep_skipped(plan.as_ref()) {
                         // the fit check is sure the model fits as things are: no list, nothing closed
                         self.keep_records = false; // the kept records stay as they are
                         self.start_engine();

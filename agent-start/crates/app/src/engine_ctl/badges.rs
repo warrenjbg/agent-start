@@ -28,6 +28,19 @@ impl EngineCtl {
             && fit_read::source_of(&self.cfg).and_then(|s| self.fit_for(&s)) == Some(Fit::Fits)
     }
 
+    /// The start flow's rule for the close-apps list: skipped (nothing closed) when "Ask which apps to close" is
+    /// off and the model surely fits. The Off block's "Closes … first" line reads the same rule, so it never
+    /// promises a close that Turn on will not do.
+    pub fn sweep_skipped(&self, plan: Option<&agent_start_core::ram_plan::RamPlan>) -> bool {
+        self.skip_sweep_fits && self.surely_fits(plan)
+    }
+
+    /// While off: the apps Turn on will offer to close first, as the last preview scan found them; None when it
+    /// closes nothing (no app could close, or the list is skipped because the model fits).
+    pub fn turn_on_closes(&self) -> Option<&super::PreviewApps> {
+        self.preview_apps.as_ref().filter(|p| !p.apps.is_empty() && !self.sweep_skipped(p.plan.as_ref()))
+    }
+
     /// The badge under the model's name while off (nothing over an error, a crash or a missing set-up).
     pub fn fit_badge(&self) -> Option<Fit> {
         if self.ui != Ui::Idle || self.setup_error.is_some() || self.failed.is_some() || self.crashed.is_some() {

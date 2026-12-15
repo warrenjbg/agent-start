@@ -2606,7 +2606,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let has_log = c.problem_log().is_some();
             // while off: will the configured model fit now (its past runs against the RAM free now)
             let fit = c.fit_badge();
-            ui.set_fit_badge(fit.as_ref().map(|f| f.label()).unwrap_or_default().into());
+            ui.set_fit_word(fit.as_ref().map(|f| f.word()).unwrap_or_default().into());
             ui.set_fit_tone(fit.as_ref().map_or(2, |f| f.tone()));
             let (why, fix) = c.slow_why();
             ui.set_warning_why(why.unwrap_or_default().into());
@@ -2616,11 +2616,20 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_apps_closed_text(closed.as_ref().map(|r| r.0.clone()).unwrap_or_default().into());
             ui.set_apps_can_reopen(closed.as_ref().is_some_and(|r| r.1));
             // what Turn on would close (a read-only scan while off), under any note
-            let close = c.preview_apps.clone().filter(|_| {
+            // only when Turn on will really close them (the start flow's rule: nothing closes when the model surely
+            // fits and the list is skipped), named as the close-apps list names them ("Epic Games", not the exe)
+            let close = c.turn_on_closes().filter(|_| {
                 c.ui == Ui::Idle && c.failed.is_none() && c.crashed.is_none() && c.setup_error.is_none()
             });
-            ui.set_apps_close_names(close.as_ref().map(|r| r.0.clone()).unwrap_or_default().into());
-            ui.set_apps_close_gb(close.map(|r| format!("{:.1} GB", r.1 / 1024.0)).unwrap_or_default().into());
+            if let Some(p) = close {
+                app_names.want(p.apps.iter().map(|a| a.1.as_str()));
+            }
+            let close_names = close.map(|p| {
+                let names: Vec<String> = p.apps.iter().map(|(n, exe)| app_names.name(exe, n)).collect();
+                engine_ctl::names_row(names.iter().map(String::as_str))
+            });
+            ui.set_apps_close_names(close_names.unwrap_or_default().into());
+            ui.set_apps_close_gb(close.map(|p| format!("{:.1} GB", p.mb / 1024.0)).unwrap_or_default().into());
             ui.set_message_link(if has_log { "Open log" } else { "" }.into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
             // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the
