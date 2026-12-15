@@ -1608,33 +1608,41 @@ fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
     };
     let mut days: Vec<HistDay> = Vec::new();
     let mut models: Vec<HistModel> = Vec::new();
+    let mut day_out = 0.0f64;
     let flush = |days: &mut Vec<HistDay>, models: &mut Vec<HistModel>| {
         if let Some(d) = days.last_mut() {
             d.models = ModelRc::new(VecModel::from(std::mem::take(models)));
         }
     };
+    let tps = |c: &str| if c == hv::DASH { String::new() } else { format!("{c} tok/s") };
     for r in v.rows {
+        let c = &r.cells;
         if r.is_day {
             flush(&mut days, &mut models);
-            let c = &r.cells;
-            let fact = |label: &str, value: &str| HistFact { label: label.into(), value: value.into() };
+            day_out = r.out_tokens;
+            let fact = |label: &str, value: String| HistFact { label: label.into(), value: value.into() };
+            let has_energy = c[5] != hv::DASH;
+            // the Details fold: what the totals do not already say
             let facts = vec![
-                fact("Requests", &c[0]),
-                fact("Tokens in", &c[1]),
-                fact("Speed", &if c[3] == "–" { c[3].clone() } else { format!("{} tok/s", c[3]) }),
-                fact("Time served", &c[4]),
-                fact("GPU energy", &if c[5] == "–" { c[5].clone() } else { format!("{} Wh", c[5]) }),
-                fact("Tokens per Wh", &c[6]),
+                fact("Tokens in", c[1].clone()),
+                fact("Speed", if c[3] == hv::DASH { c[3].clone() } else { tps(&c[3]) }),
+                fact("GPU energy", if has_energy { format!("{} Wh", c[5]) } else { c[5].clone() }),
+                fact("Tokens per Wh", c[6].clone()),
             ];
             days.push(HistDay {
                 label: r.label.into(),
                 line: line(c).into(),
                 out: c[2].clone().into(),
+                requests: c[0].clone().into(),
+                served: c[4].clone().into(),
                 facts: ModelRc::new(VecModel::from(facts)),
+                // the note only where the day has energy figures for it to explain
+                note: if has_energy { DAY_ENERGY_NOTE.into() } else { SharedString::new() },
                 models: ModelRc::default(),
             });
         } else {
-            models.push(HistModel { label: r.label.into(), line: line(&r.cells).into(), out: r.cells[2].clone().into() });
+            let share = if day_out > 0.0 { (r.out_tokens / day_out).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            models.push(HistModel { label: r.label.into(), out: c[2].clone().into(), speed: tps(&c[3]).into(), share });
         }
     }
     flush(&mut days, &mut models);
@@ -1643,8 +1651,11 @@ fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
     }
     w.set_days(ModelRc::new(VecModel::from(days)));
     w.set_table_note(v.table_note.into());
-    w.set_note(hv::NOTE.into());
 }
+
+/// A day page's note under its energy figures (history_view::NOTE, the part that is about that day's figures).
+pub(crate) const DAY_ENERGY_NOTE: &str =
+    "GPU energy is the whole graphics card while the engine served. Tokens per Wh counts the energy used while a reply ran.";
 
 /// History: the usage history (read from memory, as the Python window reads its UsageHistory), 30 days at first.
 fn setup_history(ui: &AppWindow, range: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {

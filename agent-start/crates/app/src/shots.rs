@@ -316,29 +316,38 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) 
     w.set_total_requests("1,204".into());
     w.set_total_served("61h 5m".into());
     let fact = |l: &str, v: &str| HistFact { label: l.into(), value: v.into() };
-    let model = |l: &str, line: &str, out: &str| HistModel { label: l.into(), line: line.into(), out: out.into() };
+    let model = |l: &str, out: &str, speed: &str, share: f32| HistModel {
+        label: l.into(), out: out.into(), speed: speed.into(), share,
+    };
     let day = |l: &str, line: &str, out: &str, models: Vec<HistModel>| HistDay {
-        label: l.into(), line: line.into(), out: out.into(),
+        label: l.into(), line: line.into(), out: out.into(), requests: "38".into(), served: "2h 10m".into(),
         facts: ModelRc::new(VecModel::from(vec![
-            fact("Requests", "38"), fact("Tokens in", "120K"), fact("Speed", "44.0 tok/s"),
-            fact("Time served", "2h 10m"), fact("GPU energy", "31.2 Wh"), fact("Tokens per Wh", "1,240"),
+            fact("Tokens in", "120K"), fact("Speed", "44.0 tok/s"), fact("GPU energy", "31.2 Wh"),
+            fact("Tokens per Wh", "1,240"),
         ])),
+        note: crate::DAY_ENERGY_NOTE.into(),
         models: ModelRc::new(VecModel::from(models)),
     };
     w.set_days(ModelRc::new(VecModel::from(vec![
         day("Today", "38 requests · 44.0 tok/s", "14.2K", vec![
-            model("Qwen3-30B-A3B-Q4_K_M", "30 requests · 46.3 tok/s", "11K"),
-            model("gemma-3-12b-it", "8 requests · 36.1 tok/s", "3,204"),
+            model("Qwen3-30B-A3B-Q4_K_M", "11K", "46.3 tok/s", 0.775),
+            model("gemma-3-12b-it", "3,204", "36.1 tok/s", 0.225),
         ]),
-        day("Yesterday", "112 requests · 40.2 tok/s", "38K", vec![]),
+        day("Yesterday", "112 requests · 40.2 tok/s", "38K", vec![
+            model("Qwen3-30B-A3B-Q4_K_M", "38K", "40.2 tok/s", 1.0),
+        ]),
         day("Fri 12 Dec", "0 requests", "–", vec![]),
         day("Thu 11 Dec", "64 requests · 41.9 tok/s", "21.7K", vec![]),
     ])));
-    w.set_note(agent_start_core::history_view::NOTE.into());
     shoot(win, &ui, 330, 900, &dir.join(format!("history-{t}.bmp")));
-    // the day page
+    // the day page: Details closed, then open; a one-model day (no share bar)
     w.set_open_day(0);
     shoot(win, &ui, 330, 900, &dir.join(format!("history-day-{t}.bmp")));
+    w.set_day_details(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-day-details-{t}.bmp")));
+    w.set_day_details(false);
+    w.set_open_day(1);
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-day-one-model-{t}.bmp")));
     w.set_open_day(-1);
     // a bar under the pointer: its day in the caption's place, lighter
     let caps: Vec<String> = (0..30).map(|i| format!("Sun 13 Dec · {} tokens out", agent_start_core::ui_text::count(1000.0 + i as f64))).collect();

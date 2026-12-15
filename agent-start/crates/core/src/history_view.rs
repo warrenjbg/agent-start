@@ -166,6 +166,11 @@ fn usage_cells_in(u: &Row, style: Style) -> [String; 7] {
     [commas(req.max(0) as f64, 0), prompt, out, fmt_tps(u.decode_tps()), style.served(u.served_s), wh, tpw]
 }
 
+/// A span's tokens out as a number: 0 where the table shows a dash (no requests) or the figure is not finite.
+fn out_tokens(u: &Row) -> f64 {
+    if finite(u.requests).unwrap_or(0.0) <= 0.0 { 0.0 } else { finite(u.generated_tokens).unwrap_or(0.0).max(0.0) }
+}
+
 pub fn total_label(range: Option<i64>) -> String {
     match range {
         Some(7) => "Last 7 days".into(),
@@ -180,6 +185,8 @@ pub struct TableRow {
     pub is_day: bool,
     pub label: String,
     pub cells: [String; 7],
+    /// tokens out, unformatted (the window's share bars; 0 for a span without requests)
+    pub out_tokens: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -258,9 +265,14 @@ fn build_view_in(h: &History, range: Option<i64>, today: &str, style: Style) -> 
         if cutoff.is_some_and(|c| d < c) {
             continue;
         }
-        rows.push(TableRow { is_day: true, label: fmt_day(d, t), cells: usage_cells_in(&r.total, style) });
+        rows.push(TableRow {
+            is_day: true,
+            label: fmt_day(d, t),
+            cells: usage_cells_in(&r.total, style),
+            out_tokens: out_tokens(&r.total),
+        });
         for (m, u) in &r.models {
-            rows.push(TableRow { is_day: false, label: m.clone(), cells: usage_cells_in(u, style) });
+            rows.push(TableRow { is_day: false, label: m.clone(), cells: usage_cells_in(u, style), out_tokens: out_tokens(u) });
         }
     }
     let table_note = if !has_data {
@@ -350,6 +362,28 @@ mod tests {
             assert_eq!(fmt_day(d, today), c[1].as_str().unwrap(), "{c}");
             assert_eq!(fmt_date(d), c[2].as_str().unwrap(), "{c}");
         }
+    }
+
+    #[test]
+    fn rows_carry_tokens_out_for_the_share_bars() {
+        let g = golden::load("usage_history");
+        let today = g["today"].as_str().unwrap();
+        let doc = crate::pyjson::loads(g["final"].as_str().unwrap().trim_end()).unwrap();
+        let (days, recent) = crate::usage_history::parse_doc(&doc).unwrap();
+        let mut h = History::default();
+        h.load(days, recent, today);
+        let v = window_view(&h, None, today);
+        let mut checked = 0;
+        for (i, r) in v.rows.iter().enumerate().filter(|(_, r)| r.is_day) {
+            // a dash where the figure is 0, a figure where it is not
+            assert_eq!(r.out_tokens > 0.0, r.cells[2] != DASH, "{}", r.label);
+            let models: f64 = v.rows[i + 1..].iter().take_while(|m| !m.is_day).map(|m| m.out_tokens).sum();
+            if models > 0.0 {
+                assert!((models - r.out_tokens).abs() < 1e-6, "{}: models {models} vs day {}", r.label, r.out_tokens);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "the recorded history has days with models");
     }
 
     #[test]

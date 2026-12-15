@@ -1,5 +1,6 @@
 // History: the range (7 days / 30 days / all), three totals, tokens written per day as bars, then one row per day;
-// a day opens its own page (its models, energy, time served, and the note about what is kept). Figures come from
+// a day opens its own page (the same three totals for that day, its models with their share, and the rest folded
+// under Details). Figures come from
 // core::history_view (app::main draws them); the day list is a ListView, so only the rows on screen exist. Its
 // figures and callbacks are the HistoryData global.
 import { Theme, Motion } from "theme.slint";
@@ -8,8 +9,9 @@ import { ListView, ScrollView } from "std-widgets.slint";
 
 export struct HistModel {
     label: string,
-    line: string,      // "30 requests · 46 tok/s"
     out: string,       // tokens out
+    speed: string,     // "46.3 tok/s" (empty: none measured)
+    share: float,      // its part of the day's tokens out, 0..1
 }
 
 export struct HistFact {
@@ -21,7 +23,10 @@ export struct HistDay {
     label: string,     // "Today", "Fri 12 Dec"
     line: string,      // "42 requests · 44 tok/s"
     out: string,       // tokens out
-    facts: [HistFact], // the day page's figures
+    requests: string,
+    served: string,    // time served
+    facts: [HistFact], // the day page's Details: tokens in, speed, GPU energy, tokens per Wh
+    note: string,      // what the day's energy figures mean (empty: the day has none)
     models: [HistModel],
 }
 
@@ -35,8 +40,8 @@ export global HistoryData {
     in-out property <string> total-served;
     in-out property <[HistDay]> days;          // newest first
     in-out property <string> table-note;       // nothing in this range
-    in-out property <string> note;             // what is kept, what GPU energy means (the day page only)
     in-out property <int> open-day: -1;        // the day page shown (-1: the list)
+    in-out property <bool> day-details;        // the day page's Details open (closed each time a day opens)
     callback pick-range(int);
 }
 
@@ -158,7 +163,7 @@ export component HistoryView inherits Rectangle {
                 background: dt.pressed ? Theme.press : dt.has-hover ? Theme.hover : transparent;
                 accessible-role: button;
                 accessible-label: d.label + ", " + d.out + " tokens out";
-                accessible-action-default => { HistoryData.open-day = i; }
+                accessible-action-default => { HistoryData.day-details = false; HistoryData.open-day = i; }
                 HorizontalLayout {
                     padding-left: 4px;
                     padding-right: 16px;     // clear of the list's scroll bar
@@ -175,13 +180,14 @@ export component HistoryView inherits Rectangle {
                 if i > 0: Rectangle { y: 0; x: 4px; width: parent.width - 20px; height: 1px; background: Theme.divider; }
                 dt := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { HistoryData.open-day = i; }
+                    clicked => { HistoryData.day-details = false; HistoryData.open-day = i; }
                 }
             }
         }
     }
 
-    // ---- one day's page
+    // ---- one day's page: Back and the day's name; the three totals; its models, each with its share of the
+    // tokens out; the rest folded under Details
     if HistoryData.open-day >= 0 && HistoryData.open-day < HistoryData.days.length: ScrollView {
         property <HistDay> day: HistoryData.days[HistoryData.open-day];
         VerticalLayout {
@@ -220,32 +226,119 @@ export component HistoryView inherits Rectangle {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                Text {
-                    text: day.out + " out";
-                    color: Theme.text;
-                    font-size: Theme.fs-number;
-                    vertical-alignment: center;
-                }
             }
-            for f in day.facts: HorizontalLayout {
-                min-height: 34px;
-                Text { text: f.label; color: Theme.text-2; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; }
-                Text { text: f.value; color: Theme.text; font-size: Theme.fs-body; vertical-alignment: center; }
+            HorizontalLayout {
+                padding-top: 8px;
+                padding-bottom: 14px;
+                spacing: 12px;
+                Total { label: "Tokens out"; value: day.out; }
+                Total { label: "Requests"; value: day.requests; }
+                Total { label: "Served"; value: day.served; }
             }
             if day.models.length > 0: VerticalLayout {
-                padding-top: 10px;
                 Divider { }
                 SectionName { text: "Models"; height: 32px; vertical-alignment: center; }
-                for m in day.models: TwoLine { label: m.label; line: m.line; value: m.out; }
+                for m in day.models: VerticalLayout {
+                    padding-bottom: 8px;
+                    spacing: 5px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 20px;
+                        Text {
+                            text: m.label;
+                            color: Theme.text;
+                            font-size: Theme.fs-body;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        if m.speed != "": Text {
+                            text: m.speed;
+                            color: Theme.muted;
+                            font-size: Theme.fs-label;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: m.out;
+                            min-width: 44px;
+                            color: Theme.text;
+                            font-size: Theme.fs-number;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    // its share of the day's tokens out (one model: no bar, it is all of it)
+                    if day.models.length > 1: Rectangle {
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: Theme.track;
+                        Rectangle {
+                            x: 0;
+                            width: max(m.share > 0 ? 3px : 0px, parent.width * clamp(m.share, 0, 1));
+                            border-radius: 1.5px;
+                            background: Theme.accent;
+                        }
+                    }
+                }
             }
-            VerticalLayout {
-                padding-top: 14px;
-                Divider { }
-                Text {
-                    text: HistoryData.note;
-                    color: Theme.muted;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
+            Divider { }
+            // Details: folded, closed each time a day opens
+            Rectangle {
+                height: 36px;
+                accessible-role: button;
+                accessible-label: "Details";
+                accessible-expanded: HistoryData.day-details;
+                accessible-action-default => { HistoryData.day-details = !HistoryData.day-details; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Details";
+                        color: det.has-hover ? Theme.text-2 : Theme.muted;
+                        font-size: Theme.fs-label;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: HistoryData.day-details ? Theme.i-chevron-up : Theme.i-chevron-down;
+                        font-family: Theme.icon-font;
+                        font-size: 10px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        width: Theme.hit;
+                        horizontal-alignment: center;
+                    }
+                }
+                det := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { HistoryData.day-details = !HistoryData.day-details; }
+                }
+            }
+            if HistoryData.day-details: VerticalLayout {
+                padding-bottom: 8px;
+                for f in day.facts: HorizontalLayout {
+                    height: 28px;
+                    Text {
+                        text: f.label;
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: f.value;
+                        color: Theme.text;
+                        font-size: Theme.fs-body;
+                        vertical-alignment: center;
+                    }
+                }
+                if day.note != "": VerticalLayout {
+                    padding-top: 6px;
+                    Text {
+                        text: day.note;
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }
