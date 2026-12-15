@@ -6,6 +6,7 @@
 #![windows_subsystem = "windows"]
 
 mod engine_ctl;
+mod models_ctl;
 mod update_ctl;
 mod watchers;
 
@@ -289,6 +290,136 @@ fn review_cycle(ctl: Rc<RefCell<EngineCtl>>) -> Option<Timer> {
     Some(timer)
 }
 
+type ModelsSlot = Rc<RefCell<Option<(ModelsWindow, Rc<RefCell<models_ctl::ModelsCtl>>, Timer)>>>;
+
+fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow> {
+    let v: Vec<FileRow> = rows
+        .into_iter()
+        .map(|(name, size, note, selectable, chosen)| FileRow {
+            name: name.into(),
+            size: size.into(),
+            note: note.into(),
+            selectable,
+            chosen,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(v))
+}
+
+fn draw_models(w: &ModelsWindow, c: &models_ctl::ModelsCtl) {
+    let v = c.view();
+    w.set_folder(v.folder.into());
+    w.set_rows(file_rows(v.rows));
+    w.set_hint(v.hint.into());
+    w.set_can_delete(v.can_delete);
+    w.set_question(v.question.into());
+    w.set_message(v.message.into());
+    w.set_message_tone(v.tone);
+    w.set_hf_rows(file_rows(v.hf_rows));
+    w.set_can_download(v.can_download);
+    w.set_downloading(v.downloading);
+    w.set_dl_status(v.dl_status.into());
+    w.set_dl_tone(v.dl_tone);
+}
+
+/// "Models…": show the models window (made on first open). Closing it while a delete runs waits for that delete.
+fn open_models(slot: &ModelsSlot, cfg: &serde_json::Value) {
+    // a window that was closed is replaced (its flow ignores every later answer); an open one is shown again
+    let closed = slot.borrow().as_ref().map(|(_, c, _)| c.borrow_mut().flow().closed());
+    match closed {
+        Some(false) => {
+            if let Some((w, _, _)) = slot.borrow().as_ref() {
+                let _ = w.show();
+            }
+            return;
+        }
+        Some(true) => {
+            if let Some((w, c, _)) = slot.borrow().as_ref() {
+                c.borrow_mut().reopen(); // the download state is kept: a running download stays cancellable
+                draw_models(w, &c.borrow());
+                let _ = w.show();
+            }
+            return;
+        }
+        None => {}
+    }
+    let Ok(w) = ModelsWindow::new() else { return };
+    let c = Rc::new(RefCell::new(models_ctl::ModelsCtl::new(&models_ctl::download_dir(cfg))));
+    let ua = format!("AgentStart/{}", env!("AGENT_START_VERSION"));
+    let redraw = {
+        let (ww, cc) = (w.as_weak(), c.clone());
+        move || {
+            if let Some(w) = ww.upgrade() {
+                draw_models(&w, &cc.borrow());
+            }
+        }
+    };
+    macro_rules! on {
+        ($set:ident, |$c:ident $(, $a:ident: $t:ty)*| $body:expr) => {{
+            let (cc, rd) = (c.clone(), redraw.clone());
+            w.$set(move |$($a: $t),*| {
+                {
+                    let mut $c = cc.borrow_mut();
+                    $body;
+                }
+                rd();
+            });
+        }};
+    }
+    on!(on_choose, |m, i: i32| m.choose(i.max(0) as usize));
+    on!(on_ask, |m| m.flow().ask());
+    on!(on_keep, |m| m.flow().keep());
+    on!(on_confirm, |m| m.flow().confirm());
+    on!(on_refresh, |m| m.flow().refresh());
+    on!(on_hf_choose, |m, i: i32| m.hf_choose(i.max(0) as usize));
+    on!(on_cancel_download, |m| m.cancel_download());
+    {
+        let (cc, rd, ww, ua) = (c.clone(), redraw.clone(), w.as_weak(), ua.clone());
+        w.on_list_files(move || {
+            let repo = ww.upgrade().map(|w| w.get_repo().to_string()).unwrap_or_default();
+            cc.borrow_mut().list_files(&repo, &ua);
+            rd();
+        });
+    }
+    {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        w.on_download(move || {
+            cc.borrow_mut().download(&ua);
+            rd();
+        });
+    }
+    {
+        let cc = c.clone();
+        w.window().on_close_requested(move || {
+            if cc.borrow_mut().close() {
+                // hidden; the next "Models…" makes a fresh one. A download under way runs to its end on its worker.
+                slint::CloseRequestResponse::HideWindow
+            } else {
+                slint::CloseRequestResponse::KeepWindowShown // a delete runs: the window waits for its answer
+            }
+        });
+    }
+    let timer = Timer::default();
+    {
+        let (cc, rd, ww) = (c.clone(), redraw.clone(), w.as_weak());
+        timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+            let changed = cc.borrow_mut().poll();
+            if changed {
+                rd();
+            }
+            // the user closed the window while a delete ran: it goes once that delete answered
+            if cc.borrow_mut().close_pending_done()
+                && let Some(w) = ww.upgrade()
+            {
+                let _ = w.hide();
+            }
+        });
+    }
+    redraw();
+    let _ = w.show();
+    *slot.borrow_mut() = Some((w, c, timer));
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let mem = WinMemory;
@@ -368,6 +499,13 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_toggle_engine({
         let toggle = toggle.clone();
         move || toggle()
+    });
+
+    // the models window: one at a time, made on first open; its own timer applies the workers' results
+    let models: ModelsSlot = Rc::default();
+    ui.on_open_models({
+        let (models, ctl) = (models.clone(), ctl.clone());
+        move || open_models(&models, &ctl.borrow().cfg().clone())
     });
 
     // tray events (polled on the UI thread: the tray lives on it)

@@ -255,6 +255,11 @@ impl EngineCtl {
         }
     }
 
+    /// The settings read at start (Null without a config.json).
+    pub fn cfg(&self) -> &serde_json::Value {
+        &self.cfg
+    }
+
     pub fn sweep_toggle(&mut self, i: usize) {
         if let Some(row) = self.sweep.as_mut().and_then(|s| s.rows.get_mut(i)) {
             row.4 = !row.4;
