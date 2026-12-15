@@ -199,18 +199,41 @@ fn uptime(mins: u64) -> String {
     }
 }
 
-/// The Context section (serving, and only while the last poll answered): (number, tone 0/1/2, used fraction).
-/// The engines report one figure, the context held (an estimate: the largest recent prompt + reply).
-fn context_figures(c: &EngineCtl) -> Option<(String, i32, f32, String)> {
+/// The Context section's figures (serving, and only while the last poll answered).
+struct ContextFigures {
+    number: String,
+    /// 0 normal, 1 nearly full, 2 full
+    tone: i32,
+    /// prompt and replies (0..1 of the window) where the engine reports them apart, else all used and 0
+    a: f32,
+    b: f32,
+    split: bool,
+    legend_a: String,
+    legend_b: String,
+}
+
+/// The context held (an estimate: the largest recent prompt + reply). Strata reports the prompt and the reply
+/// apart, so it is shown as two segments; llama.cpp reports no context figure at all (no section).
+fn context_figures(c: &EngineCtl) -> Option<ContextFigures> {
     let (used, window) = c.metrics.context_readout().filter(|_| context_visible(Some("ACTIVE"), c.metrics_fails))?;
     let tone = match context_level(Some(used as f64 / window as f64)) {
         ContextLevel::Amber => 1,
         ContextLevel::Red => 2,
         ContextLevel::Normal => 0,
     };
-    let number = format!("{} of {}", fmt_tokens(Some(used as f64)), fmt_tokens(Some(window as f64)));
-    let frac = (used as f64 / window as f64).clamp(0.0, 1.0) as f32;
-    Some((number, tone, frac, format!("Used {}", fmt_tokens(Some(used as f64)))))
+    let tok = |n: i64| fmt_tokens(Some(n as f64));
+    let frac = |n: i64| (n as f64 / window as f64).clamp(0.0, 1.0) as f32;
+    let number = format!("{} of {}", tok(used), tok(window));
+    Some(match c.metrics.context_split() {
+        Some((prompt, replies)) => ContextFigures {
+            number, tone, a: frac(prompt), b: frac(replies), split: true,
+            legend_a: format!("Prompt {}", tok(prompt)), legend_b: format!("Replies {}", tok(replies)),
+        },
+        None => ContextFigures {
+            number, tone, a: frac(used), b: 0.0, split: false,
+            legend_a: format!("Used {}", tok(used)), legend_b: String::new(),
+        },
+    })
 }
 
 /// The model's name for the engine block: the configured model's label (its first part, before " · ").
@@ -1754,14 +1777,15 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_status_detail(detail.into());
             ui.set_serving(c.ui == Ui::Serving);
             match context_figures(&c) {
-                Some((number, tone, frac, legend)) => {
+                Some(f) => {
                     ui.set_ctx_shown(true);
-                    ui.set_ctx_number(number.into());
-                    ui.set_ctx_tone(tone);
-                    ui.set_ctx_split(false);
-                    ui.set_ctx_a(frac);
-                    ui.set_ctx_b(0.0);
-                    ui.set_ctx_legend_a(legend.into());
+                    ui.set_ctx_number(f.number.into());
+                    ui.set_ctx_tone(f.tone);
+                    ui.set_ctx_split(f.split);
+                    ui.set_ctx_a(f.a);
+                    ui.set_ctx_b(f.b);
+                    ui.set_ctx_legend_a(f.legend_a.into());
+                    ui.set_ctx_legend_b(f.legend_b.into());
                 }
                 None => ui.set_ctx_shown(false),
             }

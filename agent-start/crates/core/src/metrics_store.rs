@@ -66,6 +66,8 @@ pub struct MetricsSample {
     pub last_end: Option<RequestEnd>,
     pub context_tokens: Option<i64>,
     pub context_window: Option<i64>,
+    /// the replies' share of context_tokens (the rest is the prompt), where the engine reports the two apart
+    pub context_replies: Option<i64>,
 }
 
 /// `_num`: a finite number (never a bool), else None.
@@ -174,12 +176,18 @@ fn prompt_read(req: &Value) -> Option<i64> {
 /// An ESTIMATE of the context the engine holds: the largest prompt + output of the running request and of the
 /// requests that finished within CONTEXT_RECENT_S of the newest finished one (without times: the first listed).
 pub fn context_used(live: Option<&Value>, reqs: Option<&Value>) -> Option<i64> {
-    let mut best: Option<i64> = None;
+    context_parts(live, reqs).map(|(prompt, replies)| prompt.saturating_add(replies))
+}
+
+/// context_used split into (prompt, replies): the prompt and the generated tokens of the request it picks (a
+/// request's output, a running one's tokens generated so far).
+pub fn context_parts(live: Option<&Value>, reqs: Option<&Value>) -> Option<(i64, i64)> {
+    let mut best: Option<(i64, i64)> = None;
     if let Some(live) = live.filter(|l| l.is_object())
         && matches!(live.get("state").and_then(Value::as_str), Some("reading" | "generating"))
         && let Some(n) = count(&[live.get("prompt_tokens"), live.get("prompt_total")])
     {
-        best = Some(n.saturating_add(count(&[live.get("generated")]).unwrap_or(0)));
+        best = Some((n, count(&[live.get("generated")]).unwrap_or(0)));
     }
     let done: Vec<&Value> = reqs.and_then(Value::as_array).map_or(vec![], |a| a.iter().filter(|r| r.is_object()).collect());
     let newest = done.iter().filter_map(|r| num(r.get("time"))).fold(None, |m: Option<f64>, t| {
@@ -194,9 +202,12 @@ pub fn context_used(live: Option<&Value>, reqs: Option<&Value>) -> Option<i64> {
             Some(nw) => t.is_some_and(|t| nw - t <= CONTEXT_RECENT_S),
             None => i == 0,
         };
-        if let (true, Some(mut n)) = (recent, count(&[req.get("prompt_tokens"), req.get("prompt_total")])) {
-            n = n.saturating_add(count(&[req.get("engine_generated"), req.get("output_tokens")]).unwrap_or(0));
-            best = Some(best.map_or(n, |b| b.max(n)));
+        if let (true, Some(n)) = (recent, count(&[req.get("prompt_tokens"), req.get("prompt_total")])) {
+            let out = count(&[req.get("engine_generated"), req.get("output_tokens")]).unwrap_or(0);
+            let sum = |p: (i64, i64)| p.0.saturating_add(p.1);
+            if best.is_none_or(|b| sum((n, out)) > sum(b)) {
+                best = Some((n, out));
+            }
         }
     }
     best
@@ -239,6 +250,7 @@ pub fn strata_sample(doc: &Value) -> Option<MetricsSample> {
         last_end: end.map(|e| strata_request_end(e.get("phase"), e.get("tool"))),
         context_tokens: context_used(doc.get("live"), reqs),
         context_window: engine.and_then(|e| count(&[e.get("max_context")])),
+        context_replies: context_parts(doc.get("live"), reqs).map(|p| p.1),
     })
 }
 
@@ -278,6 +290,7 @@ pub struct MetricsStore {
     pub hw_vram: Option<(f64, f64)>,
     pub context_tokens: Option<i64>,
     pub context_window: Option<i64>,
+    pub context_replies: Option<i64>,
     pub polls: u64,
     read_prev: Option<(f64, f64, f64)>,
     read_seen: Option<(Option<f64>, Option<f64>)>,
@@ -300,6 +313,7 @@ impl MetricsStore {
     pub fn clear_live(&mut self) {
         self.context_tokens = None;
         self.context_window = None;
+        self.context_replies = None;
         self.live_state = None;
         self.live = None;
         self.live_decode = None;
@@ -341,6 +355,7 @@ impl MetricsStore {
         self.hw_vram = sample.vram_mb.filter(|(u, t)| u.is_finite() && t.is_finite() && *t > 0.0);
         self.context_tokens = sample.context_tokens;
         self.context_window = sample.context_window;
+        self.context_replies = sample.context_replies;
         added
     }
 
@@ -436,6 +451,13 @@ impl MetricsStore {
             (Some(u), Some(w)) if w > 0 => Some((u, w)),
             _ => None,
         }
+    }
+
+    /// The context readout's (prompt, replies), where the engine reports them apart (Strata); None otherwise.
+    pub fn context_split(&self) -> Option<(i64, i64)> {
+        let (used, _) = self.context_readout()?;
+        let replies = self.context_replies?.clamp(0, used);
+        Some((used - replies, replies))
     }
 
     pub fn len(&self) -> usize {
@@ -645,6 +667,10 @@ mod tests {
         let untimed = json!([{"prompt_tokens": 9000}, {"prompt_tokens": 90000}]);
         assert_eq!(context_used(None, Some(&untimed)), Some(9000));
         assert_eq!(context_used(Some(&json!("x")), Some(&json!({}))), None);
+        // the split: the prompt and the replies of the request picked (the largest recent one)
+        assert_eq!(context_parts(Some(&live_busy), Some(&json!([]))), Some((3000, 50)));
+        assert_eq!(context_parts(Some(&json!({"state": "idle"})), Some(&reqs)), Some((490000, 900)));
+        assert_eq!(context_parts(None, Some(&untimed)), Some((9000, 0)));
         assert!(context_visible(Some("ACTIVE"), 0) && !context_visible(Some("ACTIVE"), 1) && !context_visible(None, 0));
     }
 }
