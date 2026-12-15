@@ -301,6 +301,8 @@ pub struct EngineCtl {
     generation: Arc<AtomicU64>,
     /// a model switch asked for while serving: written to config.json once the engine stopped, then started again
     pending_switch: Option<(ConfigWrite, String)>,
+    /// an engine switch waiting for the running engine's safe stop (main.set_backend): (the change, the new name)
+    pending_engine: Option<(ConfigWrite, String)>,
     /// the start after a switch adds to the apps closed for the old model (they stay closed, as in Python)
     keep_records: bool,
     /// Settings changed config.json while the engine ran: reload once it is off
@@ -418,6 +420,7 @@ impl EngineCtl {
             alias,
             generation: Arc::new(AtomicU64::new(0)),
             pending_switch: None,
+            pending_engine: None,
             keep_records: false,
             reload_when_idle: false,
             resume_handle,
@@ -828,16 +831,36 @@ impl EngineCtl {
         }
     }
 
-    /// The picker's engine choice: only while off (a running engine is never left without its supervisor).
+    /// The picker's engine choice (main.set_backend). Off: saved and the supervisor rebuilt now. Serving: the
+    /// running engine is turned off first (the normal, safe stop; the apps closed for it come back), then the
+    /// change is saved and the new engine's supervisor built; the new engine is not started (as in Python, which
+    /// restarts into it). A running reply keeps the engine. Starting or stopping: refused.
     pub fn switch_engine(&mut self, write: ConfigWrite, name: &str) -> Result<(), String> {
         if self.update_installing.get() {
             return Err(INSTALLING_NOTE.into());
         }
-        if self.ui != Ui::Idle {
-            return Err(format!("Turn {} off first to change the engine", self.name));
-        }
         if let Some((game, _)) = &self.game_stop {
             return Err(format!("{} is waiting to turn off for {game}", self.name));
+        }
+        if self.ui == Ui::Serving {
+            if self.pending_switch.is_some() || self.pending_engine.is_some() {
+                return Err(format!("Wait until {} has finished", self.name));
+            }
+            let Some(m) = self.mgr.clone() else { return Err("No engine is set up".into()) };
+            let tx = self.tx.clone();
+            if !m.stop_endpoint(Box::new(move |r| {
+                let _ = tx.send(Ev::Stopped(r));
+            }), false)
+            {
+                return Err(format!("{} could not be turned off now", self.name));
+            }
+            self.pending_engine = Some((write, name.to_string()));
+            self.ui = Ui::Stopping;
+            self.note = Some(format!("Turning {} off · then switching to {name}…", self.name));
+            return Ok(());
+        }
+        if self.ui != Ui::Idle {
+            return Err(format!("Wait until {} has finished", self.name));
         }
         if self.write_config(&write, name) {
             self.note = Some(format!("Engine set to {name}"));
@@ -1099,8 +1122,9 @@ impl EngineCtl {
                         self.ui = Ui::Idle;
                         self.loaded = None;
                         let switch = self.pending_switch.take();
+                        let engine_switch = self.pending_engine.take();
                         if switch.is_none() {
-                            self.reopen();
+                            self.reopen(); // an engine switch too: the apps come back, as Python's switch does
                         }
                         self.ready_at = None;
                         self.metrics.clear_live(); // the bars stay as "last"; nothing live outlives the engine
@@ -1120,6 +1144,11 @@ impl EngineCtl {
                                 self.reopen(); // not switched: the apps closed for the old model come back
                             }
                         }
+                        if let Some((write, name)) = engine_switch
+                            && self.write_config(&write, &name)
+                        {
+                            self.note = Some(format!("Engine set to {name}"));
+                        }
                     } else if r.error.as_deref() == Some("busy") && stop_game.is_some() {
                         // a request arrived just as the game stop ran: wait for it again, no box over the game
                         // (without polls: tried again from the status ticks)
@@ -1128,6 +1157,12 @@ impl EngineCtl {
                         self.ui = Ui::Serving;
                         self.game_stop = stop_game;
                         self.game_idle_since = (!self.polled).then(Instant::now);
+                    } else if r.error.as_deref() == Some("busy") && self.pending_engine.take().is_some() {
+                        self.clear_stop_toast();
+                        self.skip_reopen_once = false;
+                        self.ui = Ui::Serving;
+                        self.note =
+                            Some("A reply is running · the engine was not switched; try again when it ends".into());
                     } else if r.error.as_deref() == Some("busy") && self.pending_switch.take().is_some() {
                         self.clear_stop_toast();
                         self.skip_reopen_once = false;
@@ -1144,6 +1179,7 @@ impl EngineCtl {
                         self.clear_stop_toast();
                         self.skip_reopen_once = false;
                         self.pending_switch = None;
+                        self.pending_engine = None;
                         self.ui = Ui::Serving;
                         self.note = r.error.or(Some("The engine did not stop".into()));
                     }

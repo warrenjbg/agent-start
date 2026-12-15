@@ -98,6 +98,25 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.set_builds(strs(&[]));
     ui.set_message("Searching this PC for llama.cpp and .gguf models…".into());
     shoot(win, &ui, 460, 520, &dir.join("picker-searching.bmp"));
+    // Strata: a launcher the whole-PC search found (nobody picked it), and another engine asked while serving
+    ui.set_searching(false);
+    ui.set_engine_index(0);
+    ui.set_source("".into());
+    ui.set_rows(ModelRc::new(VecModel::from(vec![PickRow { label: "Qwen3-235B  ·  run-qwen.bat  · found in Strata".into(),
+                                                          current: false }])));
+    ui.set_chosen(0);
+    ui.set_ctx_labels(strs(&["Auto"]));
+    ui.set_ctx_index(0);
+    ui.set_vision_possible(false);
+    ui.set_message(r"Found on this PC in D:\AI\Strata · Use this model starts D:\AI\Strata\.venv\Scripts\python.exe as \
+                     run-qwen.bat says".into());
+    ui.set_apply_label("Use this model".into());
+    shoot(win, &ui, 460, 420, &dir.join("picker-strata-found.bmp"));
+    ui.set_engine_index(1);
+    ui.set_message("Strata is running. Turn it off and switch to llama.cpp? Its apps come back; llama.cpp is not \
+                     started.".into());
+    ui.set_apply_label("Turn off and switch".into());
+    shoot(win, &ui, 460, 420, &dir.join("picker-engine-ask.bmp"));
 }
 
 fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {

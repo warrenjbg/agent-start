@@ -16,6 +16,7 @@ pub mod proc_table;
 pub mod scan;
 pub mod session;
 pub mod singleton;
+pub mod strata_finder;
 pub mod sweep;
 pub mod toasts;
 pub mod updater;

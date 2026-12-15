@@ -444,8 +444,9 @@ fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     let v = c.view();
     let engines: Vec<SharedString> = picker_ctl::ENGINES.iter().map(|(_, n)| SharedString::from(*n)).collect();
     w.set_engines(ModelRc::new(VecModel::from(engines)));
-    w.set_engine_index(v.engine_index);
-    w.set_engine_enabled(ctl.is_idle());
+    w.set_engine_index(c.engine_ask.map_or(v.engine_index, |i| i as i32));
+    // another engine while this one serves: asked first, then the safe stop (main.set_backend)
+    w.set_engine_enabled(ctl.is_idle() || ctl.ui == Ui::Serving);
     w.set_source(v.source.into());
     let rows: Vec<PickRow> =
         v.rows.into_iter().map(|(label, current)| PickRow { label: label.into(), current }).collect();
@@ -461,14 +462,47 @@ fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     if !ctl.is_idle() && msg.is_empty() && v.can_apply {
         msg = format!("{} is on: switching turns it off and starts the new model", ctl.name);
     }
+    let ask = c.engine_ask.and_then(|i| picker_ctl::ENGINES.get(i)).filter(|_| ctl.ui == Ui::Serving);
+    if let Some((_, new)) = ask {
+        msg = format!("{} is running. Turn it off and switch to {new}? Its apps come back; {new} is not started.",
+                      ctl.name);
+    }
     w.set_message(msg.into());
-    w.set_can_apply(v.can_apply);
-    w.set_apply_label(if ctl.ui == Ui::Serving { "Switch (restarts it)" } else { "Use this model" }.into());
+    w.set_can_apply(v.can_apply || ask.is_some());
+    w.set_apply_label(
+        if ask.is_some() {
+            "Turn off and switch"
+        } else if ctl.ui == Ui::Serving {
+            "Switch (restarts it)"
+        } else {
+            "Use this model"
+        }
+        .into(),
+    );
     w.set_can_search(v.can_search);
     w.set_searching(v.searching);
     let builds: Vec<SharedString> = v.builds.into_iter().map(SharedString::from).collect();
     w.set_builds(ModelRc::new(VecModel::from(builds)));
     w.set_build_index(v.build_index);
+}
+
+/// Use this model: the chosen row's change through engine_ctl (off: saved; serving: the safe stop first).
+fn apply_pick(cc: &Rc<RefCell<picker_ctl::PickerCtl>>, ctl: &Rc<RefCell<EngineCtl>>, ww: &slint::Weak<PickerWindow>,
+              rd: &dyn Fn()) {
+    let pick = cc.borrow().write();
+    let Some((write, label)) = pick else { return };
+    let res = ctl.borrow_mut().apply_config(write, label);
+    match res {
+        Ok(()) => {
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        }
+        Err(e) => {
+            cc.borrow_mut().message = e;
+            rd();
+        }
+    }
 }
 
 /// "Model…": the engine and the model it starts. The list is read again at every open (launchers are parsed, never
@@ -532,10 +566,21 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
     let timer = Timer::default();
     {
         let (cc, rd) = (c.clone(), redraw.clone());
+        let (ctl, ww) = (ctl.clone(), w.as_weak());
         timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
             let changed = cc.borrow_mut().poll();
             if changed {
                 rd();
+            }
+            // a found launcher passed its second check: used now, if the engine is still off
+            if cc.borrow_mut().take_ready_apply() {
+                if ctl.borrow().is_idle() {
+                    apply_pick(&cc, &ctl, &ww, &rd);
+                } else {
+                    cc.borrow_mut().message = "Turn Strata off first: a launcher found on this PC is set up only \
+                                               while it is off".into();
+                    rd();
+                }
             }
         });
     }
@@ -543,6 +588,14 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         let (cc, rd, ctl, path) = (c.clone(), redraw.clone(), ctl.clone(), cfg_path.clone());
         w.on_pick_engine(move |i| {
             let Some((id, name)) = picker_ctl::ENGINES.get(i.max(0) as usize) else { return };
+            if ctl.borrow().ui == Ui::Serving {
+                // asked first: Apply turns the running engine off, then switches (the current one: no question)
+                let differs = cc.borrow().engine_write(id).is_some();
+                cc.borrow_mut().engine_ask = differs.then_some(i.max(0) as usize);
+                rd();
+                return;
+            }
+            cc.borrow_mut().engine_ask = None;
             let write = cc.borrow().engine_write(id);
             if let Some(write) = write {
                 match ctl.borrow_mut().switch_engine(write, name) {
@@ -556,19 +609,33 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
     {
         let (cc, rd, ctl, ww) = (c.clone(), redraw.clone(), ctl.clone(), w.as_weak());
         w.on_apply(move || {
-            let pick = cc.borrow().write();
-            let Some((write, label)) = pick else { return };
-            match ctl.borrow_mut().apply_config(write, label) {
-                Ok(()) => {
-                    if let Some(w) = ww.upgrade() {
-                        let _ = w.hide();
+            let ask = cc.borrow().engine_ask.and_then(|i| picker_ctl::ENGINES.get(i));
+            if let Some((id, name)) = ask {
+                let write = cc.borrow().engine_write(id);
+                cc.borrow_mut().engine_ask = None;
+                if let Some(write) = write {
+                    match ctl.borrow_mut().switch_engine(write, name) {
+                        Ok(()) => {
+                            if let Some(w) = ww.upgrade() {
+                                let _ = w.hide();
+                            }
+                            return;
+                        }
+                        Err(e) => cc.borrow_mut().message = e,
                     }
                 }
-                Err(e) => {
-                    cc.borrow_mut().message = e;
-                    rd();
-                }
+                rd();
+                return;
             }
+            // a launcher the search found (nobody picked it) is checked again first, on a worker; the timer
+            // applies it once that check passed
+            if cc.borrow().needs_vet() {
+                let idle = ctl.borrow().is_idle();
+                cc.borrow_mut().start_vet(idle);
+                rd();
+                return;
+            }
+            apply_pick(&cc, &ctl, &ww, &rd);
         });
     }
     {

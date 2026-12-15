@@ -26,7 +26,8 @@ use crate::engine_ctl::ConfigWrite;
 pub const ENGINES: [(&str, &str); 2] = [("strata", "Strata"), ("llama_cpp", "llama.cpp")];
 
 enum Pick {
-    Strata { info: Box<LauncherInfo>, file: Option<Tuning>, controls: Option<Controls> },
+    /// `found`: a launcher the whole-PC search found by itself (nobody picked it): vetted again before it is used
+    Strata { info: Box<LauncherInfo>, file: Option<Tuning>, controls: Option<Controls>, found: bool },
     Llama { launch: LlamaLaunch },
 }
 
@@ -69,6 +70,8 @@ pub struct PickerCtl {
     vision_label: String,
     projector: Option<String>,
     pub message: String,
+    /// another engine chosen while this one runs: the question "turn it off and switch?" waits for Apply
+    pub engine_ask: Option<usize>,
     /// the models folder's models (llama.cpp), before any search
     folder_models: Vec<llama_models::Model>,
     /// what the whole-PC search found, and the build chosen among its builds
@@ -86,7 +89,18 @@ pub struct PickerCtl {
     fit_reason_of: FitReasonFn,
     fit_run: FitRunFn,
     search_fn: Option<SearchFn>,
+    /// Strata: the whole-PC search for installs (strata_finder; its answer: the launchers it found, vetted) and the
+    /// check run again on a found launcher right before it is used
+    strata_job: Option<(mpsc::Receiver<Vec<LauncherInfo>>, Arc<AtomicBool>)>,
+    strata_search_fn: Option<StrataSearchFn>,
+    vet_fn: VetFn,
+    /// the check of a found launcher running on a worker (its row), and a vetted launcher waiting to be applied
+    vet_job: Option<(mpsc::Receiver<Result<LauncherInfo, String>>, usize)>,
+    ready_apply: bool,
 }
+
+type StrataSearchFn = Arc<dyn Fn(&Arc<AtomicBool>) -> Vec<LauncherInfo> + Send + Sync>;
+type VetFn = Arc<dyn Fn(&str) -> Result<LauncherInfo, String> + Send + Sync>;
 
 type SearchFn = Arc<dyn Fn(String, &Arc<AtomicBool>) -> Found + Send + Sync>;
 
@@ -99,7 +113,29 @@ impl Drop for PickerCtl {
         if let Some((_, stop)) = &self.search {
             stop.store(true, Ordering::SeqCst);
         }
+        if let Some((_, stop)) = &self.strata_job {
+            stop.store(true, Ordering::SeqCst);
+        }
     }
+}
+
+/// The whole-PC Strata search on its worker: the installs found (trust-checked), each launcher vetted again and
+/// read (best launcher first within an install, installs newest first).
+fn strata_search(stop: &Arc<AtomicBool>) -> Vec<LauncherInfo> {
+    use agent_start_system::strata_finder::{self, Search};
+    let mut out = Vec::new();
+    for f in strata_finder::find_strata(&Search::whole_pc(), stop) {
+        let best = strata_finder::best_launcher(&f);
+        let mut paths = f.launchers.clone();
+        paths.sort_by_key(|p| *p != best);
+        for p in &paths {
+            if stop.load(Ordering::SeqCst) {
+                return out; // the window was closed
+            }
+            out.extend(strata_finder::vet_launcher(p).ok());
+        }
+    }
+    out
 }
 
 fn is_dir(p: &str) -> bool {
@@ -130,6 +166,8 @@ impl PickerCtl {
         me.search_fn = Some(Arc::new(|folder: String, stop: &Arc<AtomicBool>| {
             agent_start_system::llama_finder::find_all(&Search::whole_pc(vec![folder]), stop)
         }));
+        me.strata_search_fn = Some(Arc::new(strata_search));
+        me.vet_fn = Arc::new(agent_start_system::strata_finder::vet_launcher);
         me.choose_current(); // the fit entry's label with the real reason
         if me.engine_id == "llama_cpp" {
             me.folder_models = launchers::list_models(&crate::settings_ctl::models_folder(&me.cfg.to_serde()));
@@ -138,6 +176,11 @@ impl PickerCtl {
         if me.engine_id == "llama_cpp"
             && (me.rows.is_empty() || llama_models::configured_program(&me.cfg).is_none())
         {
+            me.start_search();
+        }
+        // Strata with no launcher to offer (not set up yet): look for an install on the whole PC at once, as the
+        // Python app does at its first start (main._maybe_find_strata)
+        if me.engine_id == "strata" && me.rows.is_empty() {
             me.start_search();
         }
         me
@@ -159,6 +202,7 @@ impl PickerCtl {
             vision_label: String::new(),
             projector: None,
             message: String::new(),
+            engine_ask: None,
             folder_models: Vec::new(),
             found: None,
             build_index: 0,
@@ -171,6 +215,11 @@ impl PickerCtl {
             fit_reason_of: Arc::new(|_| Some("not available".into())),
             fit_run: Arc::new(|_| Largest::Failed),
             search_fn: None,
+            strata_job: None,
+            strata_search_fn: None,
+            vet_fn: Arc::new(|_| Err("not checked".into())),
+            vet_job: None,
+            ready_apply: false,
         };
         me.choose_current();
         me
@@ -186,6 +235,10 @@ impl PickerCtl {
     /// "Search this PC" (llama.cpp): llama_finder's bounded, read-only walk on a worker thread (8 s at most; the
     /// models folder first). poll() takes its answer.
     pub fn start_search(&mut self) {
+        if self.engine_id == "strata" {
+            self.start_strata_search();
+            return;
+        }
         if self.engine_id != "llama_cpp" || self.search.is_some() {
             return;
         }
@@ -203,9 +256,129 @@ impl PickerCtl {
         }
     }
 
+    /// "Search this PC" (Strata): strata_finder's bounded, read-only walk on a worker thread (8 s at most).
+    fn start_strata_search(&mut self) {
+        if self.strata_job.is_some() {
+            return;
+        }
+        let Some(search) = self.strata_search_fn.clone() else { return };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let st = stop.clone();
+        let spawned = std::thread::Builder::new().name("strata-search".into()).spawn(move || {
+            let _ = tx.send(search(&st));
+        });
+        if spawned.is_ok() {
+            self.strata_job = Some((rx, stop));
+            self.message = "Looking for Strata on this PC…".into();
+        }
+    }
+
+    fn poll_strata(&mut self) -> bool {
+        let got = match &self.strata_job {
+            Some((rx, _)) => match rx.try_recv() {
+                Ok(found) => found,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+            },
+            None => return false,
+        };
+        self.strata_job = None;
+        let listed: Vec<String> = self
+            .rows
+            .iter()
+            .filter_map(|r| match &r.pick {
+                Pick::Strata { info, .. } => Some(ntpath::normcase(&info.bat_path)),
+                Pick::Llama { .. } => None,
+            })
+            .collect();
+        let json = self.cfg.to_serde();
+        let mut added = 0;
+        for info in got {
+            if listed.contains(&ntpath::normcase(&info.bat_path)) {
+                continue; // already offered from the install in use
+            }
+            let file = info.config_path.as_deref().and_then(launchers::run_config_tuning);
+            let controls = model_menu::strata_controls(&json, info.config_path.as_deref(), file.as_ref());
+            let label = format!("{}  ·  {}  · found in {}", info.model_name, info.file_name(),
+                                ntpath::basename(&info.strata_dir));
+            self.rows.push(Row { label, current: false,
+                                 pick: Pick::Strata { info: Box::new(info), file, controls, found: true } });
+            added += 1;
+        }
+        // a found row is never chosen for the user: nothing is used until they click it (and then Use this model)
+        self.message = if added == 0 {
+            "No Strata install was found on this PC · set one up in Settings (Launcher)".into()
+        } else {
+            format!("Found {added} Strata launcher{} on this PC · click one to see what it would start",
+                    if added == 1 { "" } else { "s" })
+        };
+        true
+    }
+
+    /// The chosen row is a launcher the search found (nobody picked it): it must be checked again before use.
+    pub fn needs_vet(&self) -> bool {
+        self.chosen.is_some_and(|i| matches!(self.rows[i].pick, Pick::Strata { found: true, .. }))
+    }
+
+    /// Use this model on a found launcher (main._ask_adopt_found / _found_vetted): only while the engine is off,
+    /// then the search's checks again on a worker (strata_finder.vet_launcher; the files may have changed since the
+    /// search, and reading owners can be slow). poll() takes the answer; a pass sets take_ready_apply().
+    pub fn start_vet(&mut self, engine_idle: bool) {
+        let Some(i) = self.chosen.filter(|_| self.needs_vet() && self.vet_job.is_none()) else { return };
+        if !engine_idle {
+            self.message = "Turn Strata off first: a launcher found on this PC is set up only while it is off".into();
+            return;
+        }
+        let Pick::Strata { info, .. } = &self.rows[i].pick else { return };
+        let (path, vet) = (info.bat_path.clone(), self.vet_fn.clone());
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("strata-vet".into()).spawn(move || {
+            let _ = tx.send(vet(&path));
+        });
+        if spawned.is_ok() {
+            self.vet_job = Some((rx, i));
+            self.message = format!("Checking {} again…", info.file_name());
+        }
+    }
+
+    fn poll_vet(&mut self) -> bool {
+        let got = match &self.vet_job {
+            Some((rx, _)) => match rx.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => Err("the launcher could not be checked".into()),
+            },
+            None => return false,
+        };
+        let Some((_, row)) = self.vet_job.take() else { return false };
+        if self.chosen != Some(row) {
+            return true; // another row was chosen meanwhile: nothing is applied
+        }
+        match got {
+            Ok(fresh) => {
+                if let Pick::Strata { info, .. } = &mut self.rows[row].pick {
+                    **info = fresh;
+                }
+                self.ready_apply = true;
+            }
+            Err(e) => self.message = format!("Strata not set up: {e}"),
+        }
+        true
+    }
+
+    /// A found launcher passed the second check: apply it now (once).
+    pub fn take_ready_apply(&mut self) -> bool {
+        std::mem::take(&mut self.ready_apply)
+    }
+
     /// The window was closed: a search still running is told to stop, and its answer is not waited for.
     pub fn stop_search(&mut self) {
         if let Some((_, stop)) = self.search.take() {
+            stop.store(true, Ordering::SeqCst);
+            self.message.clear();
+        }
+        if let Some((_, stop)) = self.strata_job.take() {
             stop.store(true, Ordering::SeqCst);
             self.message.clear();
         }
@@ -214,7 +387,9 @@ impl PickerCtl {
     /// The search's or the fit check's answer, once: true when the view changed.
     pub fn poll(&mut self) -> bool {
         let fit = self.poll_fit();
-        self.poll_search() || fit
+        let strata = self.poll_strata();
+        let vet = self.poll_vet();
+        self.poll_search() || fit || strata || vet
     }
 
     fn poll_fit(&mut self) -> bool {
@@ -337,11 +512,11 @@ impl PickerCtl {
             vision_on: self.vision_on,
             vision_label: self.vision_label.clone(),
             message: if empty && self.message.is_empty() { self.empty_text() } else { self.message.clone() },
-            can_apply: self.fit_job.is_none() && self.write().is_some(),
+            can_apply: self.fit_job.is_none() && self.vet_job.is_none() && self.write().is_some(),
             builds: llama_finder::unique_build_labels(self.builds()),
             build_index: self.build_index as i32,
-            can_search: self.engine_id == "llama_cpp",
-            searching: self.search.is_some(),
+            can_search: self.engine_id == "llama_cpp" || self.engine_id == "strata",
+            searching: self.search.is_some() || self.strata_job.is_some(),
         }
     }
 
@@ -360,6 +535,8 @@ impl PickerCtl {
         }
         self.chosen = Some(i);
         self.message.clear();
+        self.vet_job = None; // a check for another row is dropped
+        self.ready_apply = false;
         self.ctx.clear();
         self.ctx_index = 0;
         self.vision_possible = false;
@@ -378,7 +555,21 @@ impl PickerCtl {
                 self.vision_on = c.vision;
                 self.vision_label = "Pictures (vision)".into();
             }
-            Pick::Strata { controls: None, .. } => {}
+            Pick::Strata { controls: None, .. } | Pick::Llama { .. } => {}
+        }
+        if let Pick::Strata { info, found: true, .. } = &self.rows[i].pick {
+            // found by the search, not picked by the user (main._ask_adopt_found): say what Use this model starts
+            let exe = info.argv.first().cloned().unwrap_or_else(|| "?".into());
+            let mut m = format!("Found on this PC in {} · Use this model starts {exe} as {} says",
+                                info.strata_dir, info.file_name());
+            let warn = agent_start_core::strata_trust::exposed_warning("Strata", info);
+            if !warn.is_empty() {
+                m = format!("{m} · {warn}");
+            }
+            self.message = m;
+        }
+        match &self.rows[i].pick {
+            Pick::Strata { .. } => {}
             Pick::Llama { launch } => {
                 self.ctx = llama_models::CONTEXT_CHOICES.iter().map(|(l, n)| (l.to_string(), *n)).collect();
                 // "Largest that fits the GPU" second, as in Python's Settings (its reason in the label when it
@@ -481,7 +672,7 @@ impl PickerCtl {
         let row = &self.rows[self.chosen?];
         let ctx = self.ctx.get(self.ctx_index).and_then(|(_, n)| *n);
         let (write, same): (ConfigWrite, bool) = match &row.pick {
-            Pick::Strata { info: base, file, controls } => {
+            Pick::Strata { info: base, file, controls, .. } => {
                 let (info, file, tuned) = (base.clone(), *file, controls.is_some());
                 let vis = self.vision_on;
                 let write: ConfigWrite = Arc::new(move |c: &mut PyValue| {
@@ -628,7 +819,7 @@ fn list_rows(cfg: &PyValue) -> (String, Vec<Row>) {
             let file = info.config_path.as_deref().and_then(launchers::run_config_tuning);
             let controls = model_menu::strata_controls(&json, info.config_path.as_deref(), file.as_ref());
             let current = label.ends_with('✓');
-            Some(Row { label, current, pick: Pick::Strata { info: Box::new(info), file, controls } })
+            Some(Row { label, current, pick: Pick::Strata { info: Box::new(info), file, controls, found: false } })
         })
         .collect();
     let folders = model_menu::strata_folders(cfg).join(" · ");
@@ -902,12 +1093,109 @@ mod tests {
         assert!(p.view().message.contains("use this build first"), "{}", p.view().message);
     }
 
-    #[test]
-    fn strata_has_no_search() {
+    fn found_info(dir: &str, bat: &str) -> LauncherInfo {
+        LauncherInfo {
+            bat_path: format!(r"{dir}\{bat}"),
+            argv: vec![format!(r"{dir}\.venv\Scripts\python.exe"), format!(r"{dir}\serve\server.py")],
+            cwd: dir.into(),
+            strata_dir: dir.into(),
+            port: 8080,
+            config_path: None,
+            model_name: "Qwen3".into(),
+            host: None,
+        }
+    }
+
+    fn strata_picker(vet: Result<(), String>) -> PickerCtl {
         let cfg = loads(r#"{"backend": "strata"}"#).unwrap();
         let mut p = PickerCtl::from_cfg(cfg, &|_| ("x".into(), Vec::new()));
+        p.strata_search_fn = Some(Arc::new(|_: &Arc<AtomicBool>| vec![found_info(r"D:\Strata", "run-qwen.bat")]));
+        p.vet_fn = Arc::new(move |path: &str| match &vet {
+            Ok(()) => Ok(found_info(r"D:\Strata", &ntpath::basename(path))),
+            Err(e) => Err(e.clone()),
+        });
+        p
+    }
+
+    fn wait_strata(p: &mut PickerCtl) {
+        for _ in 0..400 {
+            p.poll();
+            if p.strata_job.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no answer");
+    }
+
+    fn wait_vet(p: &mut PickerCtl) {
+        for _ in 0..400 {
+            p.poll();
+            if p.vet_job.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no answer");
+    }
+
+    #[test]
+    fn strata_search_offers_found_launchers_that_are_vetted_again_before_use() {
+        let mut p = strata_picker(Ok(()));
+        assert!(p.view().can_search, "Strata has a search");
         p.start_search();
-        assert!(p.search.is_none() && !p.view().can_search);
+        assert!(p.view().searching);
+        wait_strata(&mut p);
+        let v = p.view();
+        assert_eq!(v.rows.len(), 1);
+        assert!(v.rows[0].0.contains("found in Strata"), "{:?}", v.rows);
+        assert_eq!(v.chosen, -1, "never chosen for the user");
+        assert!(!v.can_apply);
+        p.choose(0);
+        let v = p.view();
+        assert!(v.message.contains(r"Use this model starts D:\Strata\.venv\Scripts\python.exe"), "{}", v.message);
+        assert!(p.needs_vet());
+        p.start_vet(false);
+        assert!(p.vet_job.is_none() && p.view().message.contains("Turn Strata off first"), "only while off");
+        p.start_vet(true);
+        assert!(!p.view().can_apply, "no second click while it is checked");
+        wait_vet(&mut p);
+        assert!(p.take_ready_apply() && !p.take_ready_apply(), "applied once");
+        let (write, name) = p.write().expect("a launcher to set up");
+        assert_eq!(name, "Qwen3");
+        let mut c = loads(r#"{"backend": "strata"}"#).unwrap();
+        write(&mut c);
+        assert_eq!(c.get("launcher_bat"), Some(&PyValue::Str(r"D:\Strata\run-qwen.bat".into())));
+    }
+
+    #[test]
+    fn a_found_launcher_that_fails_the_check_again_is_not_used() {
+        let mut p = strata_picker(Err("run-qwen.bat is not used automatically: owned by another account".into()));
+        p.start_search();
+        wait_strata(&mut p);
+        p.choose(0);
+        p.start_vet(true);
+        wait_vet(&mut p);
+        assert!(!p.take_ready_apply(), "refused: nothing to apply");
+        let m = p.view().message;
+        assert!(m.contains("owned by another account") && m.contains("not set up"), "{m}");
+        // a launcher from the install in use (picked by the user before) needs no second check
+        let mut mine = strata_picker(Err("never asked".into()));
+        mine.rows.push(Row { label: "mine".into(), current: true, pick: Pick::Strata {
+            info: Box::new(found_info(r"C:\S", "run-a.bat")), file: None, controls: None, found: false } });
+        mine.choose(0);
+        assert!(!mine.needs_vet());
+    }
+
+    #[test]
+    fn nothing_found_for_strata_says_so() {
+        let cfg = loads(r#"{"backend": "strata"}"#).unwrap();
+        let mut p = PickerCtl::from_cfg(cfg, &|_| ("x".into(), Vec::new()));
+        p.strata_search_fn = Some(Arc::new(|_: &Arc<AtomicBool>| Vec::new()));
+        p.start_search();
+        wait_strata(&mut p);
+        assert!(p.view().message.starts_with("No Strata install was found"));
+        assert!(p.view().rows.is_empty() && !p.view().can_apply);
     }
 
     #[test]

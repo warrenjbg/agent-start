@@ -779,7 +779,8 @@ fn switches_are_refused_while_starting_or_while_a_game_stop_waits() {
     pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
     let err = c.apply_config(model_write(MODEL_B), "b".into()).unwrap_err();
     assert!(err.contains("starting or stopping"), "{err}");
-    assert!(c.switch_engine(model_write(MODEL_B), "llama.cpp").is_err(), "the engine only while off");
+    let err = c.switch_engine(model_write(MODEL_B), "llama.cpp").unwrap_err();
+    assert!(err.contains("Wait until"), "not while it starts: {err}");
     pc.sup().fire_ready();
     pump(&mut c, "serving", |c| c.ui == Ui::Serving);
 
@@ -929,4 +930,38 @@ fn a_click_on_the_toast_itself_opens_the_window_and_after_exit_reaches_nothing()
     drop(c); // the app exited: a click goes nowhere and nothing breaks
     pc.click("Game started", ToastAction::GameOff);
     assert_eq!(pc.sup().stop_count(), 0);
+}
+
+#[test]
+fn an_engine_switch_while_serving_stops_safely_first() {
+    let (mut c, pc, h) = ctl(None);
+    serve(&mut c, &pc);
+    let to_strata: ConfigWrite = Arc::new(|c: &mut PyValue| c.set("backend", from_serde(&json!("strata"))));
+    c.switch_engine(to_strata.clone(), "Strata").unwrap();
+    assert_eq!(c.ui, Ui::Stopping);
+    assert_eq!(pc.sup().stop_count(), 1, "the normal stop, not forced");
+    assert!(c.switch_engine(to_strata.clone(), "Strata").is_err(), "one switch at a time");
+    let v: Value = serde_json::from_slice(&std::fs::read(h.join("config.json")).unwrap()).unwrap();
+    assert_eq!(v["backend"], "llama_cpp", "nothing written before the engine is off");
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "the switch", |c| c.ui == Ui::Idle && c.name == "Strata");
+    assert_eq!(c.note.as_deref(), Some("Engine set to Strata"));
+    assert_eq!(pc.builds(), 2, "the new engine's supervisor");
+    let v: Value = serde_json::from_slice(&std::fs::read(h.join("config.json")).unwrap()).unwrap();
+    assert_eq!(v["backend"], "strata");
+    assert_eq!(c.ui, Ui::Idle, "the new engine is not started (as in Python)");
+}
+
+#[test]
+fn an_engine_switch_refused_by_a_running_reply_keeps_the_engine() {
+    let (mut c, pc, h) = ctl(None);
+    serve(&mut c, &pc);
+    let to_strata: ConfigWrite = Arc::new(|c: &mut PyValue| c.set("backend", from_serde(&json!("strata"))));
+    c.switch_engine(to_strata, "Strata").unwrap();
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    assert!(c.note.as_deref().unwrap_or_default().contains("engine was not switched"), "{:?}", c.note);
+    let v: Value = serde_json::from_slice(&std::fs::read(h.join("config.json")).unwrap()).unwrap();
+    assert_eq!(v["backend"], "llama_cpp");
+    assert!(c.pending_engine.is_none(), "not carried into a later stop");
 }

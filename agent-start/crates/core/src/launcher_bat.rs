@@ -870,7 +870,8 @@ pub fn tokenize(cmdline: &str) -> Vec<String> {
 }
 
 // ------------------------------------------------------------------------------------------- parsing
-fn is_server_script(tok: &str) -> bool {
+/// `tok` names serve\server.py (a found launcher's script; strata_finder uses the same rule).
+pub fn is_server_script(tok: &str) -> bool {
     let t = normcase(tok);
     t == MARK || t.ends_with(&format!("\\{MARK}"))
 }

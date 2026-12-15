@@ -35,6 +35,7 @@ pub mod ram_breakdown;
 pub mod ram_plan;
 pub mod resume_watch;
 pub mod server_manager;
+pub mod strata_trust;
 pub mod strata_tuning;
 pub mod sweep;
 pub mod text_util;
