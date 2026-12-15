@@ -3,22 +3,28 @@
 What the owner does to sign and publish the first Rust release. Nothing here is done by a model: building is
 safe to automate, signing and publishing are not (AGENTS.md rules 7 and 8).
 
-## Before the first Rust release (app-code gaps, not done yet)
+## Before the first Rust release
 
-These are in the Rust app, not in the build. The installer works without them, but a user would notice:
+Done in the app (`rust-port`):
 
-1. **Single instance.** The Rust app takes no named mutex. The installer waits on `AgentStart.Singleton` (its only
-   close-app mechanism, `AppMutex`) and so cannot see a running Rust app: a manual reinstall while it runs ends in
-   Inno's "file in use, Retry / Cancel" prompt, and a second start opens a second copy. Fix: create the mutex
-   `AgentStart.Singleton` at start, and release it just before the updater starts the installer, as the Python
-   app does (`release_singleton`).
-2. **`agentstart://`.** The installer still registers it (pointing at `AgentStart.exe "%1"`), but the Rust app
-   ignores the argument, so a click on a toast the Python app left behind starts a second copy. With item 1, the
-   second copy should hand the URL to the running one (or just exit).
-3. **`--tray`.** "Start with Windows" runs `"...\AgentStart.exe" --tray`; the Rust app does not read `--tray`.
-4. **`autostart::refresh`** exists but is not called at start. The installer keeps the exe name `AgentStart.exe`, so
+- **Single instance.** The app takes the `AgentStart.Singleton` mutex at start, as the Python app does, so Setup's
+  `AppMutex` sees it, and a second start brings the running window forward and exits.
+- **In-app install.** Install downloads the signed installer, waits until nothing is starting, stopping or asking,
+  releases the mutex, starts Setup with the Python app's arguments (`/WAITPID` = its own pid) and exits. If Setup
+  does not start, it takes the mutex back and shows the error. The engine keeps running either way.
+- **`agentstart://`.** A second start hands the link to the running copy, which acts only on its fixed actions
+  (game off, resume on, not a game) for the alert that is showing; anything else just opens the window.
+- **`--tray`.** "Start with Windows" starts it hidden in the tray.
+
+Still open (a user would notice; nothing breaks):
+
+1. **`autostart::refresh`** exists but is not called at start. The installer keeps the exe name `AgentStart.exe`, so
    the Run value the Python app wrote stays valid; refresh only matters if the folder ever moves.
-5. **No version resource or icon in the exe.** Shortcuts, Apps and the protocol use `app.ico` installed next to it.
+2. **No version resource or icon in the exe.** Shortcuts, Apps and the protocol use `app.ico` installed next to it.
+3. **The "Updated to X / did not install" note on the next start** is not ported: `update_pending` is written before
+   Setup starts, but nothing reads it yet. Old downloaded installers are not cleaned up yet either.
+4. **Try once by hand:** an in-app update from an installed Rust build to a newer signed one. The tests use a fake
+   server and never start a real installer.
 
 ## Build
 
