@@ -32,17 +32,17 @@ literal colours anywhere else.
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `bg` | `#16171d` | `#f7f7fa` | window background |
-| `surface` | `#1d1f27` | `#ffffff` | the engine block, menus, the model switcher, inputs |
-| `border` | `#2a2d38` | `#e1e2e9` | surface borders, nav bar top line |
-| `divider` | `#24262f` | `#e6e7ee` | section dividers |
+| `bg` | `#0e0f12` | `#f7f7fa` | window background |
+| `surface` | `#17181c` | `#ffffff` | the engine block, menus, the model switcher, inputs |
+| `border` | `#24262c` | `#e1e2e9` | surface borders, nav bar top line |
+| `divider` | `#1d1f24` | `#e6e7ee` | section dividers |
 | `text` | `#e7e8ee` | `#1b1c22` | main text, numbers |
 | `text-2` | `#b6b9c7` | `#3c3f4c` | status word |
 | `muted` | `#8d91a3` | `#62667a` | labels, units, legends, inactive nav |
-| `track` | `#24262f` | `#e6e7ee` | empty part of a bar |
+| `track` | `#1d1f24` | `#e6e7ee` | empty part of a bar |
 | `accent` | `#dfe3ec` | `#2a2c35` | Turn on fill, the engine's share of a bar, newest history bar, active nav, pinned pin |
-| `on-accent` | `#16171d` | `#ffffff` | text/icon on the accent |
-| `neutral-fill` | `#2a2d38` | `#eceef3` | Turn off / Cancel / secondary buttons |
+| `on-accent` | `#0e0f12` | `#ffffff` | text/icon on the accent |
+| `neutral-fill` | `#24262c` | `#eceef3` | Turn off / Cancel / secondary buttons |
 | `apps` | `#4a4e5e` | `#b4b7c4` | other apps' share of the memory bar |
 | `second` | `#6c7080` | `#9a9eae` | second segment (context replies), idle bars |
 | `history` | `#30333f` | `#d9dbe4` | older history bars |
