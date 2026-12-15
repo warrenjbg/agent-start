@@ -201,6 +201,17 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_can_delete(true);
     w.set_can_use(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-{t}.bmp")));
+    // off: the current model "Selected"
+    {
+        let on: Vec<FileRow> = w.get_rows().iter().collect();
+        let mut off = on.clone();
+        off[0].size = "Selected · 17.3 GB · 4-bit (Q4_K_M)".into();
+        w.set_serving(false);
+        w.set_rows(ModelRc::new(VecModel::from(off)));
+        shoot(win, &ui, 330, 900, &dir.join(format!("models-off-{t}.bmp")));
+        w.set_serving(true);
+        w.set_rows(ModelRc::new(VecModel::from(on)));
+    }
     // the pointer over the second row: its delete and Use show; then over refresh: its tooltip
     hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-hover-{t}.bmp")));
     hover_shot(win, &ui, (REFRESH_X, 30.0), &dir.join(format!("models-refresh-tip-{t}.bmp")));
