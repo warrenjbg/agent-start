@@ -717,7 +717,8 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     w.set_vision_on(v.vision_on);
     w.set_vision_label(v.vision_label.into());
     let mut msg = v.message;
-    let starting = matches!(ctl.ui, Ui::Starting(_) | Ui::Preparing);
+    // starting means launched: a pick while the start is still prepared (nothing launched) switches at once
+    let starting = matches!(ctl.ui, Ui::Starting(_));
     if ctl.ui == Ui::Serving && msg.is_empty() && v.can_apply {
         msg = format!("{} is on: switching turns it off and starts the new model", ctl.name);
     }
@@ -767,9 +768,9 @@ fn picker_busy(ctl: &EngineCtl) -> String {
             let s = t0.elapsed().as_secs();
             format!("{} is starting{model} · {}:{:02}", ctl.name, s / 60, s % 60)
         }
-        Ui::Preparing => format!("{} is starting{model}", ctl.name),
         Ui::Stopping => format!("{} is stopping…", ctl.name),
-        Ui::Idle | Ui::Serving => String::new(),
+        // preparing (the close-apps step): nothing runs yet, a pick replaces that start
+        Ui::Idle | Ui::Serving | Ui::Preparing => String::new(),
     }
 }
 

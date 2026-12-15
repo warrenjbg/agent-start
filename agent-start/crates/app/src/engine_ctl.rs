@@ -1235,9 +1235,9 @@ impl EngineCtl {
     }
 
     /// The model picker's choice. Off: saved now. Serving: the engine is turned off (the normal, safe stop), then
-    /// the choice is saved and the new model started; a running reply keeps the old model. Starting (or choosing
-    /// apps to close for a start): kept for when it serves ("Switch when ready", flow::queue_switch). Stopping:
-    /// refused.
+    /// the choice is saved and the new model started; a running reply keeps the old model. Starting: kept for when
+    /// it serves ("Switch when ready", flow::queue_switch). Preparing (the scan or the close-apps step; nothing
+    /// launched): the new model's turn-on replaces it now (flow::switch_before_launch). Stopping: refused.
     pub fn apply_config(&mut self, write: ConfigWrite, label: String) -> Result<(), String> {
         if self.update_installing.get() {
             return Err(INSTALLING_NOTE.into());
@@ -1263,8 +1263,17 @@ impl EngineCtl {
                 self.exit_pending = false;
                 self.request_stop(StopAct::Switch(write, label))
             }
-            Ui::Starting(_) | Ui::Preparing => {
+            Ui::Starting(_) => {
                 self.queue_switch(write, label);
+                Ok(())
+            }
+            Ui::Preparing => {
+                // nothing launched yet: the new model's turn-on begins now. With the close-apps list open that is
+                // at once; while the scan or the closing runs, as soon as that worker reports (switch_before_launch)
+                self.queue_switch(write, label);
+                if self.sweep.is_some() {
+                    self.switch_before_launch();
+                }
                 Ok(())
             }
             Ui::Stopping => Err(format!("{} is stopping · try again in a moment", self.name)),
@@ -1535,6 +1544,9 @@ impl EngineCtl {
                         self.reopen(); // the kept apps of a model switch come back
                         continue;
                     }
+                    if self.switch_before_launch() {
+                        continue; // a model picked during the scan: its own turn-on (and scan) began instead
+                    }
                     if apps.is_empty() {
                         self.keep_records = false; // nothing to close: the kept records stay as they are
                         if plan.as_ref().is_some_and(|p| !p.enough_now) {
@@ -1596,6 +1608,9 @@ impl EngineCtl {
                         self.ui = Ui::Idle;
                         self.reopen();
                         continue;
+                    }
+                    if self.switch_before_launch() {
+                        continue; // a model picked while the apps closed: they stay closed, its turn-on begins
                     }
                     self.start_engine();
                     if !parts.is_empty() {

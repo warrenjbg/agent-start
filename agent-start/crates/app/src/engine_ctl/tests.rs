@@ -1929,3 +1929,72 @@ fn a_dropped_pick_says_nothing_later_when_the_start_went_on_serving() {
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
     assert_ne!(c.note.as_deref(), Some("Not switched to b: the start was cancelled"));
 }
+
+// ---------------------------------------------------------------- a pick while the start is prepared
+
+/// The owner's request: a pick while the close-apps list is open (nothing launched) is no "Switch when ready": the
+/// old turn-on is dropped and the new model's begins at once, with its own list.
+#[test]
+fn a_model_picked_while_the_close_list_is_open_switches_at_once() {
+    let (mut c, pc, h) = ctl(None);
+    *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+    c.toggle();
+    pump(&mut c, "the list", |c| c.sweep.is_some());
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    assert_eq!(saved_model(&h), MODEL_B, "written now, not when ready");
+    assert!(c.queued_line().is_none(), "nothing waits");
+    assert_eq!(c.ui, Ui::Preparing, "the new model's turn-on runs");
+    assert!(c.sweep.is_none(), "the old list is gone");
+    pump(&mut c, "the new list", |c| c.sweep.is_some());
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "nothing launched for the old model");
+    assert_eq!(pc.builds(), 2, "the new model's supervisor");
+    assert!(pc.closed.lock().unwrap().is_empty(), "nothing closed");
+    c.sweep_skip();
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "the new model starts");
+}
+
+/// A pick that lands while the scan runs waits only for that scan; one that lands while the ticked apps close
+/// keeps them closed (and kept for the reopen) and begins the new model's turn-on.
+#[test]
+fn a_model_picked_during_the_scan_or_the_close_begins_its_own_turn_on() {
+    // during the scan: the old list never opens, nothing starts for the old model
+    let (mut c, pc, h) = ctl(None);
+    *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+    c.toggle(); // the scan's answer is not drained yet
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    assert_eq!(c.queued_line().as_deref(), Some("Switching to b…"), "not 'when ready'");
+    pump(&mut c, "written", |_| saved_model(&h) == MODEL_B);
+    pump(&mut c, "the new list", |c| c.sweep.is_some());
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0);
+
+    // during the close: the apps stay closed, the new model gets its own list, and a cancel brings them back
+    let (mut c, pc, h) = ctl(None);
+    *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+    *pc.close_records.lock().unwrap() = vec![record("Editor", r"C:\Apps\editor.exe", None)];
+    c.toggle();
+    pump(&mut c, "the list", |c| c.sweep.is_some());
+    c.sweep_go(); // the close's answer is not drained yet
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    pump(&mut c, "written", |_| saved_model(&h) == MODEL_B);
+    assert_eq!(pc.closed.lock().unwrap().clone(), vec![vec![100]]);
+    pump(&mut c, "the new list", |c| c.sweep.is_some());
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "the old model never launched");
+    assert_eq!(c.records.len(), 1, "the closed app is kept for the reopen");
+    c.sweep_cancel();
+    pump(&mut c, "reopened", |_| !pc.launched.lock().unwrap().is_empty());
+    assert_eq!(pc.launched.lock().unwrap().clone(), vec![r"C:\Apps\editor.exe".to_string()]);
+}
+
+/// A pick while the start is prepared is never queued past an exit.
+#[test]
+fn an_exit_during_the_close_list_drops_a_pick() {
+    let (mut c, pc, h) = ctl(None);
+    *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+    c.toggle();
+    c.exit_ask = true;
+    c.exit_decide(super::Exit::Stop, super::ExitKind::Loading); // the scan runs: exits after it
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_eq!(saved_model(&h), MODEL_A, "the exit wins");
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0);
+}
