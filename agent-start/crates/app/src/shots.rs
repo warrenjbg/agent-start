@@ -277,6 +277,17 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     w.set_sum_protected("2 apps never closed".into());
     w.set_sum_engine("llama.cpp · llama-server.exe".into());
     w.set_sum_about("v1.9.0 · Up to date".into());
+    // Settings > Theme: Dark and Light are fixed; System follows the platform (here none answers, and the
+    // standard widgets draw light), and switches back from a fixed one
+    let th = ui.global::<Theme>();
+    th.invoke_set_mode(2);
+    assert!(th.get_dark(), "Dark");
+    th.invoke_set_mode(1);
+    assert!(!th.get_dark(), "Light");
+    th.invoke_set_mode(0);
+    assert!(!th.get_dark(), "System, with no answer from the platform: what the standard widgets draw");
+    scheme(&ui, light);
+    w.set_theme_index(if light { 1 } else { 2 });
     w.set_saved_flash(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("settings-{t}.bmp")));
     w.set_saved_flash(false);

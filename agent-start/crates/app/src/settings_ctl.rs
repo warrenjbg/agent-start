@@ -34,6 +34,23 @@ pub fn models_folder(cfg: &serde_json::Value) -> String {
     }
 }
 
+/// state.json key of Settings > Theme ("system", "light" or "dark"; missing or anything else is "system").
+pub const THEME_KEY: &str = "theme";
+const THEMES: [&str; 3] = ["system", "light", "dark"];
+
+/// The saved theme as Theme.set-mode takes it: 0 System (follow Windows), 1 Light, 2 Dark.
+pub fn theme_of(state: &PyValue) -> usize {
+    match state.get(THEME_KEY) {
+        Some(PyValue::Str(s)) => THEMES.iter().position(|t| *t == s.as_str()).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The value saved for Theme choice `i` (None for an index no choice has).
+pub fn theme_value(i: usize) -> Option<&'static str> {
+    THEMES.get(i).copied()
+}
+
 /// What Start with Windows says now: on at all, and whether the entry starts THIS program.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AutostartNow {
@@ -49,6 +66,8 @@ pub struct SettingsCtl {
     pub program: String,
     pub models_folder: String,
     pub autostart: AutostartNow,
+    /// Theme (theme_of): 0 System, 1 Light, 2 Dark
+    pub theme: usize,
     pub message: String,
     pub error: bool,
     /// "Add a running app": None while the list is closed, Some(names) once the scan answered (protected ones left
@@ -275,6 +294,7 @@ impl SettingsCtl {
             program,
             models_folder: folder,
             autostart,
+            theme: theme_of(state),
             message: String::new(),
             error: false,
             running: None,
@@ -618,6 +638,21 @@ mod tests {
         assert!(c.message.contains("other devices on the network can reach it"), "{}", c.message);
         assert!(c.set_launcher(r"C:\S\run-a.bat", &|_| Ok(info(Some("127.0.0.1")))).is_some());
         assert_eq!(c.message, "Launcher set · Qwen3");
+    }
+
+    #[test]
+    fn theme_is_saved_by_name_and_missing_is_system() {
+        assert_eq!(theme_of(&PyValue::Dict(vec![])), 0, "missing: System");
+        let state = |v: &str| loads(&format!(r#"{{"theme": {v}}}"#)).unwrap();
+        assert_eq!(theme_of(&state(r#""light""#)), 1);
+        assert_eq!(theme_of(&state(r#""dark""#)), 2);
+        assert_eq!(theme_of(&state(r#""system""#)), 0);
+        assert_eq!(theme_of(&state(r#""Dark""#)), 0, "only the saved spelling counts");
+        assert_eq!(theme_of(&state("true")), 0);
+        assert_eq!((theme_value(0), theme_value(1), theme_value(2), theme_value(3)),
+            (Some("system"), Some("light"), Some("dark"), None));
+        let c = SettingsCtl::load(&PyValue::Dict(vec![]), &state(r#""dark""#), r"C:\M".into(), AutostartNow::default());
+        assert_eq!(c.theme, 2);
     }
 
     #[test]

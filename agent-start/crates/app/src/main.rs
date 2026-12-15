@@ -1113,6 +1113,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_running_busy(c.running_job.is_some());
     w.set_running(strings(c.running.clone().unwrap_or_default()));
     w.set_tray(hooks.tray_on.get());
+    w.set_theme_index(c.theme as i32);
     let u = hooks.updates.borrow();
     w.set_updates_daily(u.daily());
     w.set_updates_available(u.available());
@@ -1138,6 +1139,18 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     let api = ctl.cfg().get("endpoint_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
     w.set_api_url(api.into());
     w.set_unsigned_page(u.unsigned_page().is_some());
+}
+
+/// The Windows frame in the theme's colours (dark title-bar mode, caption, border, caption text).
+fn style_frame(ui: &AppWindow, hwnd: isize) {
+    let theme = ui.global::<Theme>();
+    let rgb = |c: Color| ((c.red() as u32) << 16) | ((c.green() as u32) << 8) | c.blue() as u32;
+    agent_start_system::ui_prefs::style_frame(hwnd, agent_start_system::ui_prefs::Frame {
+        dark: theme.get_dark(),
+        caption: rgb(theme.get_bg()),
+        border: rgb(theme.get_border()),
+        text: rgb(theme.get_text_2()),
+    });
 }
 
 /// Would this config launch? The engine's own plan_launch (path and argument rules; nothing is run).
@@ -1322,6 +1335,29 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
             let write = cc.borrow_mut().protect_running(i.max(0) as usize);
             if let Some(write) = write {
                 settings_write(&ctl, &cc, write, None);
+            }
+            rd();
+        });
+    }
+    {
+        // Theme: saved to state.json, applied at once, the window frame recoloured with it
+        let (cc, rd, ww) = (c.clone(), redraw.clone(), ui.as_weak());
+        w.on_theme_picked(move |i| {
+            let Some(value) = settings_ctl::theme_value(i.max(0) as usize) else { return };
+            let state = agent_start_system::engine_sys::data_dir().join("state.json");
+            let v = agent_start_core::pyjson::PyValue::Str(value.into());
+            if let Err(e) = agent_start_core::config_store::save_state(&state, &[(settings_ctl::THEME_KEY, v)]) {
+                let mut c = cc.borrow_mut();
+                (c.message, c.error) = (format!("Save failed: {e}"), true);
+            }
+            cc.borrow_mut().theme = i.max(0) as usize;
+            if let Some(ui) = ww.upgrade() {
+                ui.global::<Theme>().invoke_set_mode(i);
+                if ui.window().is_visible()
+                    && let Some(hwnd) = agent_start_system::singleton::own_window("Agent Start")
+                {
+                    style_frame(&ui, hwnd);
+                }
             }
             rd();
         });
@@ -1864,6 +1900,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // the pinned panels and the expanded look, as the Python app saved them (state.json pinned / stats_expanded)
     let state_path = agent_start_system::engine_sys::data_dir().join("state.json");
     let saved = agent_start_core::config_store::load_state(&state_path);
+    // Settings > Theme: Light or Dark fixed; System (the default) leaves the window following Windows
+    let theme = settings_ctl::theme_of(&saved);
+    if theme != 0 {
+        ui.global::<Theme>().invoke_set_mode(theme as i32);
+    }
     let pinned = Rc::new(RefCell::new(panels::pinned_of(&saved)));
     let show_pins = {
         let weak = ui.as_weak();
@@ -2341,16 +2382,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if ui.window().is_visible()
                 && let Some(hwnd) = agent_start_system::singleton::own_window("Agent Start")
             {
-                let theme = ui.global::<Theme>();
-                let dark = theme.get_dark();
+                let dark = ui.global::<Theme>().get_dark();
                 if frame_done != Some((hwnd, dark)) {
-                    let rgb = |c: Color| ((c.red() as u32) << 16) | ((c.green() as u32) << 8) | c.blue() as u32;
-                    agent_start_system::ui_prefs::style_frame(hwnd, agent_start_system::ui_prefs::Frame {
-                        dark,
-                        caption: rgb(theme.get_bg()),
-                        border: rgb(theme.get_border()),
-                        text: rgb(theme.get_text_2()),
-                    });
+                    style_frame(&ui, hwnd);
                     frame_done = Some((hwnd, dark));
                 } else {
                     agent_start_system::ui_prefs::no_maximize(hwnd);

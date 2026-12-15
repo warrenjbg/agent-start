@@ -1,12 +1,16 @@
 // Every colour, size and duration the windows use (docs/design.md, "Tokens"): one dark and one light set. No
-// literal colour anywhere else. The set follows the Windows app theme live: Slint's winit backend reads it and
-// updates Palette.color-scheme when the user switches (WM_SETTINGCHANGE), and the standard widgets follow the same
-// value. A picture test may set Palette.color-scheme itself (Theme.force-scheme).
+// literal colour anywhere else. By default the set follows the Windows app theme live: Slint's winit backend reads
+// it and updates Palette.color-scheme when the user switches (WM_SETTINGCHANGE), and the standard widgets follow the
+// same value. Settings > Theme can fix it to Light or Dark (Theme.set-mode); System again sets the scheme to
+// "unknown", with which the standard widgets follow Windows live again, and so does `dark` (through the palette's
+// background). A picture test may set Palette.color-scheme itself (Theme.force-scheme).
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
-    // unknown (no answer from Windows yet) counts as dark, the app's look before it followed the theme
-    out property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    // light or dark as set; "unknown" (System chosen again after Light or Dark) is whatever the standard widgets
+    // draw now, which follows Windows
+    out property <bool> dark: Palette.color-scheme == ColorScheme.unknown ? Palette.background != #FAFAFA
+        : Palette.color-scheme != ColorScheme.light;
     // Windows' "Animation effects" (SPI_GETCLIENTAREAANIMATION): off = state changes without motion
     in-out property <bool> motion: true;
 
@@ -107,7 +111,12 @@ export global Theme {
         return track;
     }
 
-    // a picture test's light / dark (the running app follows Windows)
+    // Settings > Theme: 0 follow Windows, 1 light, 2 dark
+    public function set-mode(mode: int) {
+        Palette.color-scheme = mode == 1 ? ColorScheme.light : mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    // a picture test's light / dark
     public function force-scheme(light: bool) {
         Palette.color-scheme = light ? ColorScheme.light : ColorScheme.dark;
     }

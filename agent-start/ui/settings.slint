@@ -41,6 +41,9 @@ export global SettingsData {
     in-out property <bool> running-busy;        // ... and its scan runs
     in-out property <[string]> running;
     in-out property <bool> tray;
+    // Theme: 0 System (follows Windows), 1 Light, 2 Dark
+    in-out property <int> theme-index;
+    callback theme-picked(int);
     in-out property <bool> updates-daily;
     in-out property <bool> updates-available;   // an installed build (only that checks GitHub)
     in-out property <string> version;
@@ -602,8 +605,14 @@ export component SettingsView inherits Rectangle {
                 if SettingsData.page == 0: VerticalLayout {
                     Group {
                         name: "General";
-                        SwitchRow {
+                        Choice {
                             line: false;
+                            label: "Theme";
+                            choices: ["System", "Light", "Dark"];
+                            index: SettingsData.theme-index;
+                            chosen(k) => { SettingsData.theme-picked(k); }
+                        }
+                        SwitchRow {
                             label: "Start with Windows";
                             hint: SettingsData.autostart-hint != "" ? SettingsData.autostart-hint : "In the tray, at sign-in";
                             checked: SettingsData.autostart;

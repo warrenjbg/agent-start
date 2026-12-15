@@ -19,7 +19,7 @@ which one, how much room is left" at a glance, follows the Windows light/dark se
 | Speeds | Inline rows: label left, recent history (7 bars) in the middle, number right |
 | Density | Comfortable |
 | Navigation | Bottom bar with icon + label: Overview, Models, History, Settings. One window with four views, instead of separate windows |
-| Theme | Follow the Windows app theme (light/dark), both designed, switching live |
+| Theme | Follow the Windows app theme (light/dark) by default, both designed, switching live; Settings > Theme can fix Light or Dark (state.json `theme`) |
 | Pins | Each stat can be pinned; unpinned stats fold into a "More stats" row at the bottom of Overview |
 
 Impeccable (impeccable.style) was used as the critique; it agreed with all of the above except the centered engine
@@ -123,8 +123,8 @@ Requests, Served); the bar chart (newest bar in the accent, the hovered day ligh
 page: requests, tokens in, speed, time served, GPU energy, tokens per Wh, its models as rows, and the "kept on this
 PC / GPU energy is the whole card" note at the bottom of that page only.
 
-**Settings** is a start page plus sub-pages, as Windows Settings: "General" with the everyday things (Start
-with Windows, Keep running in the tray, Tell me when a reply finishes), then "More settings": five rows, each
+**Settings** is a start page plus sub-pages, as Windows Settings: "General" with the everyday things (Theme:
+System / Light / Dark, Start with Windows, Keep running in the tray, Tell me when a reply finishes), then "More settings": five rows, each
 with a muted one-line summary and a chevron - Turning on (ask which apps to close, Protected apps as a page of its
 own with a remove × per row, "Add an app", "Add a running app", reopen closed apps, restart after a crash),
 Automatic actions (when a game starts, memory runs low, that app closes, idle; the programs that are not games),
