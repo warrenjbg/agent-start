@@ -507,7 +507,8 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
     // the fit badge under the name while off, in its four words
     for (k, (label, tone)) in [("fits", ("Fits in RAM", 0)), ("short", ("Needs ~4.0 GB more (close apps)", 1)),
-                               ("ssd", ("Will read from SSD", 1)), ("unknown", ("Size unknown until first start", 2))]
+                               ("ssd", ("Will read from SSD", 1)), ("unknown", ("Size unknown until first start", 2)),
+                               ("maybe", ("May need SSD mode", 1))]
     {
         ui.set_fit_badge(label.into());
         ui.set_fit_tone(tone);
