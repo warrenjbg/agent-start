@@ -1445,7 +1445,14 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    ui.show()?;
+    // --tray (Start with Windows): start hidden in the tray; with the tray switched off, start minimised instead
+    // (there would be no way back to a hidden window), as in Python
+    if !tray_start || !tray_on.get() {
+        ui.show()?;
+        if tray_start {
+            ui.window().set_minimized(true);
+        }
+    }
     let res = slint::run_event_loop_until_quit();
     ctl.borrow_mut().final_flush(); // the last minute of serving time and energy into usage.json
     res
