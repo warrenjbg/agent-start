@@ -1351,3 +1351,18 @@ fn a_game_stop_drops_an_exit_waiting_for_the_reply() {
     c.request_exit();
     assert!(c.exit_ask, "Exit works again: no exit left hanging");
 }
+
+#[test]
+fn a_corrupt_config_is_moved_aside_and_reset_and_a_missing_one_gets_the_defaults() {
+    let h = home(None);
+    std::fs::write(h.join("config.json"), b"{\"backend\": \"strata\", oops").unwrap();
+    let note = super::check_config(&h).expect("the user is told");
+    assert!(note.contains("config.bad.json"), "{note}");
+    assert_eq!(std::fs::read(h.join("config.bad.json")).unwrap(), b"{\"backend\": \"strata\", oops", "kept as it was");
+    let fresh = agent_start_core::config_store::load_config(&h.join("config.json")).expect("readable again");
+    assert_eq!(fresh.to_serde()["backend"], "strata");
+    assert!(super::check_config(&h).is_none(), "a good file is left alone");
+    std::fs::remove_file(h.join("config.json")).unwrap();
+    assert!(super::check_config(&h).is_none());
+    assert!(h.join("config.json").is_file(), "the defaults are written");
+}

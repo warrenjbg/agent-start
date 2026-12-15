@@ -405,8 +405,12 @@ impl EngineCtl {
     /// Reads <data folder>\config.json (AGENT_START_HOME, else %APPDATA%\AgentStart). Without one the button stays
     /// off and says why: nothing is guessed.
     pub fn new() -> Self {
+        let reset = check_config(&data_dir());
         let mut me = Self::with(data_dir(), Arc::new(WinPc));
         me.fit_precheck_on = true; // the real app runs the GPU-fit pre-check before a llama.cpp start
+        if let Some(n) = reset {
+            me.note = Some(n);
+        }
         me
     }
 
@@ -2027,6 +2031,35 @@ fn memory_need_gib(cfg: &serde_json::Value) -> Option<f64> {
     f.read_to_end(&mut raw).ok()?;
     let cut = raw.len() as u64 == MAX && size > MAX;
     agent_start_core::engine_log::learned_arena_gib(&agent_start_core::engine_log::tail_text(&raw, cut))
+}
+
+/// main._check_config: a config.json that cannot be read as settings (not UTF-8, not JSON, not an object) is moved
+/// to config.bad.json and fresh default settings are written, and the user is told where the old file went; a
+/// missing one gets the defaults (config_store.ensure_data_dir). Only this app's own files are touched. A file that
+/// could not be read for another reason (locked, no permission) is left alone: the window says why it cannot start.
+pub fn check_config(home: &Path) -> Option<String> {
+    use config_store::ConfigError;
+    let path = home.join("config.json");
+    if !path.exists() {
+        let _ = std::fs::create_dir_all(home);
+        return config_store::save_config(&config_store::defaults(), &path)
+            .err()
+            .map(|e| format!("Settings could not be created ({}): {e}", path.display()));
+    }
+    match config_store::load_config(&path) {
+        Ok(_) | Err(ConfigError::Io(_)) => None,
+        Err(first) => {
+            let bad = home.join("config.bad.json");
+            if let Err(e) = std::fs::rename(&path, &bad) {
+                return Some(format!("Your settings file cannot be read ({first:?}) and could not be moved aside: {e}"));
+            }
+            match config_store::save_config(&config_store::defaults(), &path) {
+                Ok(()) => Some(format!("Your settings file could not be read and was reset · the old file is {}",
+                                       bad.display())),
+                Err(e) => Some(format!("Your settings file could not be read and not reset: {e}")),
+            }
+        }
+    }
 }
 
 fn plural(n: usize) -> &'static str {
