@@ -395,5 +395,63 @@ pub fn context_from_engine(used: f64, window: f64, split: Option<(f64, f64)>, re
     }
 }
 
+/// What the Context section shows while the engine serves (the window is known): the tokens held, the window, the
+/// prompt / replies split where the engine reports it, and whether this is the last request's figure rather than a
+/// request running now (the section's small "last request" label).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextNow {
+    pub used: f64,
+    pub window: f64,
+    pub split: Option<(f64, f64)>,
+    pub last: bool,
+}
+
+/// The Context section's memory across polls, so the section stays the whole time the engine serves: "0 of 1M"
+/// before the first request, the last request's figure between requests, after a failed poll and after Strata
+/// unloads the model when idle (its next request loads it again; the metrics then name no window or requests).
+/// `reset` when the engine stops: the next run starts empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ContextKeep {
+    window: Option<f64>,
+    last: Option<(f64, Option<(f64, f64)>)>,
+}
+
+impl ContextKeep {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// One poll's figures: `used` (None: no request seen in this poll), `window` (None: not reported), the split,
+    /// and `running`: a request is being read or answered right now. None while no window is known at all (an
+    /// engine that reports none, llama.cpp: no section).
+    pub fn update(
+        &mut self,
+        used: Option<f64>,
+        window: Option<f64>,
+        split: Option<(f64, f64)>,
+        running: bool,
+    ) -> Option<ContextNow> {
+        let ok = |v: f64| v.is_finite() && v >= 0.0;
+        if let Some(w) = window.filter(|w| w.is_finite() && *w > 0.0) {
+            if self.window.is_some_and(|old| old != w) {
+                self.last = None; // another model's window: the old figure is not this model's
+            }
+            self.window = Some(w);
+        }
+        let window = self.window?;
+        let split = split.filter(|(p, r)| ok(*p) && ok(*r));
+        match used.filter(|u| ok(*u)) {
+            Some(u) => {
+                self.last = Some((u, split));
+                Some(ContextNow { used: u, window, split, last: !running })
+            }
+            None => match self.last {
+                Some((u, split)) => Some(ContextNow { used: u, window, split, last: true }),
+                None => Some(ContextNow { used: 0.0, window, split: None, last: false }),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

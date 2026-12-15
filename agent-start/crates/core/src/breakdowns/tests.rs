@@ -288,3 +288,36 @@ fn headers_say_used_of_total() {
     assert_eq!(used_of_total(-1.0, 16384.0, false), "0.0 of 16 GB");
     assert_eq!(used_of_total(20000.0, 16384.0, false), "16.0 of 16 GB");
 }
+
+#[test]
+fn context_stays_while_serving() {
+    const M: f64 = 1024.0 * 1024.0;
+    let mut k = ContextKeep::default();
+    // no window known yet (llama.cpp, or before the first poll): no section
+    assert_eq!(k.update(None, None, None, false), None);
+    // Strata serving, before the first request: "0 of 1M", an empty bar, no label
+    let now = k.update(None, Some(M), None, false).unwrap();
+    assert_eq!(now, ContextNow { used: 0.0, window: M, split: None, last: false });
+    let v = context_from_engine(now.used, now.window, now.split, "");
+    assert_eq!(labels(&v.bar), ["Free"], "the bar is empty");
+    // a request runs: live, no label
+    let now = k.update(Some(240_000.0), Some(M), Some((200_000.0, 40_000.0)), true).unwrap();
+    assert_eq!((now.used, now.last), (240_000.0, false));
+    // it finished: the same figure, labelled "last request"
+    assert!(k.update(Some(240_000.0), Some(M), Some((200_000.0, 40_000.0)), false).unwrap().last);
+    // Strata unloaded the model when idle ("model unloaded; the next request loads it again"): the metrics name
+    // no window and no requests; a failed poll says nothing either: the last figure stays, labelled
+    for _ in 0..2 {
+        let now = k.update(None, None, None, false).unwrap();
+        assert_eq!(now, ContextNow { used: 240_000.0, window: M, split: Some((200_000.0, 40_000.0)), last: true });
+    }
+    // another model (a different window): the old figure is not shown for it
+    let now = k.update(None, Some(131_072.0), None, false).unwrap();
+    assert_eq!((now.used, now.window, now.last), (0.0, 131_072.0, false));
+    // turned off: the next run starts empty
+    k.reset();
+    assert_eq!(k.update(None, None, None, false), None);
+    // junk is not remembered
+    k.update(Some(5.0), Some(100.0), None, false);
+    assert_eq!(k.update(Some(f64::NAN), Some(f64::INFINITY), Some((-1.0, 2.0)), true).unwrap().used, 5.0);
+}

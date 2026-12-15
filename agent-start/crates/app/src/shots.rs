@@ -483,6 +483,16 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     shoot(win, &ui, 330, 900, &dir.join(format!("ctx-engine-open-{t}.bmp")));
     ui.set_ctx_open(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("ctx-engine-collapsed-{t}.bmp")));
+    // between requests and after Strata's idle unload: the last request's figure, labelled
+    ui.set_ctx_note("last request".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("ctx-last-request-{t}.bmp")));
+    // serving, before the first request: an empty bar
+    ui.set_ctx_note("".into());
+    ui.set_ctx_number("0 of 1M".into());
+    breakdown_view::show_context(&ui, &breakdowns::context_from_engine(0.0, 1_048_576.0, None, ""));
+    shoot(win, &ui, 330, 900, &dir.join(format!("ctx-empty-{t}.bmp")));
+    ui.set_ctx_number("96K of 128K".into());
+    engine_context(&ui, true);
     // RAM: many apps, then a quiet PC with the engine off
     ui.set_pin_context(false);
     ui.set_ram_open(true);

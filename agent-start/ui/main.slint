@@ -255,6 +255,7 @@ component VramSection inherits Section {
 
 component ContextSection inherits Section {
     in property <string> number;
+    in property <string> note;       // "last request": the figure is not a request running now
     in property <int> tone;          // 0 normal, 1 nearly full (warn), 2 full (danger)
     in property <[Seg]> segs;        // the window by category (Hermes) or prompt / replies (the engine), then free
     in property <[SegRow]> legend;   // collapsed: the biggest one or two slices as swatches
@@ -272,6 +273,12 @@ component ContextSection inherits Section {
         FoldLabel {
             label: "Context";
             open <=> root.open;
+        }
+        if root.note != "": Text {
+            text: root.note;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            vertical-alignment: center;
         }
         Text {
             text: root.number;
@@ -549,8 +556,9 @@ export component AppWindow inherits Window {
     in property <[SegRow]> vram-rows;
     in property <string> vram-caption;
     in-out property <bool> vram-open;
-    in property <bool> ctx-shown;        // the engine reports its context (serving, the last poll answered)
+    in property <bool> ctx-shown;        // the engine reports a context window (serving, the whole time)
     in property <string> ctx-number;
+    in property <string> ctx-note;       // "last request" between requests / after an idle unload
     in property <int> ctx-tone;
     in property <[Seg]> ctx-segs;
     in property <[SegRow]> ctx-legend;
@@ -1089,7 +1097,8 @@ export component AppWindow inherits Window {
             }
             if root.serving && root.ctx-shown && root.pin-context: ContextSection {
                 line: root.pin-memory || root.pin-vram;
-                number: root.ctx-number; tone: root.ctx-tone; segs: root.ctx-segs; legend: root.ctx-legend;
+                number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone; segs: root.ctx-segs;
+                legend: root.ctx-legend;
                 rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source; files: root.ctx-files;
                 open <=> root.ctx-open; files-open <=> root.ctx-files-open;
                 pinned: true;
@@ -1183,7 +1192,8 @@ export component AppWindow inherits Window {
                     }
                     if root.serving && root.ctx-shown && !root.pin-context: ContextSection {
                         line: !root.pin-memory || !root.pin-vram;
-                        number: root.ctx-number; tone: root.ctx-tone; segs: root.ctx-segs; legend: root.ctx-legend;
+                        number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone; segs: root.ctx-segs;
+                        legend: root.ctx-legend;
                         rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source; files: root.ctx-files;
                         open <=> root.ctx-open; files-open <=> root.ctx-files-open;
                         toggle-pin => { root.toggle-pin("context"); }

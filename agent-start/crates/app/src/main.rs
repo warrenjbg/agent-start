@@ -30,7 +30,7 @@ use engine_ctl::{EngineCtl, Ui};
 
 use agent_start_core::breakdowns::{self, VramInputs};
 use agent_start_core::ram_breakdown::{self, RamScan};
-use agent_start_core::metrics_store::{activity_texts, context_visible};
+use agent_start_core::metrics_store::activity_texts;
 use agent_start_core::text_util::{ContextLevel, context_level, fmt_tokens, gb, short};
 use agent_start_core::vram_sampler::{self, VramSampler};
 use agent_start_system::{Memory, Nvml, ProcessTable, WinMemory, WinProcessTable};
@@ -236,31 +236,44 @@ fn uptime(mins: u64) -> String {
     }
 }
 
-/// The Context section's figures (serving, and only while the last poll answered).
+/// The Context section's figures (serving: the whole time, from before the first request on).
 struct ContextFigures {
     number: String,
     /// 0 normal, 1 nearly full, 2 full
     tone: i32,
     /// the window split as the engine reports it (core::breakdowns::context_from_engine)
     view: breakdowns::ContextView,
+    /// "last request" when the figure is not a request running now (between requests, after an idle unload)
+    note: &'static str,
 }
 
 /// The context held (an estimate: the largest recent prompt + reply). Strata reports the prompt and the reply
-/// apart, so it is shown as two segments; llama.cpp reports no context figure at all (no section).
-fn context_figures(c: &EngineCtl) -> Option<ContextFigures> {
-    let (used, window) = c.metrics.context_readout().filter(|_| context_visible(Some("ACTIVE"), c.metrics_fails))?;
-    let tone = match context_level(Some(used as f64 / window as f64)) {
+/// apart, so it is shown as two segments; llama.cpp reports no context figure at all (no section). `keep`
+/// remembers the last figure across polls (core::breakdowns::ContextKeep): "0 of 1M" before the first request,
+/// the last request's figure between requests, after a failed poll and after Strata unloads the model when idle.
+fn context_figures(c: &EngineCtl, keep: &mut breakdowns::ContextKeep) -> Option<ContextFigures> {
+    if c.ui != Ui::Serving {
+        keep.reset();
+        return None;
+    }
+    // a failed poll says nothing new: the last figure stays
+    let ok = c.metrics_fails == 0;
+    let used = c.metrics.context_readout().filter(|_| ok).map(|(u, _)| u as f64);
+    let window = c.metrics.context_window.filter(|_| ok).map(|w| w as f64);
+    let split = c.metrics.context_split().filter(|_| ok).map(|(p, r)| (p as f64, r as f64));
+    let running = ok && c.metrics.activity().is_some_and(|a| matches!(a.kind, "reading" | "generating"));
+    let now = keep.update(used, window, split, running)?;
+    let tone = match context_level(Some(now.used / now.window)) {
         ContextLevel::Amber => 1,
         ContextLevel::Red => 2,
         ContextLevel::Normal => 0,
     };
-    let tok = |n: i64| fmt_tokens(Some(n as f64));
-    let number = format!("{} of {}", tok(used), tok(window));
+    let tok = |n: f64| fmt_tokens(Some(n));
+    let number = format!("{} of {}", tok(now.used), tok(now.window));
     // Hermes' split by category needs a client this app does not have yet (see breakdowns::parse_hermes): the
     // engine's own figures, labelled as such
-    let split = c.metrics.context_split().map(|(p, r)| (p as f64, r as f64));
-    let view = breakdowns::context_from_engine(used as f64, window as f64, split, "");
-    Some(ContextFigures { number, tone, view })
+    let view = breakdowns::context_from_engine(now.used, now.window, now.split, "");
+    Some(ContextFigures { number, tone, view, note: if now.last { "last request" } else { "" } })
 }
 
 /// The message line above Memory, given the "closed last time" card's text (None: no card). The card says which
@@ -2215,6 +2228,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let cur_model = cur_model.clone();
         let ctl = ctl.clone();
         let mut last_scan_ask: Option<Instant> = None;
+        // the Context section's last figure, kept across polls while the engine serves
+        let mut ctx_keep = breakdowns::ContextKeep::default();
         // the frame's colours were applied to this window in this theme
         let mut frame_done: Option<(isize, bool)> = None;
         let updates = updates.clone();
@@ -2429,17 +2444,19 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_warning(warning.into());
             ui.set_state_title(title.into());
             ui.set_state_tone(tone);
+            let ctx = context_figures(&c, &mut ctx_keep);
             {
-                let ctx = context_figures(&c).map(|f| f.number);
+                let ctx = ctx.as_ref().map(|f| f.number.as_str());
                 let (toggle, enabled) = tray_toggle(&c);
-                *tray_look_t.borrow_mut() = TrayLook { tone, tip: tray_tip(title, &detail, ctx.as_deref()), toggle, enabled };
+                *tray_look_t.borrow_mut() = TrayLook { tone, tip: tray_tip(title, &detail, ctx), toggle, enabled };
             }
             ui.set_status_detail(detail.into());
             ui.set_serving(c.ui == Ui::Serving);
-            match context_figures(&c) {
+            match ctx {
                 Some(f) => {
                     ui.set_ctx_shown(true);
                     ui.set_ctx_number(f.number.into());
+                    ui.set_ctx_note(f.note.into());
                     ui.set_ctx_tone(f.tone);
                     breakdown_view::show_context(&ui, &f.view);
                 }
