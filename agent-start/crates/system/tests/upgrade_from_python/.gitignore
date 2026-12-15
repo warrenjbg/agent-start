@@ -1,0 +1,5 @@
+# the repository ignores data files by these names (a run from source writes them next to the code); these are
+# test fixtures
+!config.json
+!state.json
+!usage.json

@@ -1,0 +1,33 @@
+{
+  "tray_hint_shown": true,
+  "last_cold_load_s": 23.4,
+  "stats_expanded": true,
+  "detail_open": false,
+  "ram_list_open": true,
+  "pinned": [
+    "speed",
+    "ram"
+  ],
+  "update_check": true,
+  "update_checked_at": 1796900399.5,
+  "game_action": "off",
+  "memory_action": "ask",
+  "resume_action": "on",
+  "idle_off_min": 30,
+  "hermes_alias": true,
+  "tray_enabled": true,
+  "reopen_after": "ask",
+  "reopen": {
+    "saved_at": 1796903879.75,
+    "records": [
+      {
+        "exe": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+        "args": [
+          "-new-window"
+        ],
+        "cwd": "C:\\Program Files\\Mozilla Firefox",
+        "title": "Firefox — Mozilla"
+      }
+    ]
+  }
+}

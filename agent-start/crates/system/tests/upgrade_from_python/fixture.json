@@ -1,0 +1,19 @@
+{
+  "today": "2026-12-10",
+  "after_day": "2026-12-10",
+  "after_model": "Qwen3-30B-A3B-Instruct-2507-Q4_K_M",
+  "after_served_s": 60.0,
+  "days": [
+    "2026-12-08",
+    "2026-12-09",
+    "2026-12-10"
+  ],
+  "config_after": {
+    "model_name": "mistral-small-3.2-24b-instruct-ünïcode-Q5_K_M",
+    "port": 8081
+  },
+  "state_after": {
+    "idle_off_min": 0,
+    "models_dir": "D:\\Models (GGUF)"
+  }
+}
