@@ -340,6 +340,7 @@ fn install_downloads_verifies_waits_for_a_quiet_moment_then_releases_launches_an
         format!("/LOG={log_path}"),
     ]]);
     assert!(r.u.sched.installing);
+    assert!(r.u.installing_flag.get(), "the engine controller is told: no Turn on / off until the exit");
     assert_eq!(r.u.action(), UpdateAction::None);
     assert_eq!(r.u.line(), "Installing update · Agent Start restarts in a moment");
     assert_eq!(r.u.sched.check_now(), CheckNow::Busy);
@@ -390,6 +391,7 @@ fn an_installer_that_does_not_start_takes_the_mutex_back_and_the_app_stays() {
     assert_eq!(r.log(), ["save:update_pending:set", "release", "launch", "acquire", "save:update_pending:null"]);
     assert!(!r.log().iter().any(|e| e.starts_with("exit")), "no exit after a failed start");
     assert!(!r.u.sched.installing);
+    assert!(!r.u.installing_flag.get(), "the app stays: the engine controller is not blocked");
     assert!(r.u.line().starts_with("Update failed · could not start installer"), "{}", r.u.line());
     assert_eq!(r.u.action(), UpdateAction::Install);
 }

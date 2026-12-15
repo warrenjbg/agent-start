@@ -24,7 +24,7 @@ use agent_start_system::sweep::CloseResult;
 use agent_start_system::toasts::OnAction;
 use serde_json::{Value, json};
 
-use super::{ConfigWrite, EngineCtl, Ev, Pc, Supervisor, Ui};
+use super::{ConfigWrite, EngineCtl, Ev, INSTALLING_NOTE, Pc, Supervisor, Ui};
 use crate::watchers::{WatchEv, WatchProbe, Watchers};
 
 const SRV: &str = r"C:\llama\llama-server.exe";
@@ -675,6 +675,54 @@ fn a_failed_start_goes_back_to_off_with_its_reason() {
     pc.sup().fire_failed("llama-server.exe ended (exit code 1)");
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
     assert_eq!(c.note.as_deref(), Some("llama-server.exe ended (exit code 1)"));
+}
+
+#[test]
+fn nothing_turns_the_engine_on_or_off_once_the_update_installer_has_started() {
+    // off: the button does not start it, and a "game closed" turn-on does not either
+    let (mut c, pc, _h) = ctl(Some(json!({"resume_action": "on"})));
+    c.update_installing.set(true);
+    c.toggle();
+    std::thread::sleep(Duration::from_millis(50));
+    c.drain();
+    assert_eq!(c.ui, Ui::Idle);
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "not started");
+    assert_eq!(c.note.as_deref(), Some(INSTALLING_NOTE));
+    let target = target_for_game(&game("Big Game"), &[], 1000.0, r"C:\cwd");
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Closed(target, 30.0)).is_ok()));
+    std::thread::sleep(Duration::from_millis(50));
+    c.drain();
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "a closing game does not start it either");
+    assert!(c.apply_config(model_write(MODEL_B), "b".into()).is_err(), "no model switch");
+
+    // serving: neither the button nor the game toast's "Turn off" button stops it
+    let (mut c, pc, _h) = ctl(Some(json!({"game_action": "ask"})));
+    serve(&mut c, &pc);
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Game(game("Big Game"))).is_ok()));
+    c.drain();
+    c.update_installing.set(true);
+    c.toggle();
+    pc.click("Game started", ToastAction::GameOff);
+    c.drain();
+    assert_eq!(c.ui, Ui::Serving);
+    assert_eq!(pc.sup().stop_count(), 0, "not stopped");
+
+    // ... nor a game that starts (game_action "off")
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.update_installing.set(true);
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Game(game("Big Game"))).is_ok()));
+    std::thread::sleep(Duration::from_millis(50));
+    c.drain();
+    assert_eq!(c.ui, Ui::Serving);
+    assert_eq!(pc.sup().stop_count(), 0, "not stopped for the game");
+
+    // ... nor a game stop that was already waiting for the reply, nor the idle time running out
+    c.game_stop = Some(("Big Game".into(), "game".into()));
+    c.check_game_stop(); // what the status ticks do while a game stop waits
+    c.idle_off();
+    assert_eq!(c.ui, Ui::Serving);
+    assert_eq!(pc.sup().stop_count(), 0, "not stopped by a waiting game stop or the idle watch");
 }
 
 #[test]

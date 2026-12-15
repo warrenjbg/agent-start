@@ -2,8 +2,10 @@
 //! Turn on / Turn off button. Start, stop and status run on worker threads; their results come back to the UI thread
 //! as [`Ev`] through a channel the window drains. Nothing here talks to a port or ends a process itself.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -225,6 +227,9 @@ pub enum Ui {
     Stopping,
 }
 
+/// Turn on / off while the update's installer has started (main.turn_on's note while updating).
+pub const INSTALLING_NOTE: &str = "Installing an update · try again after the restart";
+
 pub struct EngineCtl {
     mgr: Option<Arc<dyn Supervisor>>,
     /// the data folder (config.json, state.json, usage.json) and what the controller does to the PC
@@ -234,6 +239,9 @@ pub struct EngineCtl {
     pub ui: Ui,
     /// one line for the user (an error, "busy", a refused stop); cleared by the next action
     pub note: Option<String>,
+    /// set by the update controller once the installer has started (the app exits a moment later): from then on
+    /// nothing turns the engine on or off, neither the button nor the watchers
+    pub update_installing: Rc<Cell<bool>>,
     pub model: Option<String>,
     pub engine_mb: f64,
     pub name: String,
@@ -373,6 +381,7 @@ impl EngineCtl {
             setup_error,
             ui: Ui::Idle,
             note: None,
+            update_installing: Rc::default(),
             model: None,
             engine_mb: 0.0,
             name,
@@ -785,6 +794,9 @@ impl EngineCtl {
     /// The model picker's choice. Off: saved now. Serving: the engine is turned off (the normal, safe stop), then
     /// the choice is saved and the new model started; a running reply keeps the old model. Busy states: refused.
     pub fn apply_config(&mut self, write: ConfigWrite, label: String) -> Result<(), String> {
+        if self.update_installing.get() {
+            return Err(INSTALLING_NOTE.into());
+        }
         if let Some((game, _)) = &self.game_stop {
             return Err(format!("{} is waiting to turn off for {game} · switch after that", self.name));
         }
@@ -818,6 +830,9 @@ impl EngineCtl {
 
     /// The picker's engine choice: only while off (a running engine is never left without its supervisor).
     pub fn switch_engine(&mut self, write: ConfigWrite, name: &str) -> Result<(), String> {
+        if self.update_installing.get() {
+            return Err(INSTALLING_NOTE.into());
+        }
         if self.ui != Ui::Idle {
             return Err(format!("Turn {} off first to change the engine", self.name));
         }
@@ -936,6 +951,10 @@ impl EngineCtl {
 
     /// Turn on / Turn off. A stop the engine refused as busy is forced by a second click within 30 s.
     pub fn toggle(&mut self) {
+        if self.update_installing.get() {
+            self.note = Some(INSTALLING_NOTE.into());
+            return; // the installer runs and the app exits in a moment: nothing starts or stops now
+        }
         let Some(m) = self.mgr.clone() else { return };
         match self.ui {
             Ui::Idle => self.begin_turn_on(),
@@ -1341,6 +1360,9 @@ impl EngineCtl {
     /// The game / memory stop itself: the normal Turn off (not forced). The game is not covered by apps started
     /// again: the closed apps stay closed this time.
     fn run_game_stop(&mut self) {
+        if self.update_installing.get() {
+            return; // the installer runs and the app exits in a moment
+        }
         let Some((title, reason)) = self.game_stop.take() else { return };
         self.game_idle_since = None;
         let Some(m) = self.mgr.clone() else { return };
@@ -1437,7 +1459,7 @@ impl WatchHost for EngineCtl {
     }
 
     fn blocked(&self) -> bool {
-        self.sweep.is_some()
+        self.sweep.is_some() || self.update_installing.get()
     }
 
     fn engine_name(&self) -> String {
@@ -1548,7 +1570,9 @@ impl EngineCtl {
     /// at the PC, so the apps closed for the engine are not started again by this stop.
     fn idle_off(&mut self) {
         let running = self.metrics.activity().is_some();
-        if self.ui != Ui::Serving || self.metrics_fails != 0 || running || self.sweep.is_some() {
+        if self.ui != Ui::Serving || self.metrics_fails != 0 || running || self.sweep.is_some()
+            || self.update_installing.get()
+        {
             return;
         }
         let Some(m) = self.mgr.clone() else { return };

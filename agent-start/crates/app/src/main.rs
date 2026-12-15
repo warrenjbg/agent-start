@@ -1211,7 +1211,8 @@ fn main() -> Result<(), slint::PlatformError> {
             );
         })
     };
-    let updates = Rc::new(RefCell::new(update_ctl::UpdateCtl::new(singleton.clone())));
+    let installing = ctl.borrow().update_installing.clone();
+    let updates = Rc::new(RefCell::new(update_ctl::UpdateCtl::new(singleton.clone(), installing)));
     ui.on_update_action_clicked({
         let (updates, ctl) = (updates.clone(), ctl.clone());
         move || update_clicked(&updates, &ctl.borrow())

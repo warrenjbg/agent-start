@@ -17,7 +17,7 @@
 //! Not wired yet: the yes/no question before the download (the click is the choice), the toast, the clean-up of old
 //! installers and the "Updated to" line after a restart.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -110,6 +110,9 @@ pub struct UpdateCtl {
     ready: Option<(PathBuf, UpdateInfo, PathBuf)>,
     /// the install path's line (progress, failure, "Installing"); "" while none
     install_text: String,
+    /// shared with the engine controller: set once the installer has started, so nothing turns the engine on or
+    /// off in the moment before the app exits
+    installing_flag: Rc<Cell<bool>>,
 }
 
 /// An installed build: Inno Setup put its uninstaller next to the exe. Debug builds never count, and neither does a
@@ -237,13 +240,16 @@ fn github_check(tx: Sender<CheckResult>, version: String) -> bool {
 
 impl UpdateCtl {
     /// The schedule as state.json left it; its changes go back there.
-    pub fn new(singleton: Rc<RefCell<Option<Instance>>>) -> UpdateCtl {
+    /// `installing`: the engine controller's flag, set once the installer has started.
+    pub fn new(singleton: Rc<RefCell<Option<Instance>>>, installing: Rc<Cell<bool>>) -> UpdateCtl {
         let path = agent_start_system::engine_sys::data_dir().join("state.json");
         let state = agent_start_core::config_store::load_state(&path);
         let save: SaveState = Box::new(move |k, v| {
             let _ = agent_start_core::config_store::save_state(&path, &[(k, v)]);
         });
-        Self::with(&state, installed(), save, Box::new(github_check), InstallHost::real(singleton))
+        let mut u = Self::with(&state, installed(), save, Box::new(github_check), InstallHost::real(singleton));
+        u.installing_flag = installing;
+        u
     }
 
     pub fn with(state: &PyValue, available: bool, save: SaveState, checker: Checker, host: InstallHost) -> UpdateCtl {
@@ -269,6 +275,7 @@ impl UpdateCtl {
             stop: None,
             ready: None,
             install_text: String::new(),
+            installing_flag: Rc::default(),
         }
     }
 
@@ -434,6 +441,7 @@ impl UpdateCtl {
             }
             Ok(()) => {
                 self.sched.installing = true;
+                self.installing_flag.set(true); // no Turn on / off, no watcher action until the exit
                 self.install_text = "Installing update · Agent Start restarts in a moment".into();
                 (self.host.exit_later)(EXIT_AFTER_LAUNCH_MS); // the engine (if running) keeps running
             }
