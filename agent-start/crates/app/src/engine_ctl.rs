@@ -140,6 +140,22 @@ pub struct EngineCtl {
     pending_switch: Option<(ConfigWrite, String)>,
     /// the start after a switch adds to the apps closed for the old model (they stay closed, as in Python)
     keep_records: bool,
+    /// Settings changed config.json while the engine ran: reload once it is off
+    reload_when_idle: bool,
+    /// the game / app a stop was made for, while its closing is watched (re-armed after a reload)
+    resume_title: Option<String>,
+}
+
+/// The Behaviour rows' values (Settings).
+pub struct Behaviour {
+    pub game_action: &'static str,
+    pub memory_action: &'static str,
+    pub resume_action: &'static str,
+    pub idle_minutes: i64,
+    pub reopen_after: bool,
+    pub alias: bool,
+    pub alias_supported: bool,
+    pub engine: String,
 }
 
 /// One change to config.json (a model or engine choice), applied inside config_store's locked read-modify-write.
@@ -201,7 +217,7 @@ impl EngineCtl {
             verified: Arc::new(AtomicBool::new(false)),
             sweep: None,
             records: Vec::new(),
-            reopen_after: true,
+            reopen_after: saved.get("reopen_after").and_then(serde_json::Value::as_bool).unwrap_or(true),
             relaunched: Arc::new(Mutex::new(Vec::new())),
             cfg: cfg_copy,
             idle_minutes: idle_choice(&home.join("state.json")),
@@ -222,6 +238,8 @@ impl EngineCtl {
             generation: Arc::new(AtomicU64::new(0)),
             pending_switch: None,
             keep_records: false,
+            reload_when_idle: false,
+            resume_title: None,
         }
     }
 
@@ -497,6 +515,10 @@ impl EngineCtl {
             let w = Watchers::start(Arc::new(self.cfg.clone()), m.clone(), wtx, self.t0);
             self.watch.watchers = Some(Box::new(w));
             self.watch_rx = Some(wrx);
+            // a game the engine was turned off for is still watched for closing (the old watcher thread ended)
+            if let Some(t) = self.resume_title.clone() {
+                self.watch.arm_resume(Some(&t));
+            }
         }
         self.metrics = MetricsStore::new(MAX_REQUESTS);
         self.metrics_fails = 0;
@@ -568,6 +590,62 @@ impl EngineCtl {
             Ok(())
         } else {
             Err(self.note.clone().unwrap_or_default())
+        }
+    }
+
+    /// The Behaviour choices as they are now (for the Settings window).
+    pub fn behaviour(&self) -> Behaviour {
+        Behaviour {
+            game_action: self.watch.game_action,
+            memory_action: self.watch.mem_action,
+            resume_action: self.watch.resume_action,
+            idle_minutes: self.idle_minutes,
+            reopen_after: self.reopen_after,
+            alias: self.alias.pref,
+            alias_supported: self.mgr.as_ref().is_some_and(|m| m.engine().id() == "llama_cpp"),
+            engine: self.name.clone(),
+        }
+    }
+
+    /// Settings: one Behaviour choice, applied now and saved to state.json (watch_controller's own setters for the
+    /// three app choices). `what`: games / memory / resume (an action id) or idle (minutes as text).
+    pub fn set_choice(&mut self, what: &str, value: &str) {
+        match what {
+            "games" => self.with_watch(|w, h| w.set_game_action(h, value)),
+            "memory" => self.with_watch(|w, h| w.set_memory_action(h, value)),
+            "resume" => self.with_watch(|w, h| w.set_resume_action(h, value)),
+            "idle" => {
+                self.idle_minutes = idle_watch::parse(&serde_json::Value::from(value.parse::<i64>().unwrap_or(0)));
+                self.idle.reset(); // counts from now
+                self.save_state(idle_watch::STATE_KEY, serde_json::Value::from(self.idle_minutes));
+            }
+            _ => {}
+        }
+    }
+
+    /// Settings: reopen the apps closed for the engine after Turn off (main.set_reopen_pref).
+    pub fn set_reopen_after(&mut self, on: bool) {
+        self.reopen_after = on;
+        self.save_state("reopen_after", serde_json::Value::Bool(on));
+    }
+
+    /// Settings: keep Hermes' alias in step (AliasController.set_pref); on while serving brings it in step now.
+    pub fn set_alias(&mut self, on: bool) {
+        self.alias.set_pref(on);
+        self.save_state("hermes_alias", serde_json::Value::Bool(on));
+        if on {
+            self.alias_check();
+        }
+    }
+
+    /// Settings saved a change to config.json that the supervisor reads (protected apps, not-a-game, the engine's
+    /// files): the copy the watchers and the next start use is read again. While the engine runs, the supervisor is
+    /// kept and the change applies after Turn off.
+    pub fn config_changed(&mut self) {
+        if self.ui == Ui::Idle {
+            self.reload();
+        } else {
+            self.reload_when_idle = true;
         }
     }
 
@@ -701,6 +779,7 @@ impl EngineCtl {
                         let stopped_for = stop_game.as_ref().map(|g| g.0.as_str());
                         let cause = if r.cancelled_start { cancel_game.as_deref() } else { stopped_for };
                         self.watch.arm_resume(cause);
+                        self.resume_title = cause.map(str::to_string);
                         self.ui = Ui::Idle;
                         self.loaded = None;
                         let switch = self.pending_switch.take();
@@ -784,6 +863,9 @@ impl EngineCtl {
             }
         }
         self.drain_watch();
+        if self.ui == Ui::Idle && std::mem::take(&mut self.reload_when_idle) {
+            self.reload();
+        }
     }
 
     /// What the watchers found, then arm / disarm them for the state now and deliver what was held back (main's
@@ -800,7 +882,10 @@ impl EngineCtl {
                     let (title, ram, why) = (r.title.clone(), r.ram_mb, r.why());
                     w.on_memory_app(h, &title, ram, &why, Some(Src::App(r)));
                 }
-                WatchEv::Closed(t, _secs) => w.on_resume_closed(h, &t),
+                WatchEv::Closed(t, _secs) => {
+                    h.resume_title = None; // it fired: a reload must not watch for it again
+                    w.on_resume_closed(h, &t)
+                }
             });
         }
         if self.ui != Ui::Serving {
@@ -860,6 +945,7 @@ impl EngineCtl {
 
     /// A start (ours, or an engine found running): a new serving session for the alerts.
     fn new_start(&mut self) {
+        self.resume_title = None; // the new session cancels the watch for a closing game (watch.new_session)
         self.start_token += 1;
         self.watch_reset = true;
         self.game_stop = None;
@@ -961,8 +1047,13 @@ impl WatchHost for EngineCtl {
         false
     }
 
-    /// Settings are not editable in this build: the choices are read from state.json, never written.
-    fn save_state(&mut self, _key: &str, _value: serde_json::Value) {}
+    /// A choice made in Settings goes to state.json (merged, the Python app's format); a failed write only loses it.
+    fn save_state(&mut self, key: &str, value: serde_json::Value) {
+        let path = data_dir().join("state.json");
+        if let Err(e) = config_store::save_state(&path, &[(key, agent_start_core::pyjson::from_serde(&value))]) {
+            eprintln!("state.json: could not save {key}: {e}");
+        }
+    }
 
     fn game_dirs(&self) -> Vec<String> {
         agent_start_core::engines::cfg_list(&self.cfg, "game_dirs")

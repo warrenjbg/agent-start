@@ -179,6 +179,28 @@ pub fn update<E: From<ConfigError>>(path: &Path, f: impl FnOnce(&mut PyValue) ->
     })
 }
 
+/// state.json as Python's load_state reads it: the object, or an empty one when missing, unreadable or not an object.
+pub fn load_state(path: &Path) -> PyValue {
+    fs::read(path)
+        .ok()
+        .and_then(|b| decode(&b).ok())
+        .and_then(|t| loads(&t).ok())
+        .filter(|v| matches!(v, PyValue::Dict(_)))
+        .unwrap_or(PyValue::Dict(Vec::new()))
+}
+
+/// save_state: merge `update` into state.json (one locked read-modify-write, same writer as config.json). Errors
+/// are returned; the Python app ignores them, and so may the caller.
+pub fn save_state(path: &Path, update: &[(&str, PyValue)]) -> io::Result<()> {
+    locked(|| {
+        let mut state = load_state(path);
+        for (k, v) in update {
+            state.set(k, v.clone());
+        }
+        save_unlocked(&state, path)
+    })
+}
+
 /// 'http://127.0.0.1:8080/v1' -> 'http://127.0.0.1:8080'.
 pub fn server_root(endpoint_url: &str) -> &str {
     let url = endpoint_url.trim_end_matches('/');
@@ -196,6 +218,20 @@ pub(crate) fn temp_dir(tag: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_merges_and_keeps_unknown_keys() {
+        let p = temp_dir("state").join("state.json");
+        assert_eq!(load_state(&p), PyValue::Dict(vec![]));
+        fs::write(&p, "\u{feff}{\"geometry\": \"1x1\", \"idle_off_min\": 15}").unwrap();
+        save_state(&p, &[("idle_off_min", PyValue::Int("30".into())), ("reopen_after", PyValue::Bool(false))])
+            .unwrap();
+        let text = fs::read_to_string(&p).unwrap();
+        let want = "{\r\n  \"geometry\": \"1x1\",\r\n  \"idle_off_min\": 30,\r\n  \"reopen_after\": false\r\n}\r\n";
+        assert_eq!(text, want);
+        fs::write(&p, "[1]").unwrap();
+        assert_eq!(load_state(&p), PyValue::Dict(vec![]));
+    }
 
     #[test]
     fn defaults_and_merge() {

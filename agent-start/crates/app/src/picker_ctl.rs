@@ -280,7 +280,7 @@ fn llama_rows(cfg: &PyValue, models: &[llama_models::Model]) -> Vec<Row> {
 fn list_rows(cfg: &PyValue) -> (String, Vec<Row>) {
     let json = cfg.to_serde();
     if backend_of(&json) == "llama_cpp" {
-        let folder = crate::models_ctl::download_dir(&json);
+        let folder = crate::settings_ctl::models_folder(&json);
         let models = launchers::list_models(&folder);
         return (format!("Models in {folder}"), llama_rows(cfg, &models));
     }

@@ -8,6 +8,7 @@
 mod engine_ctl;
 mod models_ctl;
 mod picker_ctl;
+mod settings_ctl;
 #[cfg(test)]
 mod shots;
 mod update_ctl;
@@ -347,7 +348,7 @@ fn open_models(slot: &ModelsSlot, cfg: &serde_json::Value) {
         None => {}
     }
     let Ok(w) = ModelsWindow::new() else { return };
-    let c = Rc::new(RefCell::new(models_ctl::ModelsCtl::new(&models_ctl::download_dir(cfg))));
+    let c = Rc::new(RefCell::new(models_ctl::ModelsCtl::new(&settings_ctl::models_folder(cfg))));
     let ua = format!("AgentStart/{}", env!("AGENT_START_VERSION"));
     let redraw = {
         let (ww, cc) = (w.as_weak(), c.clone());
@@ -538,6 +539,241 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
     *slot.borrow_mut() = Some((w, c));
 }
 
+type SettingsSlot = Rc<RefCell<Option<(SettingsWindow, Rc<RefCell<settings_ctl::SettingsCtl>>)>>>;
+
+/// Start with Windows as the registry says now: on, and whether the entry starts this program.
+fn autostart_now() -> settings_ctl::AutostartNow {
+    use agent_start_system::autostart;
+    let keys = autostart::Keys::default();
+    let on = autostart::is_enabled(&keys);
+    let here = on
+        && autostart::own_exe()
+            .and_then(|exe| autostart::command_for(&exe).ok())
+            .is_some_and(|want| autostart::current_command(&keys).is_some_and(|cur| cur.eq_ignore_ascii_case(&want)));
+    settings_ctl::AutostartNow { on, here }
+}
+
+fn strings(v: Vec<String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+}
+
+fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl) {
+    let b = ctl.behaviour();
+    let rows: Vec<ChoiceRow> = settings_ctl::behaviour_rows(&b)
+        .into_iter()
+        .map(|(_, label, choices, i)| ChoiceRow { label: label.into(), choices: strings(choices), index: i as i32 })
+        .collect();
+    w.set_choices(ModelRc::new(VecModel::from(rows)));
+    w.set_reopen_after(b.reopen_after);
+    w.set_autostart(c.autostart.on);
+    w.set_autostart_hint(
+        if c.autostart.on && !c.autostart.here {
+            "On for another copy of Agent Start (the Python app) · switching it on here starts this one instead"
+        } else {
+            ""
+        }
+        .into(),
+    );
+    w.set_alias_supported(b.alias_supported);
+    w.set_alias(b.alias);
+    let found = agent_start_core::hermes_alias::find_hermes(
+        &std::env::vars().collect::<Vec<_>>(),
+        &|p| std::path::Path::new(p).is_file(),
+    )
+    .is_some();
+    w.set_alias_label(agent_start_core::alias_controller::row_label(found).into());
+    w.set_protected(strings(c.protected.clone()));
+    w.set_not_game(strings(c.not_game.clone()));
+    w.set_engine_name(b.engine.into());
+    w.set_is_llama(c.engine_id == "llama_cpp");
+    w.set_launcher(c.launcher.clone().into());
+    w.set_program(c.program.clone().into());
+    w.set_models_folder(c.models_folder.clone().into());
+    w.set_message(c.message.clone().into());
+    w.set_message_error(c.error);
+}
+
+/// Write a Settings change to config.json (locked, the Python app's format); the supervisor reads it again.
+fn settings_write(
+    ctl: &Rc<RefCell<EngineCtl>>,
+    c: &Rc<RefCell<settings_ctl::SettingsCtl>>,
+    write: engine_ctl::ConfigWrite,
+) {
+    let path = agent_start_system::engine_sys::data_dir().join("config.json");
+    let res = agent_start_core::config_store::update::<agent_start_core::config_store::ConfigError>(&path, |cfg| {
+        write(cfg);
+        Ok(())
+    });
+    match res {
+        Ok(_) => ctl.borrow_mut().config_changed(),
+        Err(e) => {
+            let mut c = c.borrow_mut();
+            c.message = format!("Save failed: {e:?}");
+            c.error = true;
+        }
+    }
+}
+
+/// "Settings…": the choices the Rust app acts on. Read again at every open.
+fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>) {
+    let home = agent_start_system::engine_sys::data_dir();
+    let load = {
+        let home = home.clone();
+        move || {
+            let cfg = agent_start_core::config_store::load_config(&home.join("config.json"))
+                .unwrap_or_else(|_| agent_start_core::config_store::defaults());
+            let state = agent_start_core::config_store::load_state(&home.join("state.json"));
+            let folder = settings_ctl::models_folder(&cfg.to_serde());
+            settings_ctl::SettingsCtl::load(&cfg, &state, folder, autostart_now())
+        }
+    };
+    if let Some((w, c)) = slot.borrow().as_ref() {
+        *c.borrow_mut() = load();
+        draw_settings(w, &c.borrow(), &ctl.borrow());
+        let _ = w.show();
+        return;
+    }
+    let Ok(w) = SettingsWindow::new() else { return };
+    let c = Rc::new(RefCell::new(load()));
+    let redraw = {
+        let (ww, cc, ctl) = (w.as_weak(), c.clone(), ctl.clone());
+        move || {
+            if let Some(w) = ww.upgrade() {
+                draw_settings(&w, &cc.borrow(), &ctl.borrow());
+            }
+        }
+    };
+    {
+        let (ctl, rd) = (ctl.clone(), redraw.clone());
+        w.on_choice(move |row, i| {
+            let b = ctl.borrow().behaviour();
+            let rows = settings_ctl::behaviour_rows(&b);
+            if let Some((key, ..)) = rows.get(row.max(0) as usize)
+                && let Some(v) = settings_ctl::choice_value(key, i.max(0) as usize)
+            {
+                ctl.borrow_mut().set_choice(key, &v);
+            }
+            rd();
+        });
+    }
+    {
+        let (ctl, rd) = (ctl.clone(), redraw.clone());
+        w.on_reopen_toggled(move |on| {
+            ctl.borrow_mut().set_reopen_after(on);
+            rd();
+        });
+    }
+    {
+        let (ctl, rd) = (ctl.clone(), redraw.clone());
+        w.on_alias_toggled(move |on| {
+            ctl.borrow_mut().set_alias(on);
+            rd();
+        });
+    }
+    {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        w.on_autostart_toggled(move |on| {
+            use agent_start_system::autostart;
+            let keys = autostart::Keys::default();
+            let res = if on {
+                match autostart::own_exe() {
+                    Some(exe) => autostart::enable(&exe, &keys),
+                    None => Err(autostart::AutostartError("this program's path is unknown".into())),
+                }
+            } else {
+                autostart::disable(&keys)
+            };
+            let mut c = cc.borrow_mut();
+            c.autostart = autostart_now();
+            (c.message, c.error) = match res {
+                Ok(()) => (String::new(), false),
+                Err(e) => (e.0, true),
+            };
+            drop(c);
+            rd();
+        });
+    }
+    macro_rules! list_cb {
+        ($set:ident, $method:ident, $t:ty) => {{
+            let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+            w.$set(move |arg: $t| {
+                let write = cc.borrow_mut().$method(arg_of(&arg));
+                if let Some(write) = write {
+                    settings_write(&ctl, &cc, write);
+                }
+                rd();
+            });
+        }};
+    }
+    fn arg_of<T: ArgOf>(a: &T) -> T::Out<'_> {
+        a.arg()
+    }
+    list_cb!(on_add_protected, add_protected, SharedString);
+    list_cb!(on_remove_protected, remove_protected, i32);
+    list_cb!(on_add_not_game, add_not_game, SharedString);
+    list_cb!(on_remove_not_game, remove_not_game, i32);
+    {
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_save_launcher(move |path| {
+            let write = cc.borrow_mut().set_launcher(&path, &agent_start_system::launchers::read_launcher);
+            if let Some(write) = write {
+                settings_write(&ctl, &cc, write);
+            }
+            rd();
+        });
+    }
+    {
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_save_program(move |path| {
+            let write = cc.borrow_mut().set_program(&path, &|p| std::path::Path::new(p).is_file());
+            if let Some(write) = write {
+                settings_write(&ctl, &cc, write);
+            }
+            rd();
+        });
+    }
+    {
+        let (cc, rd, home) = (c.clone(), redraw.clone(), home.clone());
+        w.on_save_models(move |path| {
+            let value = cc.borrow_mut().set_models_folder(&path, &|p| std::path::Path::new(p).is_dir());
+            if let Some(v) = value {
+                let state = home.join("state.json");
+                let key = settings_ctl::MODELS_FOLDER_KEY;
+                if let Err(e) = agent_start_core::config_store::save_state(&state, &[(key, v)]) {
+                    let mut c = cc.borrow_mut();
+                    (c.message, c.error) = (format!("Save failed: {e}"), true);
+                }
+            }
+            rd();
+        });
+    }
+    redraw();
+    let _ = w.show();
+    *slot.borrow_mut() = Some((w, c));
+}
+
+/// A Settings callback's argument as the controller takes it (a typed name, or a row index).
+trait ArgOf {
+    type Out<'a>
+    where
+        Self: 'a;
+    fn arg(&self) -> Self::Out<'_>;
+}
+
+impl ArgOf for SharedString {
+    type Out<'a> = &'a str;
+    fn arg(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl ArgOf for i32 {
+    type Out<'a> = usize;
+    fn arg(&self) -> usize {
+        (*self).max(0) as usize
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let mem = WinMemory;
@@ -631,6 +867,14 @@ fn main() -> Result<(), slint::PlatformError> {
         let (picker, ctl) = (picker.clone(), ctl.clone());
         move || open_picker(&picker, &ctl)
     });
+    let settings: SettingsSlot = Rc::default();
+    ui.on_open_settings({
+        let (settings, ctl) = (settings.clone(), ctl.clone());
+        move || open_settings(&settings, &ctl)
+    });
+    if flag("--open-settings") {
+        open_settings(&settings, &ctl); // review: Settings without a click
+    }
     if flag("--open-picker") {
         open_picker(&picker, &ctl); // review: the picker without a click
     }

@@ -1,0 +1,206 @@
+// Settings: the choices the Rust app acts on (settings_dialog.py's Behaviour rows, Protected apps, Not a game, the
+// engine's files, Start with Windows). All behaviour lives in Rust (app::settings_ctl, engine_ctl); this file only
+// draws and forwards. One scrolling column of plain rows: no tabs, no per-row windows.
+import { Theme } from "theme.slint";
+import { Btn } from "models.slint";
+import { ComboBox, LineEdit, ScrollView, Switch } from "std-widgets.slint";
+
+export struct ChoiceRow {
+    label: string,
+    choices: [string],
+    index: int,
+}
+
+component Heading inherits Text {
+    color: Theme.muted;
+    font-size: Theme.fs-caption;
+    font-weight: 600;
+}
+
+component SwitchRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    spacing: 10px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Text { text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
+        if root.hint != "": Text { text: root.hint; color: Theme.muted; font-size: Theme.fs-caption; wrap: word-wrap; }
+    }
+    Switch {
+        checked: root.checked;
+        enabled: root.enabled;
+        toggled => { root.toggled(self.checked); }
+    }
+}
+
+component NameList inherits VerticalLayout {
+    in property <[string]> names;
+    in property <string> empty;
+    in property <string> placeholder;
+    callback remove(int);
+    callback add(string);
+    spacing: 4px;
+    if root.names.length == 0: Text { text: root.empty; color: Theme.muted; font-size: Theme.fs-caption; }
+    for n[i] in root.names: HorizontalLayout {
+        spacing: 8px;
+        Text { text: n; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Text {
+            text: "Remove";
+            color: rm.has-hover ? Theme.text : Theme.muted;
+            font-size: Theme.fs-caption;
+            vertical-alignment: center;
+            rm := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        edit := LineEdit { placeholder-text: root.placeholder; horizontal-stretch: 1; }
+        Btn {
+            label: "Add";
+            clicked => {
+                root.add(edit.text);
+                edit.text = "";
+            }
+        }
+    }
+}
+
+component PathRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> placeholder;
+    callback save(string);
+    spacing: 4px;
+    Text { text: root.label; color: Theme.text2; }
+    HorizontalLayout {
+        spacing: 8px;
+        path := LineEdit { text: root.value; placeholder-text: root.placeholder; horizontal-stretch: 1; }
+        Btn { label: "Save"; clicked => { root.save(path.text); } }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "Settings · Agent Start";
+    background: Theme.bg;
+    preferred-width: 500px;
+    preferred-height: 680px;
+    default-font-size: Theme.fs-body;
+
+    in property <[ChoiceRow]> choices;
+    in property <bool> reopen-after;
+    in property <bool> autostart;
+    in property <string> autostart-hint;
+    in property <bool> alias-supported;
+    in property <bool> alias;
+    in property <string> alias-label;
+    in property <[string]> protected;
+    in property <[string]> not-game;
+    in property <string> engine-name;
+    in property <bool> is-llama;
+    in property <string> launcher;
+    in property <string> program;
+    in property <string> models-folder;
+    in property <string> message;
+    in property <bool> message-error;
+    callback choice(int, int);
+    callback reopen-toggled(bool);
+    callback autostart-toggled(bool);
+    callback alias-toggled(bool);
+    callback add-protected(string);
+    callback remove-protected(int);
+    callback add-not-game(string);
+    callback remove-not-game(int);
+    callback save-launcher(string);
+    callback save-program(string);
+    callback save-models(string);
+
+    VerticalLayout {
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                alignment: start;
+                Heading { text: "WHEN OTHER APPS NEED THE PC"; }
+                for c[i] in root.choices: HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: c.label; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                    ComboBox {
+                        width: 250px;
+                        model: c.choices;
+                        current-index: c.index;
+                        selected => { root.choice(i, self.current-index); }
+                    }
+                }
+                Heading { text: "AFTER TURN OFF"; }
+                SwitchRow {
+                    label: "Reopen the apps that were closed";
+                    checked: root.reopen-after;
+                    toggled(on) => { root.reopen-toggled(on); }
+                }
+                Heading { text: "PROTECTED APPS"; }
+                NameList {
+                    names: root.protected;
+                    empty: "None · every app may be offered for closing";
+                    placeholder: "Add a program, for example obs64.exe";
+                    remove(i) => { root.remove-protected(i); }
+                    add(t) => { root.add-protected(t); }
+                }
+                Heading { text: "NOT A GAME"; }
+                NameList {
+                    names: root.not-game;
+                    empty: "None · programs in a game folder count as games";
+                    placeholder: "Add a program, for example Vortex.exe";
+                    remove(i) => { root.remove-not-game(i); }
+                    add(t) => { root.add-not-game(t); }
+                }
+                Heading { text: "ENGINE · " + root.engine-name; }
+                if !root.is-llama: PathRow {
+                    label: "Launcher (run-*.bat, read, never run)";
+                    value: root.launcher;
+                    placeholder: "C:\\Strata\\run-model.bat";
+                    save(t) => { root.save-launcher(t); }
+                }
+                if root.is-llama: PathRow {
+                    label: "llama-server.exe";
+                    value: root.program;
+                    placeholder: "C:\\llama.cpp\\llama-server.exe";
+                    save(t) => { root.save-program(t); }
+                }
+                if root.is-llama: PathRow {
+                    label: "Models folder";
+                    value: root.models-folder;
+                    placeholder: "C:\\Users\\me\\Downloads\\llama-models";
+                    save(t) => { root.save-models(t); }
+                }
+                Heading { text: "AGENT START"; }
+                SwitchRow {
+                    label: "Start with Windows (in the tray)";
+                    hint: root.autostart-hint;
+                    checked: root.autostart;
+                    toggled(on) => { root.autostart-toggled(on); }
+                }
+                if root.alias-supported: SwitchRow {
+                    label: root.alias-label;
+                    checked: root.alias;
+                    toggled(on) => { root.alias-toggled(on); }
+                }
+            }
+        }
+        if root.message != "": Rectangle {
+            background: Theme.card;
+            height: msg.preferred-height + 16px;
+            msg := Text {
+                x: 18px;
+                width: parent.width - 36px;
+                text: root.message;
+                color: root.message-error ? #f08a87 : Theme.text2;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

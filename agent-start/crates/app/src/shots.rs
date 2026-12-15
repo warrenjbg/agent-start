@@ -3,7 +3,7 @@
 //!   AGENT_START_SHOT_DIR=<folder> cargo test -p agent-start window_pictures -- --ignored
 //! One test draws every window in turn (Slint takes one platform per process).
 
-use crate::{PickRow, PickerWindow};
+use crate::{ChoiceRow, PickRow, PickerWindow, SettingsWindow};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -82,6 +82,35 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     shoot(win, &ui, 460, 520, &dir.join("picker.bmp"));
 }
 
+fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
+    let ui = SettingsWindow::new().unwrap();
+    let row =
+        |label: &str, choices: &[&str], index: i32| ChoiceRow { label: label.into(), choices: strs(choices), index };
+    let act = ["Turn llama.cpp off", "Ask", "Do nothing"];
+    ui.set_choices(ModelRc::new(VecModel::from(vec![
+        row("A game starts", &act, 0),
+        row("Memory runs low", &act, 1),
+        row("That app closes", &["Ask", "Turn llama.cpp on", "Do nothing"], 0),
+        row("Idle with no requests", &["Keep running", "15 min", "30 min", "1 hour", "2 hours"], 2),
+    ])));
+    ui.set_reopen_after(true);
+    ui.set_autostart(true);
+    ui.set_autostart_hint(
+        "On for another copy of Agent Start (the Python app) · switching it on here starts this one instead".into(),
+    );
+    ui.set_alias_supported(true);
+    ui.set_alias(true);
+    ui.set_alias_label("Keep Hermes' \u{201c}llama\u{201d} alias in step".into());
+    ui.set_protected(strs(&["obs64.exe", "Discord.exe"]));
+    ui.set_not_game(strs(&[]));
+    ui.set_engine_name("llama.cpp".into());
+    ui.set_is_llama(true);
+    ui.set_program(r"C:\llama.cpp\llama-server.exe".into());
+    ui.set_models_folder(r"C:\Users\me\Downloads\llama-models".into());
+    ui.set_message("Discord.exe is protected: it is never closed for the engine".into());
+    shoot(win, &ui, 500, 900, &dir.join("settings.bmp"));
+}
+
 #[test]
 #[ignore]
 fn window_pictures() {
@@ -90,4 +119,5 @@ fn window_pictures() {
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(win.clone()))).unwrap();
     picker(&win, &dir);
+    settings(&win, &dir);
 }

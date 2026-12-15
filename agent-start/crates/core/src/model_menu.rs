@@ -115,24 +115,11 @@ pub fn apply_strata(
     let vals = launcher_bat::config_values(info);
     for k in ["launcher_bat", "launch_cmd", "launch_cwd", "strata_dir", "port", "endpoint_url", "model_name"] {
         if let Some(v) = vals.get(k) {
-            cfg.set(k, json_to_py(v));
+            cfg.set(k, crate::pyjson::from_serde(v));
         }
     }
     if let (Some((file, ctx, vis)), Some(path)) = (tuned, info.config_path.as_deref()) {
         store(cfg, path, file, ctx, vis);
-    }
-}
-
-fn json_to_py(v: &serde_json::Value) -> PyValue {
-    use serde_json::Value;
-    match v {
-        Value::Null => PyValue::Null,
-        Value::Bool(b) => PyValue::Bool(*b),
-        Value::Number(n) if n.is_f64() => PyValue::Float(n.as_f64().unwrap_or(0.0)),
-        Value::Number(n) => PyValue::Int(n.to_string()),
-        Value::String(s) => PyValue::Str(s.clone()),
-        Value::Array(a) => PyValue::List(a.iter().map(json_to_py).collect()),
-        Value::Object(o) => PyValue::Dict(o.iter().map(|(k, v)| (k.clone(), json_to_py(v))).collect()),
     }
 }
 

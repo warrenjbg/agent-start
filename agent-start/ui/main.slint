@@ -21,6 +21,7 @@ import { Theme } from "theme.slint";
 export { Theme }
 export { ModelsWindow, FileRow } from "models.slint";
 export { PickerWindow, PickRow } from "picker.slint";
+export { SettingsWindow, ChoiceRow } from "settings.slint";
 
 component Card inherits Rectangle {
     background: Theme.card;
@@ -199,6 +200,7 @@ export component AppWindow inherits Window {
     // the models window (the models folder's files, delete one, download from Hugging Face)
     callback open-models();
     callback open-picker();
+    callback open-settings();
     // closing apps before a start: the list the scan found, ticked as planned; the user decides
     in property <bool> sweep-open;
     in property <[SweepRow]> sweep-rows;
@@ -357,6 +359,15 @@ export component AppWindow inherits Window {
                 models-link := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.open-models(); }
+                }
+            }
+            Text {
+                text: "Settings…";
+                color: settings-link.has-hover ? Theme.text : Theme.muted;
+                font-size: Theme.fs-caption;
+                settings-link := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-settings(); }
                 }
             }
         }

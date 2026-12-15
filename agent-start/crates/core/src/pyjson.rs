@@ -61,6 +61,20 @@ impl PyValue {
     }
 }
 
+/// A serde_json value as a PyValue (objects in serde_json's key order).
+pub fn from_serde(v: &serde_json::Value) -> PyValue {
+    use serde_json::Value;
+    match v {
+        Value::Null => PyValue::Null,
+        Value::Bool(b) => PyValue::Bool(*b),
+        Value::Number(n) if n.is_f64() => PyValue::Float(n.as_f64().unwrap_or(0.0)),
+        Value::Number(n) => PyValue::Int(n.to_string()),
+        Value::String(s) => PyValue::Str(s.clone()),
+        Value::Array(a) => PyValue::List(a.iter().map(from_serde).collect()),
+        Value::Object(o) => PyValue::Dict(o.iter().map(|(k, v)| (k.clone(), from_serde(v))).collect()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonError {
     pub msg: &'static str,
