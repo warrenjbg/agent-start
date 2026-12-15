@@ -1366,3 +1366,17 @@ fn a_corrupt_config_is_moved_aside_and_reset_and_a_missing_one_gets_the_defaults
     assert!(super::check_config(&h).is_none());
     assert!(h.join("config.json").is_file(), "the defaults are written");
 }
+
+#[test]
+fn with_no_engine_set_up_the_button_asks_for_a_launcher_or_model() {
+    let (c, _pc, _h) = ctl(None);
+    assert_eq!(c.setup_action(), None, "llama.cpp with its program: Turn on");
+    let h = home(None);
+    std::fs::write(h.join("config.json"), json!({"backend": "strata", "launch_cmd": []}).to_string()).unwrap();
+    let c = EngineCtl::with(h, FakePc::new());
+    assert_eq!(c.setup_action(), Some("Choose launcher"));
+    let h = home(None);
+    std::fs::write(h.join("config.json"), json!({"backend": "llama_cpp", "launch_cmd": []}).to_string()).unwrap();
+    let c = EngineCtl::with(h, FakePc::new());
+    assert_eq!(c.setup_action(), Some("Choose model"));
+}

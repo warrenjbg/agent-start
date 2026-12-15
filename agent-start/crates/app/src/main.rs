@@ -1562,7 +1562,7 @@ struct TrayLook {
 /// stop waits for the reply (the window's button says the same).
 fn tray_toggle(c: &EngineCtl) -> (String, bool) {
     let label = match c.ui {
-        Ui::Idle => "Turn on".to_string(),
+        Ui::Idle => c.setup_action().unwrap_or("Turn on").to_string(),
         Ui::Preparing | Ui::Starting(_) => "Cancel".into(),
         Ui::Stopping => "Stopping…".into(),
         Ui::Serving => c.pending_texts().map_or("Turn off", |p| p.1).to_string(),
@@ -1808,9 +1808,22 @@ fn main() -> Result<(), slint::PlatformError> {
         move || update_clicked(&updates, &ctl.borrow())
     });
 
+    let picker: PickerSlot = Rc::default();
+    // Turn on / off; with no engine set up, the button (and the tray's Turn on) opens the model picker instead
+    // (main.turn_on: "Choose launcher" / "Choose model"), whose search offers what it finds on this PC
     let toggle = {
-        let ctl = ctl.clone();
-        move || ctl.borrow_mut().toggle()
+        let (ctl, weak, picker) = (ctl.clone(), ui.as_weak(), picker.clone());
+        move || {
+            if ctl.borrow().setup_action().is_some() {
+                if let Some(ui) = weak.upgrade() {
+                    let _ = ui.show();
+                    ui.invoke_navigate(0);
+                    open_picker(&ui, &picker, &ctl);
+                }
+                return;
+            }
+            ctl.borrow_mut().toggle()
+        }
     };
     ui.on_sweep_toggle({
         let (ctl, weak) = (ctl.clone(), ui.as_weak());
@@ -1900,7 +1913,6 @@ fn main() -> Result<(), slint::PlatformError> {
     // the views: Models, History and Settings fill the same window (made on first open, kept), the model switcher
     // is a panel over Overview. Leaving Models while a delete runs waits for that delete, as its window did.
     let models: ModelsSlot = Rc::default();
-    let picker: PickerSlot = Rc::default();
     let history: HistorySlot = Rc::new(Cell::new(1)); // 30 days, as Python opens it
     let settings: SettingsSlot = Rc::default();
     let pending_view = Rc::new(Cell::new(0i32));
@@ -2146,6 +2158,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 None => ui.set_load_frac(-1.0),
             }
             let (title, tone, mut detail) = match c.ui {
+                Ui::Idle if c.setup_action().is_some() => ("Not set up", 0, format!("· {name}")),
                 Ui::Idle => ("Off", 0, format!("· {name}")),
                 // the phase and the time so far ("· Loading experts into RAM · 0:42")
                 Ui::Starting(_) if load.is_some() => {
@@ -2271,7 +2284,7 @@ fn main() -> Result<(), slint::PlatformError> {
             // a stop waiting for the reply: its line, and the button stops now
             let pending = c.pending_texts();
             ui.set_pending_line(pending.as_ref().map(|p| p.0.clone()).unwrap_or_default().into());
-            ui.set_main_label(pending.map(|p| p.1).unwrap_or_default().into());
+            ui.set_main_label(pending.map(|p| p.1).or(c.setup_action()).unwrap_or_default().into());
             // the busy question, in place (busy_dialog.py)
             let ask = c.busy_ask.as_ref().map(|act| {
                 let (verb, what) = match act {

@@ -1082,6 +1082,16 @@ impl EngineCtl {
         matches!(self.ui, Ui::Starting(_)) && self.gpu_fit_pre
     }
 
+    /// Off with no engine set up (Strata without a launcher, llama.cpp without its program): the main button's
+    /// words (engine.setup_action), which open the model picker instead of starting anything.
+    pub fn setup_action(&self) -> Option<&'static str> {
+        let m = self.mgr.as_ref().filter(|_| self.ui == Ui::Idle)?;
+        if m.engine().is_configured(&self.cfg) {
+            return None;
+        }
+        Some(if m.engine().id() == "llama_cpp" { "Choose model" } else { "Choose launcher" })
+    }
+
     /// Off and nothing in between (the picker may change the engine itself only then).
     pub fn is_idle(&self) -> bool {
         self.ui == Ui::Idle

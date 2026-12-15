@@ -445,6 +445,14 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
+    // nothing set up yet: the button opens the model picker
+    ui.set_state_title("Not set up".into());
+    ui.set_model_name("Strata".into());
+    ui.set_main_label("Choose launcher".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-setup-{t}.bmp")));
+    ui.set_main_label("".into());
+    ui.set_model_name("Qwen3-30B-A3B-Q4_K_M".into());
+    ui.set_state_title("Off".into());
     // an error: the state says so in a word, the full message wraps under the block
     ui.set_state_title("Can't turn on".into());
     ui.set_state_tone(3);
