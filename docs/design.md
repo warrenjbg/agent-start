@@ -1,0 +1,107 @@
+# Agent Start (Rust) - UI design
+
+The owner's chosen design for the Rust app's windows (2026-12-15). It replaces the current look completely
+(a redesign, not a refinement): treat the old `ui/*.slint` look as what to move away from. Built with Slint's
+software renderer only, so every effect here must be cheap: flat fills, 1 px borders, rounded corners, short fades.
+
+Direction, in one line: a calm, crafted tool (in the spirit of Linear / Raycast) that answers "is the model up,
+which one, how much room is left" at a glance, follows the Windows light/dark setting, and saves everything on change.
+
+## Choices the owner made
+
+| Area | Choice |
+|---|---|
+| Accent | Mono: a cool off-white in dark (`#dfe3ec`), near-black in light (`#2a2c35`). No hue accent |
+| On/off | One full-width button inside the engine block: "Turn on" filled with the accent; "Turn off" neutral fill with a red power icon only; "Cancel" neutral while loading or stopping |
+| Engine block | The only raised surface on Overview; contents **centered** (model name, then status line, then the button) |
+| Sections | Everything below the engine block sits on the window background, separated by 1 px dividers |
+| Bars | Thin (6 px), segments 2 px apart, radius 2, each with a text legend under it |
+| Speeds | Inline rows: label left, recent history (7 bars) in the middle, number right |
+| Density | Comfortable |
+| Navigation | Bottom bar with icon + label: Overview, Models, History, Settings. One window with four views, instead of separate windows |
+| Theme | Follow the Windows app theme (light/dark), both designed, switching live |
+| Pins | Each stat can be pinned; unpinned stats fold into a "More stats" row at the bottom of Overview |
+
+Impeccable (impeccable.style) was used as the critique; it agreed with all of the above except the centered engine
+block (it prefers one left alignment line). The owner chose centered; keep it centered.
+
+## Tokens
+
+All colours, sizes and durations are named tokens in one `ui/theme.slint` global, with a dark and a light set. No
+literal colours anywhere else.
+
+| Token | Dark | Light | Use |
+|---|---|---|---|
+| `bg` | `#16171d` | `#f7f7fa` | window background |
+| `surface` | `#1d1f27` | `#ffffff` | the engine block, menus, the model switcher, inputs |
+| `border` | `#2a2d38` | `#e1e2e9` | surface borders, nav bar top line |
+| `divider` | `#24262f` | `#e6e7ee` | section dividers |
+| `text` | `#e7e8ee` | `#1b1c22` | main text, numbers |
+| `text-2` | `#b6b9c7` | `#3c3f4c` | status word |
+| `muted` | `#8d91a3` | `#62667a` | labels, units, legends, inactive nav |
+| `track` | `#24262f` | `#e6e7ee` | empty part of a bar |
+| `accent` | `#dfe3ec` | `#2a2c35` | Turn on fill, the engine's share of a bar, newest history bar, active nav, pinned pin |
+| `on-accent` | `#16171d` | `#ffffff` | text/icon on the accent |
+| `neutral-fill` | `#2a2d38` | `#eceef3` | Turn off / Cancel / secondary buttons |
+| `apps` | `#4a4e5e` | `#b4b7c4` | other apps' share of the memory bar |
+| `second` | `#6c7080` | `#9a9eae` | second segment (context replies), idle bars |
+| `history` | `#30333f` | `#d9dbe4` | older history bars |
+| `ok` | `#4fbf8a` | `#2f9e6b` | serving dot |
+| `warn` | `#e0a84a` | `#c98a1c` | loading dot; a bar and its number when nearly full (video memory > 90%) |
+| `danger` | `#ef6b63` | `#c63d36` | the power icon on Turn off, errors |
+
+Colour is never the only signal: every coloured segment has a legend, every state a word.
+
+Type: Segoe UI Variable (fallback Segoe UI), tabular numerals for every changing number.
+
+| Role | Size | Weight |
+|---|---|---|
+| model name | 16 px | 600 (semibold) |
+| numbers | 15 px | 400 |
+| body / buttons / nav labels on hover | 14 px | 400 (buttons 600) |
+| labels, legends, status line | 12 px | 400 |
+
+Spacing on a 4 px grid: window padding 16, engine block padding 12, gap in the block 12 (name/status 2),
+sections 13 top and bottom with a divider between, legend 6 below its bar. Radii: block 10, buttons 8, bars 2.
+Window width 330 px (logical); height fits the content.
+
+Motion: 150 ms ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) for hover, press and colour changes; 200 ms for the
+"More stats" fold and view changes (fade only, no sliding); exits faster than entrances. Nothing pulses or loops;
+the status dot never blinks. Honour Windows' "Animation effects" off: no motion, only the state change.
+
+## Overview
+
+Top to bottom:
+
+1. **Engine block** (raised, centered): model name with a small selector icon; status line (dot, state word, then
+   muted "· Strata · up 2h 14m" / "· Strata · about 3 s left" / "· Strata · 512k context"); the full-width button.
+   Clicking the name opens the model switcher (a list in a surface panel over Overview, not a new window).
+2. **Memory**: label "Memory", number "21.0 of 32 GB"; bar segments engine (accent), apps (`apps`), free (track);
+   legend "Strata 9.6 · Apps 11.4 · Free 11.0". When off: "Apps 11.4 · Free 20.6 · Needs about 9.6".
+3. **Video memory**: one segment; `warn` for the bar and number above 90%, else `second`.
+4. **Context** (serving only): segments prompt (accent) and replies (`second`) where the engine reports the split;
+   one "used" segment where it doesn't. Legend "Prompt 78.9k · Replies 17.5k".
+5. **Speeds** (serving only): two inline rows, "Generating" and "Reading prompt", 7-bar recent history (newest in
+   accent), number "41 tok/s".
+6. **More stats** row: the unpinned stats, folded; opens in place.
+
+Off and loading: sections 4-5 are replaced by one muted line ("Context and speeds show here once the model is
+serving." / "Speeds appear once the model is loaded."), never by dashes or empty graphs.
+
+Warnings (GPU fit, errors, update available) appear as one line under the engine block in `warn` / `danger`
+text with a word, not as banners or extra boxes.
+
+**Pins:** each stat's label row carries a pin at the right, always visible in `muted`, `accent` when pinned, hit
+area at least 28 px. Saved in `state.json` `pinned` (same field and values as today).
+
+## Models, History, Settings
+
+Same tokens and rules. Lists are rows with dividers, not cards; each row: name on one line, quieter details (size,
+folder) on a second; "in use" is a small muted badge. Settings is grouped rows (label left, control right) under
+plain section names in `muted` 12 px (no all caps), saved on change with a small "Saved" confirmation; no per-field
+Save buttons. Destructive actions (delete a model) ask in place, naming the file and size.
+
+## Checks before a window is done
+
+Offscreen picture in both themes and every state (serving, loading, off, error, empty); RAM measured; 0 MB VRAM;
+text contrast at least 4.5:1 (body) and 3:1 (controls, bars against the track).
