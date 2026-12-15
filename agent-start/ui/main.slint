@@ -20,6 +20,7 @@ export struct RamRow {
 import { Theme } from "theme.slint";
 export { Theme }
 export { ModelsWindow, FileRow } from "models.slint";
+export { PickerWindow, PickRow } from "picker.slint";
 
 component Card inherits Rectangle {
     background: Theme.card;
@@ -197,6 +198,7 @@ export component AppWindow inherits Window {
     callback toggle-engine();
     // the models window (the models folder's files, delete one, download from Hugging Face)
     callback open-models();
+    callback open-picker();
     // closing apps before a start: the list the scan found, ticked as planned; the user decides
     in property <bool> sweep-open;
     in property <[SweepRow]> sweep-rows;
@@ -335,9 +337,19 @@ export component AppWindow inherits Window {
             }
         }
 
-        // the models window: one quiet link under the button
+        // the other windows: quiet links under the button
         HorizontalLayout {
             alignment: center;
+            spacing: 14px;
+            Text {
+                text: "Model…";
+                color: picker-link.has-hover ? Theme.text : Theme.muted;
+                font-size: Theme.fs-caption;
+                picker-link := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-picker(); }
+                }
+            }
             Text {
                 text: "Models…";
                 color: models-link.has-hover ? Theme.text : Theme.muted;

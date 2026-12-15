@@ -96,6 +96,21 @@ impl Watchers {
     }
 }
 
+/// The engine's settings changed (a model or engine switch rebuilt the supervisor): both threads end at their next
+/// wake-up instead of watching for an engine that is gone. Nothing they hold is acted on after this.
+impl Drop for Watchers {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.game.0.lock() {
+            c.stop = true;
+        }
+        self.game.1.notify_all();
+        if let Ok(mut c) = self.resume.0.lock() {
+            c.stop = true;
+        }
+        self.resume.1.notify_all();
+    }
+}
+
 impl WatcherPort for Watchers {
     fn arm_games(&self, on: bool) {
         let mut c = self.game.0.lock().unwrap();

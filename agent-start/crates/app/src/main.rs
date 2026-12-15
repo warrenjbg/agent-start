@@ -7,6 +7,9 @@
 
 mod engine_ctl;
 mod models_ctl;
+mod picker_ctl;
+#[cfg(test)]
+mod shots;
 mod update_ctl;
 mod watchers;
 
@@ -420,6 +423,121 @@ fn open_models(slot: &ModelsSlot, cfg: &serde_json::Value) {
     *slot.borrow_mut() = Some((w, c, timer));
 }
 
+type PickerSlot = Rc<RefCell<Option<(PickerWindow, Rc<RefCell<picker_ctl::PickerCtl>>)>>>;
+
+fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
+    let v = c.view();
+    let engines: Vec<SharedString> = picker_ctl::ENGINES.iter().map(|(_, n)| SharedString::from(*n)).collect();
+    w.set_engines(ModelRc::new(VecModel::from(engines)));
+    w.set_engine_index(v.engine_index);
+    w.set_engine_enabled(ctl.is_idle());
+    w.set_source(v.source.into());
+    let rows: Vec<PickRow> =
+        v.rows.into_iter().map(|(label, current)| PickRow { label: label.into(), current }).collect();
+    w.set_rows(ModelRc::new(VecModel::from(rows)));
+    w.set_chosen(v.chosen);
+    let ctx: Vec<SharedString> = v.ctx_labels.into_iter().map(SharedString::from).collect();
+    w.set_ctx_labels(ModelRc::new(VecModel::from(ctx)));
+    w.set_ctx_index(v.ctx_index);
+    w.set_vision_possible(v.vision_possible);
+    w.set_vision_on(v.vision_on);
+    w.set_vision_label(v.vision_label.into());
+    let mut msg = v.message;
+    if !ctl.is_idle() && msg.is_empty() && v.can_apply {
+        msg = format!("{} is on: switching turns it off and starts the new model", ctl.name);
+    }
+    w.set_message(msg.into());
+    w.set_can_apply(v.can_apply);
+    w.set_apply_label(if ctl.ui == Ui::Serving { "Switch (restarts it)" } else { "Use this model" }.into());
+}
+
+/// "Model…": the engine and the model it starts. The list is read again at every open (launchers are parsed, never
+/// run); a choice is written to config.json by engine_ctl, which then reloads.
+fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
+    let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
+    let fresh = picker_ctl::PickerCtl::load(&cfg_path);
+    if let Some((w, c)) = slot.borrow().as_ref() {
+        *c.borrow_mut() = fresh;
+        draw_picker(w, &c.borrow(), &ctl.borrow());
+        let _ = w.show();
+        return;
+    }
+    let Ok(w) = PickerWindow::new() else { return };
+    let c = Rc::new(RefCell::new(fresh));
+    let redraw = {
+        let (ww, cc, ctl) = (w.as_weak(), c.clone(), ctl.clone());
+        move || {
+            if let Some(w) = ww.upgrade() {
+                draw_picker(&w, &cc.borrow(), &ctl.borrow());
+            }
+        }
+    };
+    {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        w.on_choose(move |i| {
+            cc.borrow_mut().choose(i.max(0) as usize);
+            rd();
+        });
+    }
+    {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        w.on_context_chosen(move |i| {
+            cc.borrow_mut().set_context(i.max(0) as usize);
+            rd();
+        });
+    }
+    {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        w.on_vision_toggled(move |on| {
+            cc.borrow_mut().set_vision(on);
+            rd();
+        });
+    }
+    {
+        let (cc, rd, ctl, path) = (c.clone(), redraw.clone(), ctl.clone(), cfg_path.clone());
+        w.on_pick_engine(move |i| {
+            let Some((id, name)) = picker_ctl::ENGINES.get(i.max(0) as usize) else { return };
+            let write = cc.borrow().engine_write(id);
+            if let Some(write) = write {
+                match ctl.borrow_mut().switch_engine(write, name) {
+                    Ok(()) => *cc.borrow_mut() = picker_ctl::PickerCtl::load(&path),
+                    Err(e) => cc.borrow_mut().message = e,
+                }
+            }
+            rd();
+        });
+    }
+    {
+        let (cc, rd, ctl, ww) = (c.clone(), redraw.clone(), ctl.clone(), w.as_weak());
+        w.on_apply(move || {
+            let pick = cc.borrow().write();
+            let Some((write, label)) = pick else { return };
+            match ctl.borrow_mut().apply_config(write, label) {
+                Ok(()) => {
+                    if let Some(w) = ww.upgrade() {
+                        let _ = w.hide();
+                    }
+                }
+                Err(e) => {
+                    cc.borrow_mut().message = e;
+                    rd();
+                }
+            }
+        });
+    }
+    {
+        let ww = w.as_weak();
+        w.on_close_window(move || {
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    redraw();
+    let _ = w.show();
+    *slot.borrow_mut() = Some((w, c));
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let mem = WinMemory;
@@ -507,6 +625,15 @@ fn main() -> Result<(), slint::PlatformError> {
         let (models, ctl) = (models.clone(), ctl.clone());
         move || open_models(&models, &ctl.borrow().cfg().clone())
     });
+
+    let picker: PickerSlot = Rc::default();
+    ui.on_open_picker({
+        let (picker, ctl) = (picker.clone(), ctl.clone());
+        move || open_picker(&picker, &ctl)
+    });
+    if flag("--open-picker") {
+        open_picker(&picker, &ctl); // review: the picker without a click
+    }
 
     // tray events (polled on the UI thread: the tray lives on it)
     let tray_timer = Timer::default();

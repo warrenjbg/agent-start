@@ -1,0 +1,161 @@
+// The model picker: the engine, the model (Strata: its run-*.bat launcher; llama.cpp: a .gguf of the models folder)
+// and that model's context / vision choice. All behaviour lives in Rust (core::model_menu, llama_models,
+// engine_profiles; app::picker_ctl); this file only draws and forwards clicks. One short list, no heavy tree.
+import { Theme } from "theme.slint";
+import { Btn } from "models.slint";
+import { ComboBox, ScrollView, Switch } from "std-widgets.slint";
+
+export struct PickRow {
+    label: string,
+    current: bool,
+}
+
+component Segment inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 28px;
+    border-radius: 7px;
+    background: root.on ? Theme.raised-hover : ta.has-hover && root.enabled ? Theme.raised : transparent;
+    Text {
+        text: root.label;
+        color: root.on ? Theme.text : root.enabled ? Theme.text2 : Theme.muted;
+        font-size: Theme.fs-body;
+    }
+    ta := TouchArea {
+        enabled: root.enabled && !root.on;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PickerWindow inherits Window {
+    title: "Model · Agent Start";
+    background: Theme.bg;
+    preferred-width: 460px;
+    preferred-height: 520px;
+    default-font-size: Theme.fs-body;
+
+    in property <[string]> engines;
+    in property <int> engine-index;
+    in property <bool> engine-enabled: true;   // the engine changes only while it is off
+    in property <string> source;
+    in property <[PickRow]> rows;
+    in property <int> chosen: -1;
+    in property <[string]> ctx-labels;
+    in property <int> ctx-index;
+    in property <bool> vision-possible;
+    in property <bool> vision-on;
+    in property <string> vision-label;
+    in property <string> message;
+    in property <bool> can-apply;
+    in property <string> apply-label: "Use this model";
+    callback pick-engine(int);
+    callback choose(int);
+    callback context-chosen(int);
+    callback vision-toggled(bool);
+    callback apply();
+    callback close-window();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Text { text: "Engine"; color: Theme.muted; font-size: Theme.fs-caption; }
+        Rectangle {
+            background: Theme.card;
+            border-radius: 9px;
+            height: 36px;
+            HorizontalLayout {
+                padding: 4px;
+                spacing: 4px;
+                for e[i] in root.engines: Segment {
+                    label: e;
+                    on: i == root.engine-index;
+                    enabled: root.engine-enabled;
+                    clicked => { root.pick-engine(i); }
+                }
+            }
+        }
+        Text { text: root.source; color: Theme.muted; font-size: Theme.fs-caption; overflow: elide; }
+        Rectangle {
+            background: Theme.card;
+            border-radius: Theme.radius;
+            min-height: 140px;
+            vertical-stretch: 1;
+            ScrollView {
+                VerticalLayout {
+                    padding: 6px;
+                    alignment: start;
+                    for row[i] in root.rows: Rectangle {
+                        height: 30px;
+                        border-radius: 6px;
+                        background: i == root.chosen ? Theme.raised-hover : rt.has-hover ? Theme.raised : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            Text {
+                                text: row.label;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            if row.current: Text {
+                                text: "in use";
+                                color: Theme.accent;
+                                font-size: Theme.fs-caption;
+                                vertical-alignment: center;
+                            }
+                        }
+                        rt := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.choose(i); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.ctx-labels.length > 0: HorizontalLayout {
+            spacing: 10px;
+            Text { text: "Context"; color: Theme.text2; vertical-alignment: center; horizontal-stretch: 1; }
+            ComboBox {
+                width: 220px;
+                model: root.ctx-labels;
+                current-index: root.ctx-index;
+                selected => { root.context-chosen(self.current-index); }
+            }
+        }
+        if root.vision-possible: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.vision-label;
+                color: Theme.text2;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Switch {
+                checked: root.vision-on;
+                toggled => { root.vision-toggled(self.checked); }
+            }
+        }
+        if root.message != "": Text {
+            text: root.message;
+            color: Theme.text2;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Btn { label: "Close"; clicked => { root.close-window(); } }
+            Btn {
+                label: root.apply-label;
+                primary: true;
+                enabled: root.can-apply;
+                clicked => { root.apply(); }
+            }
+        }
+    }
+}

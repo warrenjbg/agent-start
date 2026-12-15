@@ -134,6 +134,33 @@ pub struct EngineCtl {
     pub show_window_req: bool,
     /// keeps Hermes' "llama" alias in step with the served model (state.json "hermes_alias", off by default)
     alias: AliasController,
+    /// bumped by every reload: the status / metrics workers of an older supervisor stop
+    generation: Arc<AtomicU64>,
+    /// a model switch asked for while serving: written to config.json once the engine stopped, then started again
+    pending_switch: Option<(ConfigWrite, String)>,
+    /// the start after a switch adds to the apps closed for the old model (they stay closed, as in Python)
+    keep_records: bool,
+}
+
+/// One change to config.json (a model or engine choice), applied inside config_store's locked read-modify-write.
+pub type ConfigWrite = Arc<dyn Fn(&mut agent_start_core::pyjson::PyValue) + Send + Sync>;
+
+/// The supervisor for the settings in <home>\config.json: (supervisor, why there is none, engine name, settings).
+fn build_engine(home: &Path) -> (Option<EndpointManager>, Option<String>, String, serde_json::Value) {
+    let path = home.join("config.json");
+    match load(&path) {
+        Ok(cfg) => {
+            let engine = get_engine(&cfg);
+            let name = engine.name().to_string();
+            let sys = Arc::new(WinEngineSys::new(home.join("logs")));
+            let toast: agent_start_core::server_manager::Toast = Box::new(|title: &str, msg: &str| {
+                agent_start_system::toasts::show(title, msg, "Agent Start", "", &[], "")
+            });
+            let m = EndpointManager::with_options(cfg.clone(), engine, sys, Arc::new(WinHost), Some(toast), 1.0, 15.0);
+            (Some(m), None, name, cfg)
+        }
+        Err(e) => (None, Some(e), "Strata".to_string(), serde_json::Value::Null),
+    }
 }
 
 impl EngineCtl {
@@ -142,23 +169,8 @@ impl EngineCtl {
     pub fn new() -> Self {
         let (tx, rx) = channel();
         let home = data_dir();
-        let path = home.join("config.json");
-        let mut cfg_copy = serde_json::Value::Null;
         let t0 = Instant::now();
-        let (mgr, setup_error, name) = match load(&path) {
-            Ok(cfg) => {
-                cfg_copy = cfg.clone();
-                let engine = get_engine(&cfg);
-                let name = engine.name().to_string();
-                let sys = Arc::new(WinEngineSys::new(home.join("logs")));
-                let toast: agent_start_core::server_manager::Toast = Box::new(|title: &str, msg: &str| {
-                    agent_start_system::toasts::show(title, msg, "Agent Start", "", &[], "")
-                });
-                let m = EndpointManager::with_options(cfg, engine, sys, Arc::new(WinHost), Some(toast), 1.0, 15.0);
-                (Some(m), None, name)
-            }
-            Err(e) => (None, Some(e), "Strata".to_string()),
-        };
+        let (mgr, setup_error, name, cfg_copy) = build_engine(&home);
         let saved = saved_state(&home.join("state.json"));
         let alias = AliasController::new(saved.get("hermes_alias") == Some(&serde_json::Value::Bool(true)), true);
         let mut watch = WatchController::new(&saved);
@@ -207,6 +219,9 @@ impl EngineCtl {
             polled: false,
             show_window_req: false,
             alias,
+            generation: Arc::new(AtomicU64::new(0)),
+            pending_switch: None,
+            keep_records: false,
         }
     }
 
@@ -375,6 +390,7 @@ impl EngineCtl {
         };
         self.polled = true;
         let (tx, epoch, verified) = (self.tx.clone(), self.epoch.clone(), self.verified.clone());
+        let (generation, mine) = (self.generation.clone(), self.generation.load(Ordering::SeqCst));
         std::thread::Builder::new()
             .name("engine-metrics".into())
             .spawn(move || {
@@ -387,6 +403,9 @@ impl EngineCtl {
                 };
                 loop {
                     std::thread::sleep(Duration::from_secs_f64(LIVE_POLL_S));
+                    if generation.load(Ordering::SeqCst) != mine {
+                        return; // the settings were reloaded: a newer worker polls the new supervisor
+                    }
                     if !verified.load(Ordering::SeqCst) {
                         continue;
                     }
@@ -429,12 +448,19 @@ impl EngineCtl {
         let tx = self.tx.clone();
         let pids = self.pids.clone();
         let verified = self.verified.clone();
+        let (generation, mine) = (self.generation.clone(), self.generation.load(Ordering::SeqCst));
         std::thread::Builder::new()
             .name("engine-status".into())
             .spawn(move || {
                 loop {
+                    if generation.load(Ordering::SeqCst) != mine {
+                        return;
+                    }
                     let status = m.status();
                     let active = status.state == Phase::Active;
+                    if generation.load(Ordering::SeqCst) != mine {
+                        return; // reloaded while this status was read: it describes the old settings
+                    }
                     verified.store(active, Ordering::SeqCst);
                     let engine_mb = if active { m.engine_memory_mb() } else { None };
                     let p: Vec<u32> = if active { m.engine_pids().into_iter().collect() } else { Vec::new() };
@@ -446,6 +472,108 @@ impl EngineCtl {
                 }
             })
             .expect("engine-status thread");
+    }
+
+    /// The settings changed on disk (a model or engine choice): build the supervisor again from config.json, with
+    /// fresh watchers and workers. Only while nothing runs (Idle): a running engine is never left without the
+    /// supervisor that knows it.
+    pub fn reload(&mut self) -> bool {
+        if self.ui != Ui::Idle {
+            return false;
+        }
+        let home = data_dir();
+        let (mgr, setup_error, name, cfg) = build_engine(&home);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.verified.store(false, Ordering::SeqCst);
+        self.pids.lock().unwrap().clear();
+        self.watch.watchers = None; // ends the old watcher threads
+        self.watch_rx = None;
+        self.mgr = mgr;
+        self.setup_error = setup_error;
+        self.name = name;
+        self.cfg = cfg;
+        if let Some(m) = &self.mgr {
+            let (wtx, wrx) = channel();
+            let w = Watchers::start(Arc::new(self.cfg.clone()), m.clone(), wtx, self.t0);
+            self.watch.watchers = Some(Box::new(w));
+            self.watch_rx = Some(wrx);
+        }
+        self.metrics = MetricsStore::new(MAX_REQUESTS);
+        self.metrics_fails = 0;
+        self.polled = false;
+        self.model = None;
+        self.loaded = None;
+        self.start_status_worker();
+        self.start_metrics_worker();
+        true
+    }
+
+    /// Write one change to config.json (locked read-modify-write, the Python app's format) and reload.
+    fn write_config(&mut self, write: &ConfigWrite, label: &str) -> bool {
+        let path = data_dir().join("config.json");
+        let res = config_store::update::<config_store::ConfigError>(&path, |c| {
+            write(c);
+            Ok(())
+        });
+        match res {
+            Ok(_) => {
+                self.reload();
+                self.note = Some(format!("Model set to {label}"));
+                true
+            }
+            Err(e) => {
+                self.note = Some(format!("Save failed: {e:?}"));
+                false
+            }
+        }
+    }
+
+    /// The model picker's choice. Off: saved now. Serving: the engine is turned off (the normal, safe stop), then
+    /// the choice is saved and the new model started; a running reply keeps the old model. Busy states: refused.
+    pub fn apply_config(&mut self, write: ConfigWrite, label: String) -> Result<(), String> {
+        match self.ui {
+            Ui::Idle => {
+                if self.write_config(&write, &label) {
+                    self.note = Some(format!("Model set to {label} · Turn on to start it"));
+                    Ok(())
+                } else {
+                    Err(self.note.clone().unwrap_or_default())
+                }
+            }
+            Ui::Serving => {
+                let Some(m) = self.mgr.clone() else { return Err("No engine is set up".into()) };
+                let tx = self.tx.clone();
+                if !m.stop_endpoint(Box::new(move |r| {
+                    let _ = tx.send(Ev::Stopped(r));
+                }), false)
+                {
+                    return Err(format!("{} could not be turned off now", self.name));
+                }
+                self.pending_switch = Some((write, label.clone()));
+                self.ui = Ui::Stopping;
+                self.note = Some(format!("Switching to {label}…"));
+                Ok(())
+            }
+            _ => Err(format!("{} is starting or stopping · try again in a moment", self.name)),
+        }
+    }
+
+    /// The picker's engine choice: only while off (a running engine is never left without its supervisor).
+    pub fn switch_engine(&mut self, write: ConfigWrite, name: &str) -> Result<(), String> {
+        if self.ui != Ui::Idle {
+            return Err(format!("Turn {} off first to change the engine", self.name));
+        }
+        if self.write_config(&write, name) {
+            self.note = Some(format!("Engine set to {name}"));
+            Ok(())
+        } else {
+            Err(self.note.clone().unwrap_or_default())
+        }
+    }
+
+    /// Off and nothing in between (the picker may change the engine itself only then).
+    pub fn is_idle(&self) -> bool {
+        self.ui == Ui::Idle
     }
 
     /// Turn on / Turn off. A stop the engine refused as busy is forced by a second click within 30 s.
@@ -523,7 +651,11 @@ impl EngineCtl {
                     for (name, _pid, why) in &res.failed {
                         parts.push(format!("{name}: {why}"));
                     }
-                    self.records = res.records;
+                    if std::mem::take(&mut self.keep_records) {
+                        self.records.extend(res.records); // a model switch: the old model's closed apps stay listed
+                    } else {
+                        self.records = res.records;
+                    }
                     self.start_engine();
                     if !parts.is_empty() {
                         self.note = Some(parts.join(" · "));
@@ -571,13 +703,23 @@ impl EngineCtl {
                         self.watch.arm_resume(cause);
                         self.ui = Ui::Idle;
                         self.loaded = None;
-                        self.reopen();
+                        let switch = self.pending_switch.take();
+                        if switch.is_none() {
+                            self.reopen();
+                        }
                         self.ready_at = None;
                         self.metrics.clear_live(); // the bars stay as "last"; nothing live outlives the engine
                         self.model = None;
                         self.engine_mb = 0.0;
                         let freed = r.ram_freed_mb / 1024.0;
                         self.note = (r.ram_freed_mb >= 100.0).then(|| format!("Freed {freed:.1} GB"));
+                        if let Some((write, label)) = switch {
+                            // a model switch: the closed apps stay closed, the new model starts (main._switch_start)
+                            if self.write_config(&write, &label) {
+                                self.keep_records = true;
+                                self.begin_turn_on();
+                            }
+                        }
                     } else if r.error.as_deref() == Some("busy") && stop_game.is_some() {
                         // a request arrived just as the game stop ran: wait for it again, no box over the game
                         // (without polls: tried again from the status ticks)
@@ -586,6 +728,12 @@ impl EngineCtl {
                         self.ui = Ui::Serving;
                         self.game_stop = stop_game;
                         self.game_idle_since = (!self.polled).then(Instant::now);
+                    } else if r.error.as_deref() == Some("busy") && self.pending_switch.take().is_some() {
+                        self.clear_stop_toast();
+                        self.skip_reopen_once = false;
+                        self.ui = Ui::Serving;
+                        self.note =
+                            Some("A reply is running · the model was not switched; try again when it ends".into());
                     } else if r.error.as_deref() == Some("busy") {
                         self.clear_stop_toast();
                         self.skip_reopen_once = false;
@@ -595,6 +743,7 @@ impl EngineCtl {
                     } else {
                         self.clear_stop_toast();
                         self.skip_reopen_once = false;
+                        self.pending_switch = None;
                         self.ui = Ui::Serving;
                         self.note = r.error.or(Some("The engine did not stop".into()));
                     }

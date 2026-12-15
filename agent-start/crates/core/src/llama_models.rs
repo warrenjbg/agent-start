@@ -666,17 +666,17 @@ pub fn apply_launch(cfg: &mut PyValue, info: &LlamaLaunch) {
     cfg.set("launch_cwd", PyValue::Str(ntpath::dirname(&info.program)));
     apply(cfg, old.as_deref(), &info.args, &info.models, &ntpath::dirname(&info.program));
     let ports = values(&info.args, "--port");
-    if !info.args.iter().any(|a| flag(a).starts_with("--port=")) && ports.len() == 1 {
-        if let Some(port) = ports[0].and_then(port_value) {
-            cfg.set("port", PyValue::Int(port.to_string()));
-            cfg.set("endpoint_url", PyValue::Str(format!("http://127.0.0.1:{port}/v1")));
-        }
+    if !info.args.iter().any(|a| flag(a).starts_with("--port=")) && ports.len() == 1
+        && let Some(port) = ports[0].and_then(port_value)
+    {
+        cfg.set("port", PyValue::Int(port.to_string()));
+        cfg.set("endpoint_url", PyValue::Str(format!("http://127.0.0.1:{port}/v1")));
     }
     let keys = values(&info.args, "--api-key");
-    if let Some(Some(last)) = keys.last().filter(|k| k.is_some_and(|s| !s.is_empty())) {
-        if let Some(first) = last.split(',').map(py_strip).find(|k| !k.is_empty()) {
-            cfg.set("api_key", PyValue::Str(first.to_string()));
-        }
+    if let Some(Some(last)) = keys.last().filter(|k| k.is_some_and(|s| !s.is_empty()))
+        && let Some(first) = last.split(',').map(py_strip).find(|k| !k.is_empty())
+    {
+        cfg.set("api_key", PyValue::Str(first.to_string()));
     }
 }
 

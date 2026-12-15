@@ -1,0 +1,93 @@
+//! Pictures of the windows for review, drawn offscreen by Slint's software renderer (no window, no process, no
+//! data folder). Run on demand:
+//!   AGENT_START_SHOT_DIR=<folder> cargo test -p agent-start window_pictures -- --ignored
+//! One test draws every window in turn (Slint takes one platform per process).
+
+use crate::{PickRow, PickerWindow};
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
+use slint::platform::{Platform, WindowAdapter};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::rc::Rc;
+
+struct Offscreen(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Offscreen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The window's pixels as a 24-bit BMP.
+fn bmp(buf: &[Rgb565Pixel], w: u32, h: u32) -> Vec<u8> {
+    let row_bytes = (w * 3).div_ceil(4) * 4;
+    let mut out = Vec::new();
+    out.extend(b"BM");
+    out.extend((54 + row_bytes * h).to_le_bytes());
+    out.extend(0u32.to_le_bytes());
+    out.extend(54u32.to_le_bytes());
+    out.extend(40u32.to_le_bytes());
+    out.extend((w as i32).to_le_bytes());
+    out.extend((h as i32).to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(24u16.to_le_bytes());
+    out.extend([0u8; 24]);
+    for y in (0..h).rev() {
+        let mut line = Vec::new();
+        for x in 0..w {
+            let p = buf[(y * w + x) as usize].0;
+            let (r, g, b) = (((p >> 11) & 31) << 3, ((p >> 5) & 63) << 2, (p & 31) << 3);
+            line.extend([b as u8, g as u8, r as u8]);
+        }
+        line.resize(row_bytes as usize, 0);
+        out.extend(line);
+    }
+    out
+}
+
+fn shoot(win: &Rc<MinimalSoftwareWindow>, ui: &impl ComponentHandle, w: u32, h: u32, path: &std::path::Path) {
+    win.set_size(slint::PhysicalSize::new(w, h));
+    ui.show().unwrap();
+    let mut buf = vec![Rgb565Pixel(0); (w * h) as usize];
+    win.request_redraw();
+    win.draw_if_needed(|r| {
+        r.render(&mut buf, w as usize);
+    });
+    std::fs::write(path, bmp(&buf, w, h)).unwrap();
+    ui.hide().unwrap();
+}
+
+fn strs(v: &[&str]) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(v.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()))
+}
+
+fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
+    let ui = PickerWindow::new().unwrap();
+    ui.set_engines(strs(&["Strata", "llama.cpp"]));
+    ui.set_engine_index(1);
+    ui.set_source(r"Models in C:\Users\me\Downloads\llama-models".into());
+    let rows = [("Qwen3-30B-A3B-Q4_K_M · 17.3 GB", true), ("gemma-3-12b-it-Q4_K_M · 6.8 GB", false),
+                ("Qwen3-30B-A3B-Q4_K_M · 17.3 GB · Other", false)];
+    ui.set_rows(ModelRc::new(VecModel::from(
+        rows.iter().map(|(l, c)| PickRow { label: (*l).into(), current: *c }).collect::<Vec<_>>(),
+    )));
+    ui.set_chosen(1);
+    ui.set_ctx_labels(strs(&["Auto (llama.cpp decides)", "8K tokens", "16K tokens", "32K tokens"]));
+    ui.set_ctx_index(3);
+    ui.set_vision_possible(true);
+    ui.set_vision_on(true);
+    ui.set_vision_label("Pictures · mmproj-gemma-3-12b-f16".into());
+    ui.set_message("llama.cpp is on: switching turns it off and starts the new model".into());
+    ui.set_can_apply(true);
+    ui.set_apply_label("Switch (restarts it)".into());
+    shoot(win, &ui, 460, 520, &dir.join("picker.bmp"));
+}
+
+#[test]
+#[ignore]
+fn window_pictures() {
+    let Ok(dir) = std::env::var("AGENT_START_SHOT_DIR") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(win.clone()))).unwrap();
+    picker(&win, &dir);
+}
