@@ -1920,12 +1920,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 let rows = ui.get_sweep_rows();
                 if let Some(mut r) = rows.row_data(i) {
                     r.checked = !r.checked;
+                    let unsaved = ctl.borrow().sweep.as_ref().and_then(|s| s.extras.get(i)).is_some_and(|x| x.unsaved);
+                    r.unsaved = r.checked && unsaved;
                     rows.set_row_data(i, r);
                 }
                 // the button's cost and the live RAM line follow the tick at once
                 let c = ctl.borrow();
                 if let Some(sw) = &c.sweep {
-                    let (go, go_on, live) = sw.live(&c.name);
+                    let (go, go_on, live) = sw.live();
                     ui.set_sweep_go_label(go.into());
                     ui.set_sweep_go_enabled(go_on);
                     let (live, warn) = live.unwrap_or_default();
@@ -2336,7 +2338,7 @@ fn main() -> Result<(), slint::PlatformError> {
             } else if let Some(cr) = c.crashed.as_ref().filter(|_| c.ui == Ui::Idle) {
                 // the engine stopped by itself: the run log's telling lines under it, Restart as the main button
                 let code = agent_start_core::crash_note::code_text(cr.code);
-                (title, tone, detail) = ("Stopped unexpectedly", 3, format!("· {name} · {code}"));
+                (title, tone, detail) = ("Stopped unexpectedly", 3, format!("· {code}"));
                 (cr.lines.join("\n"), false)
             } else if let Some((why, _)) = c.failed.as_ref().filter(|_| c.ui == Ui::Idle) {
                 (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
@@ -2500,21 +2502,26 @@ fn main() -> Result<(), slint::PlatformError> {
                         .rows
                         .iter()
                         .enumerate()
-                        .map(|(i, (_, _, n, _, on))| SweepRow {
-                            name: short(n, 30).into(),
-                            detail: sw.details.get(i).cloned().unwrap_or_default().into(),
-                            checked: *on,
+                        .map(|(i, (_, _, n, mb, on))| {
+                            let x = sw.extras.get(i).copied();
+                            let vram = x.and_then(|x| x.vram_mb).filter(|v| *v >= 0.1 * 1024.0);
+                            SweepRow {
+                                name: short(n, 30).into(),
+                                ram: format!("{:.1} GB", mb / 1024.0).into(),
+                                vram: vram.map(|v| format!("VRAM {:.1} GB", v / 1024.0)).unwrap_or_default().into(),
+                                checked: *on,
+                                // the force-close warning only under a ticked app with windows
+                                unsaved: *on && x.is_some_and(|x| x.unsaved),
+                            }
                         })
                         .collect();
-                    let (go, go_on, live) = sw.live(&name);
+                    let (go, go_on, live) = sw.live();
                     ui.set_sweep_go_label(go.into());
                     ui.set_sweep_go_enabled(go_on);
                     let (live, warn) = live.unwrap_or_default();
                     ui.set_sweep_live(live.into());
                     ui.set_sweep_live_warn(warn);
                     ui.set_sweep_rows(ModelRc::new(VecModel::from(rows)));
-                    ui.set_sweep_title(sw.title.clone().into());
-                    ui.set_sweep_note(sw.note.clone().into());
                     ui.set_sweep_open(true);
                 }
                 None => ui.set_sweep_open(false),

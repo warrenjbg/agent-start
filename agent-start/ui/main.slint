@@ -4,11 +4,13 @@
 // the unpinned ones folded into "More stats". A bottom bar switches between Overview, Models, History and Settings.
 // All behaviour lives in Rust (main.rs, engine_ctl and the *_ctl controllers); this file only draws and forwards.
 
-// one app the start may close (the sweep list): its tick, name and what closing it frees
+// one app the start may close (the sweep list): its tick, name, RAM (the number column) and VRAM when it has some
 export struct SweepRow {
     name: string,
-    detail: string,      // "1.2 GB RAM · VRAM ~0.3 GB · why it may be closed"
+    ram: string,         // "1.2 GB"
+    vram: string,        // "VRAM 0.3 GB" (empty under 0.1 GB)
     checked: bool,
+    unsaved: bool,       // ticked and has windows: the force-close line under it
 }
 
 export struct RamRow {
@@ -20,7 +22,7 @@ export struct RamRow {
 }
 
 import { Theme, Motion } from "theme.slint";
-import { Divider, Button, Tick, Bar, Swatch, Pin, Link } from "widgets.slint";
+import { Divider, Button, Tick, Bar, Swatch, Pin, Link, LabelRow, Toggle } from "widgets.slint";
 export { Theme }
 import { ModelsView, ModelsData, FileRow } from "models.slint";
 import { PickerPanel, PickerData, PickRow } from "picker.slint";
@@ -489,8 +491,6 @@ export component AppWindow inherits Window {
     // ---- closing apps before a start: the list the scan found, ticked as planned; the user decides
     in property <bool> sweep-open;
     in property <[SweepRow]> sweep-rows;
-    in property <string> sweep-title;
-    in property <string> sweep-note;
     // the close button states its cost ("Close 3 & start · 5.2 GB"), and the live line follows the ticks
     in property <string> sweep-go-label: "Close & turn on";
     in property <bool> sweep-go-enabled: true;
@@ -804,50 +804,63 @@ export component AppWindow inherits Window {
                 line: false;
                 padding-top: 10px;
                 Text {
-                    text: root.sweep-title;
+                    text: "Free up RAM first?";
                     color: Theme.text;
                     font-size: Theme.fs-body;
                     font-weight: 600;
                     wrap: word-wrap;
                 }
-                if root.sweep-note != "": Text {
-                    text: root.sweep-note;
-                    color: Theme.muted;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: "Force-closes apps · unsaved work is lost.";
-                    color: Theme.warn;
+                // one verdict, from the prediction, following the ticks
+                if root.sweep-live != "": Text {
+                    text: root.sweep-live;
+                    color: root.sweep-live-warn ? Theme.warn : Theme.text-2;
                     font-size: Theme.fs-label;
                     wrap: word-wrap;
                 }
                 Rectangle { height: 6px; }
                 for row[i] in root.sweep-rows: Rectangle {
-                    height: 42px;
+                    height: row.unsaved ? 50px : 34px;
                     border-radius: 6px;
                     background: rt.has-hover ? Theme.hover : transparent;
-                    HorizontalLayout {
+                    VerticalLayout {
                         padding-left: 4px;
-                        padding-right: 4px;
-                        spacing: 10px;
-                        VerticalLayout {
-                            alignment: center;
-                            Tick { checked: row.checked; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            spacing: 1px;
+                        padding-right: 6px;
+                        alignment: center;
+                        spacing: 1px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Tick { checked: row.checked; }
+                            }
                             Text {
                                 text: row.name;
                                 color: Theme.text;
                                 font-size: Theme.fs-body;
                                 overflow: elide;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            if row.vram != "": Text {
+                                text: row.vram;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
                             }
                             Text {
-                                text: row.detail;
-                                color: Theme.muted;
+                                text: row.ram;
+                                color: Theme.text-2;
+                                font-size: Theme.fs-label;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                min-width: 52px;
+                            }
+                        }
+                        if row.unsaved: HorizontalLayout {
+                            padding-left: 28px;
+                            Text {
+                                text: "Force-closed · unsaved work in it is lost";
+                                color: Theme.warn;
                                 font-size: Theme.fs-label;
                                 overflow: elide;
                             }
@@ -858,33 +871,12 @@ export component AppWindow inherits Window {
                         clicked => { root.sweep-toggle(i); }
                     }
                 }
-                Rectangle {
-                    height: 32px;
-                    HorizontalLayout {
-                        spacing: 10px;
-                        padding-left: 4px;
-                        VerticalLayout {
-                            alignment: center;
-                            Tick { checked: root.reopen-after; }
-                        }
-                        Text {
-                            text: "Reopen them after turning off";
-                            color: Theme.text-2;
-                            font-size: Theme.fs-label;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
+                LabelRow {
+                    label: "Reopen afterwards";
+                    Toggle {
+                        checked: root.reopen-after;
+                        toggled(on) => { root.reopen-after = on; }
                     }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.reopen-after = !root.reopen-after; }
-                    }
-                }
-                if root.sweep-live != "": Text {
-                    text: root.sweep-live;
-                    color: root.sweep-live-warn ? Theme.warn : Theme.muted;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
                 }
                 Rectangle { height: 8px; }
                 Button {
@@ -895,19 +887,9 @@ export component AppWindow inherits Window {
                     clicked => { root.sweep-go(); }
                 }
                 Rectangle { height: 8px; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Button {
-                        horizontal-stretch: 1;
-                        label: "Turn on only";
-                        clicked => { root.sweep-skip(); }
-                    }
-                    Button {
-                        horizontal-stretch: 1;
-                        kind: 2;
-                        label: "Cancel";
-                        clicked => { root.sweep-cancel(); }
-                    }
+                Button {
+                    label: "Start without closing";
+                    clicked => { root.sweep-skip(); }
                 }
             }
 

@@ -518,7 +518,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     // the engine stopped by itself: the state, the run log's telling lines, Open log, Restart
     ui.set_state_title("Stopped unexpectedly".into());
     ui.set_state_tone(3);
-    ui.set_status_detail("· Strata · exit code 0xC0000005".into());
+    ui.set_status_detail("· exit code 0xC0000005".into());
     ui.set_message("RuntimeError: CUDA error: an illegal memory access was encountered\nstrata serve: the engine \
                     process ended (code 3221225477)".into());
     ui.set_message_link("Open strata-20261216-101500.log".into());
@@ -564,19 +564,26 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_state_tone(2);
     ui.set_status_detail("· choose apps to close".into());
     ui.set_busy(true);
-    ui.set_sweep_title("Close 2 apps to free 6.1 GB?".into());
-    ui.set_sweep_note("Strata needs about 9.6 GB; 3.5 GB is free.".into());
-    let rows = [("Google Chrome", "3.9 GB RAM · VRAM ~0.4 GB · browser", true),
-                ("Discord", "1.2 GB RAM · VRAM n/a · chat app", true),
-                ("Spotify", "1.0 GB RAM · VRAM n/a · not used for 2 h", false)];
+    // "Free up RAM first?": one verdict, rows with a RAM column (VRAM only from 0.1 GB), the force-close line only
+    // under a ticked app with windows, Reopen afterwards, one primary and one secondary button
+    let rows = [("Google Chrome", "3.9 GB", "VRAM 0.4 GB", true, true), ("Discord", "1.2 GB", "", true, false),
+                ("Spotify", "1.0 GB", "", false, false)];
     ui.set_sweep_go_label("Close 2 & start · 5.1 GB".into());
-    ui.set_sweep_live("Still ~1.0 GB short → Low-RAM mode (slower)".into());
+    ui.set_sweep_go_enabled(true);
+    ui.set_sweep_live("~10.0 GB short: will read from SSD".into());
     ui.set_sweep_live_warn(true);
+    ui.set_reopen_after(true);
     ui.set_sweep_rows(ModelRc::new(VecModel::from(
-        rows.iter().map(|(n, d, c)| SweepRow { name: (*n).into(), detail: (*d).into(), checked: *c }).collect::<Vec<_>>(),
+        rows.iter()
+            .map(|(n, r, v, c, u)| SweepRow { name: (*n).into(), ram: (*r).into(), vram: (*v).into(), checked: *c,
+                                              unsaved: *u })
+            .collect::<Vec<_>>(),
     )));
     ui.set_sweep_open(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-sweep-{t}.bmp")));
+    ui.set_sweep_live("Enough RAM for full speed".into());
+    ui.set_sweep_live_warn(false);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-sweep-enough-{t}.bmp")));
     ui.set_sweep_open(false);
     // serving with the card nearly full: the warning line, the amber bar, and an update question
     serving(&ui);

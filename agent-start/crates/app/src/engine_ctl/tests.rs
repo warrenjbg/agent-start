@@ -1432,21 +1432,29 @@ fn the_close_list_states_its_cost_and_follows_the_ticks() {
     let mut sw = super::SweepChoice {
         seen: Default::default(),
         rows: vec![(1, 1.0, "Chrome".into(), 3072.0, true), (2, 2.0, "Discord".into(), 2048.0, false)],
-        title: String::new(), note: String::new(), details: Vec::new(), plan: Some(plan),
+        extras: Vec::new(),
+        plan: Some(plan),
         sure: true,
     };
-    let (button, on, line) = sw.live("Strata");
+    // the close-apps screen's one verdict line (item 8; worded on purpose, was "Still ~1.0 GB short → ...")
+    let (button, on, line) = sw.live();
     assert_eq!((button.as_str(), on), ("Close 1 & start · 3.0 GB", true));
-    assert_eq!(line, Some(("Still ~1.0 GB short → Low-RAM mode (slower)".to_string(), true)));
+    assert_eq!(line, Some(("~1.0 GB short: will read from SSD".to_string(), true)));
     sw.rows[1].4 = true;
-    let (button, _, line) = sw.live("Strata");
+    let (button, _, line) = sw.live();
     assert_eq!(button, "Close 2 & start · 5.0 GB");
-    assert_eq!(line, Some(("Ticked apps free ~5.0 GB → full speed".to_string(), false)));
+    assert_eq!(line, Some(("Enough RAM for full speed once these close".to_string(), false)));
+    sw.sure = false;
+    assert_eq!(sw.live().2, Some(("May need SSD mode".to_string(), true)), "never measured: no promise");
     sw.rows.iter_mut().for_each(|r| r.4 = false);
-    assert!(!sw.live("Strata").1, "nothing ticked: the close button is off");
+    let (button, on, _) = sw.live();
+    assert!(!on && button == "Close & start", "nothing ticked: the close button is off");
     let mut a = app(5, "Chrome", r"C:\c.exe");
-    a.reason = "browser".into();
-    assert_eq!(super::row_detail(&a), "0.9 GB RAM · VRAM n/a · browser");
+    a.hwnds = vec![42];
+    assert!(super::SweepExtra::of(&a).unsaved, "an app with windows may lose unsaved work");
+    a.hwnds.clear();
+    a.category = "background";
+    assert!(!super::SweepExtra::of(&a).unsaved);
 }
 
 #[test]
