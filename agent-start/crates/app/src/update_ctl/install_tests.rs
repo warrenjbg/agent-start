@@ -38,6 +38,7 @@ pub(super) fn inert_host() -> InstallHost {
         exit_later: Box::new(|_| {}),
         install_dir: None,
         cleanup: Box::new(|_| {}),
+        toast: Box::new(|_, _| {}),
     }
 }
 
@@ -235,6 +236,7 @@ fn rig(available: bool, keys: Vec<[u8; 32]>, spawn_error: Option<&'static str>) 
         exit_later: Box::new(move |ms| l4.borrow_mut().push(format!("exit:{ms}"))),
         install_dir: Some(INSTALL_DIR.into()),
         cleanup: Box::new(|_| {}),
+        toast: Box::new(|_, _| {}),
     };
     let save: SaveState = Box::new(move |k, v| {
         let what = if v == PyValue::Null { "null" } else { "set" };
@@ -474,4 +476,36 @@ fn progress_is_shown_and_a_late_event_after_a_failure_changes_nothing() {
     r.u.dl_tx.send(DlEvent::Progress(50, 100)).unwrap();
     assert_eq!(r.u.tick(true), "Update failed · download failed: HTTP 404");
     assert!(r.log().is_empty());
+}
+
+#[test]
+fn the_first_click_asks_and_only_install_on_the_question_downloads() {
+    let _s = serial();
+    let body = installer_bytes();
+    let mut r = rig(true, Vec::new(), None);
+    r.offer("9.9.0", &body);
+    r.u.ask(false, Some("Strata"), "Strata");
+    assert_eq!(r.u.action(), UpdateAction::Confirm);
+    let q = r.u.line();
+    assert!(q.starts_with("Install v9.9.0 (") && q.ends_with("MB)? The app restarts; Strata keeps running"), "{q}");
+    assert_eq!(*r.downloads.borrow(), 0, "asking downloads nothing");
+    r.u.decline();
+    assert_eq!(r.u.action(), UpdateAction::Install);
+    assert!(!r.u.line().starts_with("Install v"), "the question is gone: {}", r.u.line());
+    assert_eq!(*r.downloads.borrow(), 0, "Not now: nothing");
+    // busy: no question, the line says to wait
+    r.u.ask(true, None, "Strata");
+    assert_eq!(r.u.action(), UpdateAction::Install);
+    assert!(r.u.line().starts_with("Update waits until Strata"));
+    // asked, then the offer changes: the answer does not install another version
+    r.u.ask(false, None, "Strata");
+    r.offer("9.9.1", &body);
+    r.u.confirm(false, "Strata");
+    assert_eq!(*r.downloads.borrow(), 0, "the question was about 9.9.0");
+    // asked and confirmed: the download starts
+    r.u.ask(false, None, "Strata");
+    r.u.confirm(false, "Strata");
+    assert_eq!(*r.downloads.borrow(), 1);
+    assert_eq!(r.u.action(), UpdateAction::Cancel);
+    r.u.cancel();
 }

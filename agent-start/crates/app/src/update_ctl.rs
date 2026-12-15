@@ -19,7 +19,10 @@
 //! and the entry is cleared; an installed build with the daily check on then removes old downloaded installers
 //! (system::updater::cleanup_old: only AgentStart-Setup-<v>.exe not newer than this version and our .part files,
 //! directly in the updates folder, never through a link), on a worker.
-//! Not wired yet: the yes/no question before the download (the click is the choice) and the toast.
+//! The first click asks first (update_controller.install's yes/no: the version, about how many MB, that the app
+//! restarts and the engine keeps running): the update line shows the question with "Install" / "Not now" for a
+//! minute; only "Install" there downloads. A new version found by the daily check gets one Windows toast, as in
+//! Python (a result shown in Settings, where the user clicked, gets none).
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -88,7 +91,12 @@ pub struct InstallHost {
     pub install_dir: Option<String>,
     /// removes old downloaded installers for this version, on a worker (the next start, once)
     pub cleanup: Box<dyn Fn(String)>,
+    /// a Windows toast (title, message): a new version the daily check found
+    pub toast: Box<dyn Fn(&str, &str)>,
 }
+
+/// The install question waits this long for an answer, then goes (update_controller.install's box, on one line).
+pub const ASK_FOR_S: u64 = 60;
 
 /// The update line's / Settings' action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +106,8 @@ pub enum UpdateAction {
     Install,
     /// a download runs (or waits for a quiet moment)
     Cancel,
+    /// the install question is up: "Install" downloads, "Not now" drops it
+    Confirm,
 }
 
 pub struct UpdateCtl {
@@ -124,6 +134,8 @@ pub struct UpdateCtl {
     /// state.json's "update_pending" as the start found it (reported and cleared by the first tick)
     pending: Option<PyValue>,
     first_tick_done: bool,
+    /// the install question on the update line: (the version asked about, since when)
+    asking: Option<(String, Instant)>,
     /// the previous run's update result for the window's note ("Updated to X"); taken by the window
     start_note: Option<String>,
 }
@@ -250,6 +262,9 @@ impl InstallHost {
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned())),
             cleanup: Box::new(cleanup_real),
+            toast: Box::new(|title, msg| {
+                agent_start_system::toasts::show(title, msg, "Agent Start", "", &[], "");
+            }),
         }
     }
 }
@@ -304,6 +319,7 @@ impl UpdateCtl {
             installing_flag: Rc::default(),
             pending: state.get("update_pending").cloned(),
             first_tick_done: false,
+            asking: None,
             start_note: None,
         }
     }
@@ -344,6 +360,9 @@ impl UpdateCtl {
             if let Some((status, version)) = out.manual_result {
                 self.manual_text = manual_text(status, version.as_deref());
             }
+            if let Some((title, msg)) = out.toast {
+                (self.host.toast)(&title, &msg); // the daily check's news (a manual result is shown in Settings)
+            }
         }
         if self.sched.maybe_check(mono, epoch()) {
             self.start();
@@ -353,6 +372,12 @@ impl UpdateCtl {
         }
         if quiet && self.ready.is_some() {
             self.launch();
+        }
+        let stale = self.asking.as_ref().is_some_and(|(v, at)| {
+            at.elapsed().as_secs() >= ASK_FOR_S || self.sched.offer.as_ref().is_none_or(|o| o.version != *v)
+        });
+        if stale {
+            self.decline(); // unanswered (or the offer changed): the question goes, nothing is downloaded
         }
         self.line()
     }
@@ -374,12 +399,47 @@ impl UpdateCtl {
     pub fn action(&self) -> UpdateAction {
         if self.sched.installing {
             UpdateAction::None
+        } else if self.asking.is_some() {
+            UpdateAction::Confirm
         } else if self.stop.is_some() {
             UpdateAction::Cancel
         } else if self.sched.available && !self.sched.updating && self.sched.offer.is_some() {
             UpdateAction::Install
         } else {
             UpdateAction::None
+        }
+    }
+
+    /// The first click on Install (update_controller.install's question): the update line asks, with the version,
+    /// about how many MB, that the app restarts and that the engine keeps running. Nothing is downloaded yet.
+    pub fn ask(&mut self, engine_busy: bool, engine_running: Option<&str>, engine: &str) {
+        if !self.sched.available || self.sched.updating || self.sched.installing || self.stop.is_some() {
+            return;
+        }
+        let Some(info) = self.sched.offer.clone() else { return };
+        if engine_busy {
+            self.install_text = format!("Update waits until {engine} has started or stopped");
+            return;
+        }
+        let mb = (info.size as f64 / 1e6).round();
+        let keeps = engine_running.map(|e| format!("; {e} keeps running")).unwrap_or_default();
+        self.install_text = format!("Install v{} ({mb:.0} MB)? The app restarts{keeps}", info.version);
+        self.asking = Some((info.version, Instant::now()));
+    }
+
+    /// "Not now" (or no answer): the question goes.
+    pub fn decline(&mut self) {
+        if self.asking.take().is_some() {
+            self.install_text.clear();
+        }
+    }
+
+    /// "Install" on the question: the download starts (install()), for the version asked about only.
+    pub fn confirm(&mut self, engine_busy: bool, engine: &str) {
+        let Some((v, _)) = self.asking.take() else { return };
+        self.install_text.clear();
+        if self.sched.offer.as_ref().is_some_and(|o| o.version == v) {
+            self.install(engine_busy, engine);
         }
     }
 
@@ -595,6 +655,27 @@ mod tests {
         let save: SaveState = Box::new(move |k, v| s.borrow_mut().push((k.into(), v)));
         let u = UpdateCtl::with(&state, available, save, checker, install_tests::inert_host());
         (u, saved, calls)
+    }
+
+    #[test]
+    fn a_new_version_found_by_the_daily_check_gets_one_toast() {
+        let shown: Rc<RefCell<Vec<String>>> = Rc::default();
+        let sh = shown.clone();
+        let checker: Checker = Box::new(|tx, _| {
+            tx.send((Status::Newer, Some(UpdateInfo { version: "99.0.0".into(), ..Default::default() }))).is_ok()
+        });
+        let mut host = install_tests::inert_host();
+        host.toast = Box::new(move |_, msg| sh.borrow_mut().push(msg.to_string()));
+        let state = agent_start_core::pyjson::loads("{}").unwrap();
+        let mut u = UpdateCtl::with(&state, true, Box::new(|_, _| {}), checker, host);
+        u.tick(true);
+        u.tick(true);
+        assert_eq!(shown.borrow().len(), 1, "{:?}", shown.borrow());
+        assert!(shown.borrow()[0].starts_with("Version 99.0.0 is available."));
+        // a check asked for in Settings shows its answer there: no toast
+        u.check_now();
+        u.tick(true);
+        assert_eq!(shown.borrow().len(), 1);
     }
 
     #[test]

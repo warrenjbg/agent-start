@@ -397,6 +397,9 @@ export component AppWindow inherits Window {
     // its link: "Install" / "Cancel" (empty: none)
     in property <string> update-action;
     callback update-action-clicked();
+    // the install question is up: a second link, "Not now"
+    in property <bool> update-asking;
+    callback update-decline-clicked();
 
     callback toggle-engine();
     // the models window (the models folder's files, delete one, download from Hugging Face)
@@ -539,6 +542,8 @@ export component AppWindow inherits Window {
                 color: Theme.text2;
                 font-size: Theme.fs-caption;
                 vertical-alignment: center;
+                wrap: word-wrap;   // a long line (the install question) wraps instead of pushing its links away
+                max-width: 250px;
             }
             if root.update-action != "": Text {
                 text: root.update-action;
@@ -548,6 +553,16 @@ export component AppWindow inherits Window {
                 update-link := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.update-action-clicked(); }
+                }
+            }
+            if root.update-asking: Text {
+                text: "Not now";
+                color: decline-link.has-hover ? Theme.text : Theme.muted;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
+                decline-link := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.update-decline-clicked(); }
                 }
             }
         }

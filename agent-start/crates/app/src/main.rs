@@ -676,6 +676,12 @@ fn update_clicked(updates: &RefCell<update_ctl::UpdateCtl>, ctl: &EngineCtl) {
     let mut u = updates.borrow_mut();
     match u.action() {
         update_ctl::UpdateAction::Install => {
+            // asked first (update_controller.install's yes/no), on the update line
+            let busy = matches!(ctl.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing) || ctl.sweep.is_some();
+            let running = (ctl.ui == Ui::Serving).then_some(ctl.name.as_str());
+            u.ask(busy, running, &ctl.name);
+        }
+        update_ctl::UpdateAction::Confirm => {
             let busy = matches!(ctl.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing) || ctl.sweep.is_some();
             u.install(busy, &ctl.name);
         }
@@ -757,6 +763,7 @@ fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &Engine
         match u.action() {
             update_ctl::UpdateAction::Install => format!("Install v{}", u.offer_version().unwrap_or_default()),
             update_ctl::UpdateAction::Cancel => "Cancel update".into(),
+            update_ctl::UpdateAction::Confirm => format!("Yes, install v{}", u.offer_version().unwrap_or_default()),
             update_ctl::UpdateAction::None => String::new(),
         }
         .into(),
@@ -1447,6 +1454,10 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     let installing = ctl.borrow().update_installing.clone();
     let updates = Rc::new(RefCell::new(update_ctl::UpdateCtl::new(singleton.clone(), installing)));
+    ui.on_update_decline_clicked({
+        let updates = updates.clone();
+        move || updates.borrow_mut().decline()
+    });
     ui.on_update_action_clicked({
         let (updates, ctl) = (updates.clone(), ctl.clone());
         move || update_clicked(&updates, &ctl.borrow())
@@ -1707,6 +1718,7 @@ fn main() -> Result<(), slint::PlatformError> {
             {
                 let mut u = updates.borrow_mut();
                 ui.set_update_note(u.tick(quiet).into());
+                ui.set_update_asking(u.action() == update_ctl::UpdateAction::Confirm);
                 if let Some(n) = u.take_start_note() {
                     c.note = Some(n); // the previous run's update: "Updated to X" / "did not install"
                 }
@@ -1714,6 +1726,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     match u.action() {
                         update_ctl::UpdateAction::Install => "Install",
                         update_ctl::UpdateAction::Cancel => "Cancel",
+                        update_ctl::UpdateAction::Confirm => "Install",
                         update_ctl::UpdateAction::None => "",
                     }
                     .into(),

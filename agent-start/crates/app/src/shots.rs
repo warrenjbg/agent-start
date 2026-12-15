@@ -246,6 +246,10 @@ fn main_pins(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.set_pin_decode(false);
     ui.set_expanded(false);
     shoot(win, &ui, 376, 200, &dir.join("main-nothing-pinned.bmp"));
+    ui.set_update_note("Install v1.14.0 (19 MB)? The app restarts; Strata keeps running".into());
+    ui.set_update_action("Install".into());
+    ui.set_update_asking(true);
+    shoot(win, &ui, 376, 220, &dir.join("main-update-ask.bmp"));
 }
 
 #[test]
