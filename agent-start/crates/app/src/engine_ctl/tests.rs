@@ -2031,6 +2031,13 @@ fn turn_on_skips_the_close_list_only_when_the_model_surely_fits() {
         pump(&mut c, "the preview", |c| c.preview_apps.is_some() && c.fits.generation() > generation);
         c.fits.put(source_of(c.cfg()).expect("a llama.cpp model"), Need::Llama(need_gib));
         assert_eq!(c.turn_on_closes().is_none(), skips, "the line agrees with Turn on: need {need_gib:?}, on {on}");
+        if skips {
+            // the scan's RAM plan short of RAM refuses the skip at start: the line stays too
+            let kept = c.preview_apps.clone();
+            c.preview_apps.as_mut().unwrap().enough_now = Some(false);
+            assert!(c.turn_on_closes().is_some(), "a plan that says 'not enough' keeps the line");
+            c.preview_apps = kept;
+        }
         c.toggle();
         if skips {
             pump(&mut c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);

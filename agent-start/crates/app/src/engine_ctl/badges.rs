@@ -24,7 +24,12 @@ impl EngineCtl {
     /// free now, and the scan's RAM plan (when there is one) agrees that it fits without closing anything. Unknown
     /// is never sure.
     pub fn surely_fits(&self, plan: Option<&agent_start_core::ram_plan::RamPlan>) -> bool {
-        plan.is_none_or(|p| p.enough_now)
+        self.surely_fits_when(plan.map(|p| p.enough_now))
+    }
+
+    /// surely_fits on what the plan said alone: was there enough RAM free now (None: no plan).
+    fn surely_fits_when(&self, enough_now: Option<bool>) -> bool {
+        enough_now.unwrap_or(true)
             && fit_read::source_of(&self.cfg).and_then(|s| self.fit_for(&s)) == Some(Fit::Fits)
     }
 
@@ -32,13 +37,17 @@ impl EngineCtl {
     /// off and the model surely fits. The Off block's "Closes … first" line reads the same rule, so it never
     /// promises a close that Turn on will not do.
     pub fn sweep_skipped(&self, plan: Option<&agent_start_core::ram_plan::RamPlan>) -> bool {
-        self.skip_sweep_fits && self.surely_fits(plan)
+        self.sweep_skipped_when(plan.map(|p| p.enough_now))
+    }
+
+    fn sweep_skipped_when(&self, enough_now: Option<bool>) -> bool {
+        self.skip_sweep_fits && self.surely_fits_when(enough_now)
     }
 
     /// While off: the apps Turn on will offer to close first, as the last preview scan found them; None when it
     /// closes nothing (no app could close, or the list is skipped because the model fits).
     pub fn turn_on_closes(&self) -> Option<&super::PreviewApps> {
-        self.preview_apps.as_ref().filter(|p| !p.apps.is_empty() && !self.sweep_skipped(p.plan.as_ref()))
+        self.preview_apps.as_ref().filter(|p| !p.apps.is_empty() && !self.sweep_skipped_when(p.enough_now))
     }
 
     /// The badge under the model's name while off (nothing over an error, a crash or a missing set-up).

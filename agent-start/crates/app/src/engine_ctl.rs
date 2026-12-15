@@ -237,8 +237,8 @@ pub enum Ev {
     Reopened(String, Vec<LaunchRecord>, u64),
     /// "Reopening apps 2/3 · Discord started"
     ReopenProgress(String),
-    /// the read-only preview while off: what Turn on would offer to close, what the engine needs (MB), and how
-    /// much the apps that could close hold (MB; None: no scan)
+    /// the read-only preview while off: what Turn on would offer to close, what the engine needs (MB), how much
+    /// the apps that could close hold (MB; None: no scan), and those apps for the "Closes … first" line
     Preview(Option<String>, Option<f64>, Option<f64>, Option<PreviewApps>),
     /// one Hermes alias update finished: (the model it was for, its result)
     Alias(String, agent_start_core::hermes_alias::AliasResult),
@@ -305,16 +305,15 @@ impl SweepChoice {
 /// A preview scan while off runs at most this often (the window on screen only).
 const PREVIEW_S: f64 = 30.0;
 
-/// app_workers.format_preview: "2 apps to close · 4.1 GB · Chrome, Discord" (the apps the RAM plan would tick, else
-/// all that could close), the names cut to one line with "+2 more".
 /// The Off block's "Closes … first" line: the apps Turn on would close (the RAM plan's ticks, else all that could
-/// close) as (process name, exe path), their RAM in MB, and the scan's RAM plan, which the start flow's own rule
-/// (EngineCtl::sweep_skipped) reads to tell whether Turn on closes anything at all. Display text only.
+/// close) as (process name, exe path), their RAM in MB, and whether the scan's RAM plan found enough RAM free now
+/// (None: no plan), which the start flow's own rule (EngineCtl::sweep_skipped) reads to tell whether Turn on closes
+/// anything at all. Display only: never a close target (a close always works from the start's own fresh scan).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreviewApps {
     pub apps: Vec<(String, String)>,
     pub mb: f64,
-    pub plan: Option<RamPlan>,
+    pub enough_now: Option<bool>,
 }
 
 /// The preview's apps (see PreviewApps). None: nothing could close.
@@ -330,7 +329,7 @@ pub fn preview_row(apps: &[App], plan: Option<&RamPlan>) -> Option<PreviewApps> 
     Some(PreviewApps {
         apps: pool.iter().map(|a| (a.name.clone(), a.exe.clone())).collect(),
         mb: pool.iter().map(|a| a.ram_mb).sum(),
-        plan: plan.cloned(),
+        enough_now: plan.map(|p| p.enough_now),
     })
 }
 
@@ -347,6 +346,8 @@ pub fn names_row<'a>(names: impl Iterator<Item = &'a str>) -> String {
     format!("{}{more}", shown.join(", "))
 }
 
+/// app_workers.format_preview: "2 apps to close · 4.1 GB · Chrome, Discord" (the apps the RAM plan would tick, else
+/// all that could close), the names cut to one line with "+2 more".
 pub fn format_preview(apps: &[App], plan: Option<&RamPlan>) -> String {
     if apps.is_empty() {
         return "Nothing to close".into();
