@@ -50,6 +50,10 @@ pub struct PickerView {
     pub vision_label: String,
     pub message: String,
     pub can_apply: bool,
+    /// the chosen row is the model in use and its context / vision are unchanged (the button is a status then);
+    /// `current_changed`: it is the model in use with other settings (the button restarts it with them)
+    pub current_same: bool,
+    pub current_changed: bool,
     /// llama.cpp: the builds the search found (empty: no Build choice shown) and the one chosen
     pub builds: Vec<String>,
     pub build_index: i32,
@@ -513,6 +517,8 @@ impl PickerCtl {
             vision_label: self.vision_label.clone(),
             message: if empty && self.message.is_empty() { self.empty_text() } else { self.message.clone() },
             can_apply: self.fit_job.is_none() && self.vet_job.is_none() && self.write().is_some(),
+            current_same: self.chosen_current() && self.write().is_none(),
+            current_changed: self.chosen_current() && self.write().is_some(),
             builds: llama_finder::unique_build_labels(self.builds()),
             build_index: self.build_index as i32,
             can_search: self.engine_id == "llama_cpp" || self.engine_id == "strata",
@@ -532,6 +538,10 @@ impl PickerCtl {
                     .map(|model| Source::Llama { model, args: launch.args.clone() }),
             })
             .collect()
+    }
+
+    fn chosen_current(&self) -> bool {
+        self.chosen.and_then(|c| self.rows.get(c)).is_some_and(|r| r.current)
     }
 
     fn empty_text(&self) -> String {
@@ -876,6 +886,19 @@ mod tests {
         assert!(v.rows[0].1);
         assert_eq!(v.ctx_labels[v.ctx_index as usize], "8K tokens");
         assert!(p.write().is_none(), "the model in use, unchanged: nothing to save");
+        assert!(v.current_same && !v.current_changed, "the button is a status: Current model · in use");
+    }
+
+    #[test]
+    fn the_model_in_use_with_other_settings_can_restart_and_another_model_is_neither() {
+        let mut p = PickerCtl::from_cfg(llama_cfg(), &fake_rows);
+        let i = p.ctx.iter().position(|(_, n)| *n == Some(32768)).unwrap();
+        p.set_context(i, true);
+        let v = p.view();
+        assert!(!v.current_same && v.current_changed && v.can_apply, "Restart with these settings");
+        p.choose(1);
+        let v = p.view();
+        assert!(!v.current_same && !v.current_changed && v.can_apply);
     }
 
     #[test]

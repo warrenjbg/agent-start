@@ -673,9 +673,16 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     }
     w.set_message(msg.into());
     w.set_can_apply(v.can_apply || ask.is_some());
+    // starting or stopping: the strip and the greyed button say so; the chosen row stays chosen for later
+    w.set_busy(picker_busy(ctl).into());
+    w.set_current_same(v.current_same && ask.is_none());
     w.set_apply_label(
         if ask.is_some() {
             "Turn off and switch"
+        } else if v.current_changed && ctl.ui == Ui::Serving {
+            "Restart with these settings"
+        } else if v.current_changed {
+            "Use these settings"
         } else if ctl.ui == Ui::Serving {
             "Switch (restarts it)"
         } else {
@@ -688,6 +695,20 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     let builds: Vec<SharedString> = v.builds.into_iter().map(SharedString::from).collect();
     w.set_builds(ModelRc::new(VecModel::from(builds)));
     w.set_build_index(v.build_index);
+}
+
+/// "Strata is starting… 0:12" / "Strata is stopping…" while the engine is busy (the picker's strip and button);
+/// empty when it is off or serving.
+fn picker_busy(ctl: &EngineCtl) -> String {
+    match ctl.ui {
+        Ui::Starting(t0) => {
+            let s = t0.elapsed().as_secs();
+            format!("{} is starting… {}:{:02}", ctl.name, s / 60, s % 60)
+        }
+        Ui::Preparing => format!("{} is starting…", ctl.name),
+        Ui::Stopping => format!("{} is stopping…", ctl.name),
+        Ui::Idle | Ui::Serving => String::new(),
+    }
 }
 
 /// Use this model: the chosen row's change through engine_ctl (off: saved; serving: the safe stop first).
@@ -772,11 +793,15 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
         let (cc, rd) = (c.clone(), redraw.clone());
         let (ctl, ww) = (ctl.clone(), ui.as_weak());
         let mut fit_gen = ctl.borrow().fits.generation();
+        let mut busy_was = picker_busy(&ctl.borrow());
         timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
             let changed = cc.borrow_mut().poll();
             let fits_now = ctl.borrow().fits.generation();
-            if changed || fits_now != fit_gen {
+            // the busy strip follows the engine (its clock, then back to the chosen row's button)
+            let busy_now = picker_busy(&ctl.borrow());
+            if changed || fits_now != fit_gen || busy_now != busy_was {
                 fit_gen = fits_now;
+                busy_was = busy_now;
                 rd();
             }
             // a found launcher passed its second check: used now, if the engine is still off

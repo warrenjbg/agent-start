@@ -97,6 +97,24 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_can_search(true);
     ui.set_picker_open(true);
     shoot(win, &ui, 330, 600, &dir.join(format!("picker-{t}.bmp")));
+    // starting or stopping: the amber strip and the greyed button say so; the chosen row stays chosen
+    w.set_message("".into());
+    w.set_busy("Strata is starting… 0:12".into());
+    shoot(win, &ui, 330, 600, &dir.join(format!("picker-busy-starting-{t}.bmp")));
+    w.set_busy("Strata is stopping…".into());
+    shoot(win, &ui, 330, 600, &dir.join(format!("picker-busy-stopping-{t}.bmp")));
+    w.set_busy("".into());
+    // the model in use, unchanged: a status; then its context changed: Restart with these settings
+    w.set_chosen(0);
+    w.set_current_same(true);
+    w.set_can_apply(false);
+    shoot(win, &ui, 330, 600, &dir.join(format!("picker-current-{t}.bmp")));
+    w.set_current_same(false);
+    w.set_can_apply(true);
+    w.set_apply_label("Restart with these settings".into());
+    shoot(win, &ui, 330, 600, &dir.join(format!("picker-current-changed-{t}.bmp")));
+    w.set_chosen(1);
+    w.set_message("llama.cpp is on: switching turns it off and starts the new model".into());
     // after "Search this PC": the builds found
     w.set_builds(strs(&["CUDA · b5123 · llama-b5123-bin-win-cuda-x64", "Vulkan · winget", "CPU · b4800 · bin"]));
     w.set_build_index(0);

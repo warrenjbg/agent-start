@@ -29,6 +29,10 @@ export global PickerData {
     in-out property <string> message;
     in-out property <bool> can-apply;
     in-out property <string> apply-label: "Use this model";
+    // the engine starts or stops: the strip under the tabs and the greyed button say so ("Strata is starting… 0:12")
+    in-out property <string> busy;
+    // the chosen row is the model in use, settings unchanged: the button is a status ("Current model · in use")
+    in-out property <bool> current-same;
     in-out property <bool> can-search;             // "Search this PC" for launchers, builds and .gguf models
     in-out property <bool> searching;
     in-out property <[string]> builds;             // the builds the search found (none: no Build row)
@@ -90,6 +94,32 @@ export component PickerPanel inherits Rectangle {
                 on: i == PickerData.engine-index;
                 enabled: PickerData.engine-enabled;
                 clicked => { PickerData.pick-engine(i); }
+            }
+        }
+        // the engine is starting or stopping: impossible to miss, in the warn colour
+        if PickerData.busy != "": Rectangle {
+            border-radius: Theme.radius-button;
+            background: Theme.warn.with-alpha(0.14);
+            border-width: 1px;
+            border-color: Theme.warn.with-alpha(0.45);
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 10px;
+                spacing: 8px;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3px;
+                    background: Theme.warn;
+                }
+                Text {
+                    text: PickerData.busy;
+                    color: Theme.text;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
             }
         }
         HorizontalLayout {
@@ -210,11 +240,37 @@ export component PickerPanel inherits Rectangle {
             font-size: Theme.fs-label;
             wrap: word-wrap;
         }
-        Button {
+        // the model in use, unchanged: a status, not a dead button
+        if PickerData.current-same && PickerData.busy == "": Rectangle {
+            height: 36px;
+            border-radius: Theme.radius-button;
+            border-width: 1px;
+            border-color: Theme.divider;
+            accessible-role: text;
+            accessible-label: "Current model, in use";
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Text {
+                    text: Theme.i-check;
+                    font-family: Theme.icon-font;
+                    font-size: 13px;
+                    color: Theme.ok;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "Current model · in use";
+                    color: Theme.text-2;
+                    font-size: Theme.fs-body;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if !PickerData.current-same || PickerData.busy != "": Button {
             kind: 0;
             h: 36px;
-            label: PickerData.apply-label;
-            enabled: PickerData.can-apply;
+            label: PickerData.busy != "" ? PickerData.busy : PickerData.apply-label;
+            enabled: PickerData.can-apply && PickerData.busy == "";
             clicked => { PickerData.apply(); }
         }
     }
