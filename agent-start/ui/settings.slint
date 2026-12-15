@@ -37,6 +37,8 @@ export global SettingsData {
     in-out property <string> program;
     in-out property <string> models-folder;
     in-out property <bool> browsing;            // a Browse… dialog is open
+    // the engine starts, stops or gets ready: the Engine page's fields wait (the rest of Settings does not)
+    in-out property <bool> engine-locked;
     in-out property <bool> running-open;        // "Add a running app": the list is shown
     in-out property <bool> running-busy;        // ... and its scan runs
     in-out property <[string]> running;
@@ -357,6 +359,7 @@ component SavedField inherits VerticalLayout {
     in property <string> field;
     in property <bool> browse: true;
     in property <bool> browsing;
+    in property <bool> enabled: true;
     callback save(string);
     callback browse-clicked();
     property <bool> dirty;
@@ -365,12 +368,13 @@ component SavedField inherits VerticalLayout {
     padding-bottom: 6px;
     Text {
         text: root.label;
-        color: Theme.text;
+        color: root.enabled ? Theme.text : Theme.muted;
         font-size: Theme.fs-body;
     }
     HorizontalLayout {
         spacing: 8px;
         LineEdit {
+            enabled: root.enabled;
             text <=> root.value;
             placeholder-text: root.placeholder;
             horizontal-stretch: 1;
@@ -391,7 +395,7 @@ component SavedField inherits VerticalLayout {
         }
         if root.browse: Button {
             label: "Browse…";
-            enabled: !root.browsing;
+            enabled: root.enabled && !root.browsing;
             clicked => {
                 SettingsData.changed-from(root.field);
                 root.browse-clicked();
@@ -799,7 +803,14 @@ export component SettingsView inherits Rectangle {
                 // ---- the engine's files, arguments and port
                 if SettingsData.page == 3: VerticalLayout {
                     PageHead { title: "Engine · " + SettingsData.engine-name; }
+                    if SettingsData.engine-locked: Text {
+                        text: "You can change these once the model is on or off.";
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        wrap: word-wrap;
+                    }
                     if !SettingsData.is-llama: SavedField {
+                        enabled: !SettingsData.engine-locked;
                         label: "Launcher (run-*.bat, read but never run)";
                         field: "launcher";
                         value <=> SettingsData.launcher;
@@ -809,6 +820,7 @@ export component SettingsView inherits Rectangle {
                         browse-clicked => { SettingsData.browse-launcher(); }
                     }
                     if SettingsData.is-llama: SavedField {
+                        enabled: !SettingsData.engine-locked;
                         label: "llama-server.exe";
                         field: "program";
                         value <=> SettingsData.program;
@@ -818,6 +830,7 @@ export component SettingsView inherits Rectangle {
                         browse-clicked => { SettingsData.browse-program(); }
                     }
                     if SettingsData.is-llama: SavedField {
+                        enabled: !SettingsData.engine-locked;
                         label: "Models folder";
                         field: "models";
                         value <=> SettingsData.models-folder;
@@ -827,6 +840,7 @@ export component SettingsView inherits Rectangle {
                         browse-clicked => { SettingsData.browse-models(); }
                     }
                     if SettingsData.is-llama: Choice {
+                        enabled: !SettingsData.engine-locked;
                         label: "Port";
                         field: "port";
                         choices: SettingsData.port-labels;
@@ -835,6 +849,7 @@ export component SettingsView inherits Rectangle {
                     }
                     if SettingsData.is-llama: FieldError { field: "port"; }
                     if SettingsData.is-llama: SavedField {
+                        enabled: !SettingsData.engine-locked;
                         label: "Arguments (checked before they are saved)";
                         field: "args";
                         browse: false;

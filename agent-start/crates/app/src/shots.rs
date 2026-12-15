@@ -302,6 +302,12 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     w.set_message("Not saved: --port needs a number".into());
     w.set_message_error(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("settings-error-{t}.bmp")));
+    // the engine page while the model starts: its fields wait, one line says why
+    w.set_message("".into());
+    w.set_message_error(false);
+    w.set_engine_locked(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("settings-locked-{t}.bmp")));
+    w.set_engine_locked(false);
     // protected apps, "Add a running app" open
     w.set_message("".into());
     w.set_message_error(false);
@@ -630,16 +636,14 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_metrics_down(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-nometrics-{t}.bmp")));
     ui.set_metrics_down(false);
-    // stopping: a greyed "Stopping…" that does nothing, Settings locked
+    // stopping: a greyed "Stopping…" that does nothing
     ui.set_serving(false);
     ui.set_busy(true);
     ui.set_stopping(true);
-    ui.set_settings_locked(true);
     ui.set_state_title("Stopping".into());
     ui.set_status_detail("· Strata".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-stopping-{t}.bmp")));
     ui.set_stopping(false);
-    ui.set_settings_locked(false);
     ui.set_busy(false);
     ui.set_serving(true);
     ui.set_state_title("Serving".into());

@@ -1113,6 +1113,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_running_busy(c.running_job.is_some());
     w.set_running(strings(c.running.clone().unwrap_or_default()));
     w.set_tray(hooks.tray_on.get());
+    w.set_engine_locked(engine_settings_locked(ctl));
     w.set_theme_index(c.theme as i32);
     let u = hooks.updates.borrow();
     w.set_updates_daily(u.daily());
@@ -1140,6 +1141,14 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_api_url(api.into());
     w.set_unsigned_page(u.unsigned_page().is_some());
 }
+
+/// The Engine page's fields wait while the engine starts, stops or gets ready (Python's gear was locked then).
+fn engine_settings_locked(ctl: &EngineCtl) -> bool {
+    matches!(ctl.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing)
+}
+
+/// The note for an Engine page change refused because the engine is starting or stopping.
+const ENGINE_LOCKED: &str = "You can change these once the model is on or off.";
 
 /// The Windows frame in the theme's colours (dark title-bar mode, caption, border, caption text).
 fn style_frame(ui: &AppWindow, hwnd: isize) {
@@ -1171,6 +1180,12 @@ fn save_path(
     cc: &Rc<RefCell<settings_ctl::SettingsCtl>>,
 ) {
     use settings_ctl::Browse;
+    // a field left, or a Browse… dialog answered, after the engine began to start or stop: not saved
+    if engine_settings_locked(&ctl.borrow()) {
+        let mut c = cc.borrow_mut();
+        (c.message, c.error) = (ENGINE_LOCKED.into(), true);
+        return;
+    }
     let engine = cc.borrow().engine_id.clone();
     match which {
         Browse::Launcher => {
@@ -1571,6 +1586,13 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
     {
         let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
         w.on_save_args(move |text| {
+            if engine_settings_locked(&ctl.borrow()) {
+                let mut c = cc.borrow_mut();
+                (c.message, c.error) = (ENGINE_LOCKED.into(), true);
+                drop(c);
+                rd();
+                return;
+            }
             let write = cc.borrow_mut().set_args(&text, &launch_check);
             if let Some(write) = write {
                 settings_write(&ctl, &cc, write, Some("llama_cpp".into()));
@@ -1581,6 +1603,13 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
     {
         let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
         w.on_pick_port(move |i| {
+            if engine_settings_locked(&ctl.borrow()) {
+                let mut c = cc.borrow_mut();
+                (c.message, c.error) = (ENGINE_LOCKED.into(), true);
+                drop(c);
+                rd();
+                return;
+            }
             let write = cc.borrow_mut().pick_port(i.max(0) as usize, &launch_check);
             if let Some(write) = write {
                 settings_write(&ctl, &cc, write, Some("llama_cpp".into()));
@@ -2601,10 +2630,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 None => ui.set_ctx_shown(false),
             }
             ui.set_busy(matches!(c.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing));
-            // while it stops the button is a greyed "Stopping…"; Settings is locked while it starts or stops (as
-            // Python's gear); three failed polls in a row: "Metrics unavailable" instead of the speeds
+            // while it stops the button is a greyed "Stopping…"; the Engine page of Settings waits while it starts
+            // or stops (the rest of Settings stays open); three failed polls in a row: "Metrics unavailable"
             ui.set_stopping(c.ui == Ui::Stopping);
-            ui.set_settings_locked(matches!(c.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing));
+            ui.global::<SettingsData>().set_engine_locked(engine_settings_locked(&c));
             ui.set_metrics_down(c.ui == Ui::Serving && c.metrics_fails >= METRICS_FAILS_SHOWN);
             // a stop waiting for the reply: its line, and the button stops now
             let pending = c.pending_texts();

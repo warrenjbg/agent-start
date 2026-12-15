@@ -129,7 +129,8 @@ with a muted one-line summary and a chevron - Turning on (ask which apps to clos
 own with a remove × per row, "Add an app", "Add a running app", reopen closed apps, restart after a crash),
 Automatic actions (when a game starts, memory runs low, that app closes, idle; the programs that are not games),
 Engine (paths, models folder, port, arguments; inline validation), Hermes (default model, context breakdown, the
-alias), Updates and about. Sub-page rows are short: label left, a
+alias), Updates and about. Settings always opens; while the engine starts or stops only the Engine page waits
+(its fields greyed, one muted line: "You can change these once the model is on or off."). Sub-page rows are short: label left, a
 plain-text selector (the value and a chevron; its choices open as a list under the row) or a switch right; a
 switch's description is a muted second line under its label. Everything saves on change with a small "Saved" line;
 a refusal shows under its field. Destructive actions ask in place.
