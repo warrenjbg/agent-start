@@ -1437,7 +1437,7 @@ fn with_reopen_off_the_closed_apps_wait_as_a_one_click_offer() {
 fn a_new_start_drops_the_offer() {
     let (mut c, pc, _h) = ctl(None);
     c.records = vec![record("chat.exe", r"C:\Apps\chat.exe", None)];
-    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen chat"));
+    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen Chat"));
     serve(&mut c, &pc);
     assert!(c.records.is_empty() && c.reopen_offer().is_none());
 }
@@ -1495,7 +1495,7 @@ fn the_preview_while_off_says_what_turn_on_would_close_and_closes_nothing() {
 fn the_offer_leaves_out_what_a_reopen_would_skip_and_a_second_reset_keeps_the_first_backup() {
     let (mut c, _pc, _h) = ctl(None);
     c.records = vec![record("chat.exe", r"C:\Apps\chat.exe", None), record("gone.exe", r"C:\Apps\gone.exe", None)];
-    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen chat"), "the missing program is not offered");
+    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen Chat"), "the missing program is not offered");
     let h = home(None);
     std::fs::write(h.join("config.json"), b"not json").unwrap();
     super::check_config(&h).unwrap();
@@ -1789,6 +1789,22 @@ fn the_apps_section_rows_while_off() {
     c.reopen_now();
     pump(&mut c, "reopened", |c| c.reopening == 0);
     assert_eq!(c.closed_row(), None, "nothing left closed: the row goes");
+}
+
+#[test]
+fn closed_apps_are_named_as_people_write_them() {
+    // the sweep and the records carry the process name ("editor.exe", as "brave.exe"): the window says "Editor"
+    let (mut c, pc, _h) = ctl(None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "editor.exe", r"C:\Apps\editor.exe")],
+                      vec![record("editor.exe", r"C:\Apps\editor.exe", None)]);
+    let note = c.note.clone().unwrap_or_default();
+    assert!(note.starts_with("Closed Editor · freed"), "{note:?}");
+    c.set_reopen_after(false);
+    c.toggle();
+    pc.sup().fire_stopped(released(3686.4));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_eq!(c.closed_row(), Some(("Editor was closed last time".to_string(), true)));
+    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen Editor"));
 }
 
 // ---------------------------------------------------------------- Switch when ready

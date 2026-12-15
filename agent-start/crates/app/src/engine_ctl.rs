@@ -321,6 +321,11 @@ pub fn preview_row(apps: &[App], plan: Option<&RamPlan>) -> Option<(String, f64)
     Some((names_row(pool.iter().map(|a| a.name.as_str())), pool.iter().map(|a| a.ram_mb).sum()))
 }
 
+/// An app's name as the window says it: "Brave" for brave.exe (display text only, core::app_names).
+fn shown_name(process: &str) -> String {
+    agent_start_core::app_names::display_name(process, None, None)
+}
+
 /// "Brave" / "Brave, Discord" / "Brave, Discord +3 more": two names at most, each short, case kept.
 pub fn names_row<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let all: Vec<&str> = names.collect();
@@ -916,9 +921,8 @@ impl EngineCtl {
         let first = auto.first().or(manual.first())?;
         Some(match auto.len() + manual.len() {
             1 => {
-                let one = first;
-                let name = one.name.strip_suffix(".exe").unwrap_or(&one.name);
-                format!("Reopen {}", agent_start_core::text_util::short(name, 26))
+                let name = shown_name(&first.name);
+                format!("Reopen {}", agent_start_core::text_util::short(&name, 26))
             }
             n => format!("Reopen {n} closed apps"),
         })
@@ -937,7 +941,8 @@ impl EngineCtl {
         self.reopen_offer()?;
         let host = self.pc.host();
         let (auto, manual, _) = classify(&self.records, host.as_ref());
-        let names = names_row(auto.iter().chain(manual.iter()).map(|r| r.name.strip_suffix(".exe").unwrap_or(&r.name)));
+        let shown: Vec<String> = auto.iter().chain(manual.iter()).map(|r| shown_name(&r.name)).collect();
+        let names = names_row(shown.iter().map(String::as_str));
         let verb = if auto.len() + manual.len() == 1 { "was" } else { "were" };
         Some((format!("{names} {verb} closed last time"), true))
     }
@@ -1550,10 +1555,11 @@ impl EngineCtl {
                     let mut parts = Vec::new();
                     if !res.closed.is_empty() {
                         let gb = res.freed_mb / 1024.0;
-                        parts.push(format!("Closed {} · freed {gb:.1} GB", res.closed.join(", ")));
+                        let names: Vec<String> = res.closed.iter().map(|n| shown_name(n)).collect();
+                        parts.push(format!("Closed {} · freed {gb:.1} GB", names.join(", ")));
                     }
                     for (name, _pid, why) in &res.failed {
-                        parts.push(format!("{name}: {why}"));
+                        parts.push(format!("{}: {why}", shown_name(name)));
                     }
                     if std::mem::take(&mut self.keep_records) {
                         // a model switch: the old model's closed apps stay listed (each exe once)

@@ -263,6 +263,20 @@ fn context_figures(c: &EngineCtl) -> Option<ContextFigures> {
     Some(ContextFigures { number, tone, view })
 }
 
+/// The message line above Memory, given the "closed last time" card's text (None: no card). The card says which
+/// apps were closed and offers them back, so what the start's sweep closed and freed ("Closed Brave · freed 3.1 GB")
+/// and the turn-off's "Freed 9.2 GB" are not said again as a loose line. An error always stays.
+fn loose_line(message: String, card: Option<&str>, is_error: bool) -> String {
+    match card {
+        Some(card)
+            if !is_error && (message.starts_with("Freed ") || message.starts_with("Closed ") || message == card) =>
+        {
+            String::new()
+        }
+        _ => message,
+    }
+}
+
 /// The model's name for the engine block: the configured model's label (its first part, before " · ").
 fn model_title(label: &str) -> String {
     label.split(" · ").next().unwrap_or(label).trim().to_string()
@@ -2364,12 +2378,8 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 (String::new(), false)
             };
-            // the Apps section says what was freed and how the reopen goes: not again as a loose line
             let closed_now = c.closed_row();
-            let message = match &closed_now {
-                Some((text, _)) if !is_error && (message.starts_with("Freed ") || *text == message) => String::new(),
-                _ => message,
-            };
+            let message = loose_line(message, closed_now.as_ref().map(|r| r.0.as_str()), is_error);
             ui.set_message(message.into());
             // a failed start: its own log opens from the line under it
             let log_name = c.problem_log()
@@ -2783,6 +2793,25 @@ mod tray_tests {
         assert_eq!(px(&tray_icon_rgba(1), 25, 7)[..3], [0x4f, 0xbf, 0x8a], "serving: green");
         assert_eq!(px(&tray_icon_rgba(2), 25, 7)[..3], [0xe0, 0xa8, 0x4a], "loading: amber");
         assert_eq!(px(&tray_icon_rgba(0), 0, 31)[3], 0, "the corner is transparent");
+    }
+}
+
+#[cfg(test)]
+mod loose_line_tests {
+    use super::*;
+
+    #[test]
+    fn the_closed_card_takes_the_sweeps_line() {
+        let card = Some("Brave was closed last time");
+        // the owner's case: the start's sweep note under the card after a turn-off
+        assert_eq!(loose_line("Closed Brave · freed 3.1 GB".into(), card, false), "");
+        assert_eq!(loose_line("Freed 9.2 GB".into(), card, false), "");
+        assert_eq!(loose_line("Brave was closed last time".into(), card, false), "");
+        // no card: the line stays (while it serves, after a start that closed apps)
+        assert_eq!(loose_line("Closed Brave · freed 3.1 GB".into(), None, false), "Closed Brave · freed 3.1 GB");
+        // other notes and errors stay
+        assert_eq!(loose_line("Strata is no longer running".into(), card, false), "Strata is no longer running");
+        assert_eq!(loose_line("Closed port".into(), card, true), "Closed port");
     }
 }
 
