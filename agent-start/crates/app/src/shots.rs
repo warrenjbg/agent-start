@@ -145,6 +145,23 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_downloading(true);
     w.set_dl_status("1.2 of 2.5 GB · 48% · 41 MB/s · about 32 s left".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-download-{t}.bmp")));
+    // two files ticked: one after the other
+    w.set_hf_rows(ModelRc::new(VecModel::from(vec![
+        row("gemma-3-4b-it-Q4_K_M.gguf", "2.5 GB", "", false, true),
+        row("mmproj-gemma-3-4b-f16.gguf", "851 MB", "", false, true),
+        row("gemma-3-4b-it-Q8_0.gguf", "4.1 GB", "", false, false),
+    ])));
+    w.set_download_label("Download 2 files".into());
+    w.set_dl_status("File 1 of 2: gemma-3-4b-it-Q4_K_M.gguf \u{b7} 1.2 of 2.5 GB \u{b7} 48% \u{b7} 41 MB/s".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-batch-{t}.bmp")));
+    // a cancelled download kept its part: it can be discarded
+    w.set_downloading(false);
+    w.set_can_download(true);
+    w.set_download_label("Download".into());
+    w.set_can_discard(true);
+    w.set_dl_status("Cancelled \u{b7} 1.2 GB kept to resume".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-discard-{t}.bmp")));
+    w.set_can_discard(false);
     // Strata's launchers
     w.set_page(0);
     w.set_strata(true);

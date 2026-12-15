@@ -487,6 +487,8 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     w.set_free(v.free.into());
     w.set_hf_rows(file_rows(v.hf_rows));
     w.set_can_download(v.can_download);
+    w.set_download_label(v.download_label.into());
+    w.set_can_discard(v.can_discard);
     w.set_downloading(v.downloading);
     w.set_dl_status(v.dl_status.into());
     w.set_dl_tone(v.dl_tone);
@@ -583,6 +585,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     on!(on_refresh, |m| m.flow().refresh());
     on!(on_hf_choose, |m, i: i32| m.hf_choose(i.max(0) as usize));
     on!(on_cancel_download, |m| m.cancel_download());
+    on!(on_discard_partial, |m| m.discard_partial());
     {
         let (cc, rd, ww, ua) = (c.clone(), redraw.clone(), ui.as_weak(), ua.clone());
         w.on_list_files(move || {

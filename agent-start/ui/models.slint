@@ -49,6 +49,11 @@ export global ModelsData {
     callback hf-choose(int);
     callback download();
     callback cancel-download();
+    // "Download" / "Download 3 files" (a click on a file ticks or unticks it); the ticked file's kept partial
+    // download can be discarded
+    in-out property <string> download-label: "Download";
+    in-out property <bool> can-discard;
+    callback discard-partial();
 }
 
 component Tone inherits Text {
@@ -328,13 +333,18 @@ export component ModelsView inherits Rectangle {
                 alignment: start;
                 Button {
                     kind: 0;
-                    label: "Download";
+                    label: ModelsData.download-label;
                     enabled: ModelsData.can-download;
                     clicked => { ModelsData.download(); }
                 }
                 if ModelsData.downloading: Button {
                     label: "Cancel";
                     clicked => { ModelsData.cancel-download(); }
+                }
+                if ModelsData.can-discard: Button {
+                    kind: 3;
+                    label: "Discard partial download";
+                    clicked => { ModelsData.discard-partial(); }
                 }
             }
             if ModelsData.dl-status != "": Tone {
