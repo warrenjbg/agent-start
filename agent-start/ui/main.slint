@@ -1002,13 +1002,24 @@ export component AppWindow inherits Window {
                     // opens the same "Free up RAM first?" list Turn on does: nothing closes until it is confirmed)
                     if root.apps-close-names != "": HorizontalLayout {
                         spacing: 8px;
-                        Text {
-                            text: "Closes " + root.apps-close-names + " first · " + root.apps-close-gb;
-                            color: Theme.muted;
-                            font-size: Theme.fs-label;
-                            vertical-alignment: center;
+                        // long names elide; "first · 1.7 GB" always shows
+                        HorizontalLayout {
                             horizontal-stretch: 1;
-                            overflow: elide;
+                            spacing: 0px;
+                            Text {
+                                text: "Closes " + root.apps-close-names;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: " first · " + root.apps-close-gb;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
+                            }
                         }
                         Link {
                             text: "Change";

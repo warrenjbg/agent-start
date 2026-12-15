@@ -797,7 +797,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6 GB".into());
     // what Turn on closes first (shown only when it will close them), by the apps' display names
-    ui.set_apps_close_names("Epic Games, Steam".into());
+    ui.set_apps_close_names("Epic Games Launcher, EOS Overlay Renderer".into());
     ui.set_apps_close_gb("1.7 GB".into());
     ui.set_need_tick(0.66);
     ui.set_need_line("Needs ~10 GB".into());
@@ -819,7 +819,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     {
         ui.set_fit_word(word.into());
         ui.set_fit_tone(tone);
-        ui.set_apps_close_names(if closes { "Epic Games, Steam +1 more" } else { "" }.into());
+        ui.set_apps_close_names(if closes { "Epic Games Launcher, EOS Overlay Renderer +1 more" } else { "" }.into());
         shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
     }
     ui.set_fit_word("".into());
