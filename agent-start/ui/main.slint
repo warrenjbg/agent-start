@@ -901,58 +901,21 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ---- while off: what the last turn-off closed, as a slim card of its own (Reopen, or the reopen's
-            // progress while it runs); gone after a reopen or the next start
-            if root.apps-closed-text != "": VerticalLayout {
-                padding-top: 8px;
-                Rectangle {
-                    background: Theme.surface;
-                    border-radius: Theme.radius-block;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    HorizontalLayout {
-                        padding-left: Theme.pad-block;
-                        padding-right: 8px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 10px;
-                        min-height: 40px;
-                        Text {
-                            text: Theme.i-history;
-                            font-family: Theme.icon-font;
-                            font-size: 14px;
-                            color: Theme.muted;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: root.apps-closed-text;
-                            color: Theme.text-2;
-                            font-size: Theme.fs-label;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-                        if root.apps-can-reopen: VerticalLayout {
-                            alignment: center;
-                            Button {
-                                kind: 1;
-                                h: 28px;
-                                label: "Reopen";
-                                clicked => { root.offer-clicked(); }
-                            }
-                        }
-                    }
-                }
-            }
-
             // ---- the notices under the block, each left-aligned: a stop waiting for the reply, the message (an
             // error or a note), a warning, the update
-            if root.message != "" || root.message-link != ""
+            if root.message != "" || root.message-link != "" || root.apps-closed-text != ""
                 || root.warning != "" || root.warning-why != "" || root.warning-fix != "" || root.update-note != ""
                 || root.pending-line != "": VerticalLayout {
                 padding-top: 12px;
                 padding-bottom: 2px;
                 spacing: 10px;
+                // while off: what the last turn-off closed and its Reopen, or the reopen's progress; gone after a
+                // reopen or the next start
+                if root.apps-closed-text != "": Notice {
+                    head: root.apps-closed-text;
+                    link: root.apps-can-reopen ? "Reopen" : "";
+                    link-clicked => { root.offer-clicked(); }
+                }
                 if root.pending-line != "": Notice {
                     head: root.pending-line;
                     link: "Cancel";

@@ -91,13 +91,10 @@ export component PickerPanel inherits Rectangle {
             }
         }
         // starting or stopping: one block that says what runs and what a pick does now
+        // a notice line, as under the engine block (no box of its own)
         if PickerData.busy != "": Rectangle {
-            border-radius: Theme.radius-button;
-            background: Theme.neutral-fill;
             VerticalLayout {
-                padding: 10px;
-                padding-left: 12px;
-                spacing: 4px;
+                spacing: 2px;
                 HorizontalLayout {
                     spacing: 8px;
                     Rectangle {
@@ -109,9 +106,8 @@ export component PickerPanel inherits Rectangle {
                     }
                     Text {
                         text: PickerData.busy;
-                        color: Theme.text;
+                        color: Theme.text-2;
                         font-size: Theme.fs-label;
-                        font-weight: 600;
                         wrap: word-wrap;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
@@ -120,7 +116,7 @@ export component PickerPanel inherits Rectangle {
                 if PickerData.busy-starting: Text {
                     text: "A model can't change while it loads. Pick one below and it switches as soon as this "
                         + "start finishes.";
-                    color: Theme.text-2;
+                    color: Theme.muted;
                     font-size: Theme.fs-label;
                     wrap: word-wrap;
                 }
@@ -170,14 +166,13 @@ export component PickerPanel inherits Rectangle {
                 selected => { PickerData.build-chosen(self.current-index); }
             }
         }
-        // the models: rows with lines between them, the chosen one filled
+        // the models: rows with lines between them on the panel itself (no box of their own), the chosen one filled
         Rectangle {
             vertical-stretch: 1;
             min-height: 120px;
-            border-width: 1px;
-            border-color: Theme.divider;
-            border-radius: Theme.radius-button;
             clip: true;
+            Rectangle { y: 0; height: 1px; background: Theme.divider; }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
             if PickerData.rows.length == 0: Text {
                 text: !PickerData.searching ? "No models here yet"
                     : PickerData.engines[PickerData.engine-index] == "Strata" ? "Looking for Strata launchers…"
@@ -190,6 +185,7 @@ export component PickerPanel inherits Rectangle {
                     alignment: start;
                     for row[i] in PickerData.rows: Rectangle {
                         height: row.fit != "" ? 60px : 46px;
+                        border-radius: 6px;
                         background: i == PickerData.chosen ? Theme.neutral-fill
                             : rt.has-hover ? Theme.hover : transparent;
                         animate background { duration: Theme.fast; easing: Motion.ease; }
