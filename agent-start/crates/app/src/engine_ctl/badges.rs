@@ -1,6 +1,7 @@
 //! The engine block's read-only hints: the fit badge before a start (core::fit_badge on what fit_read read) and,
 //! for a Strata start that landed in Low-RAM mode, why and the fix the engine log names.
 
+use agent_start_core::engine_log;
 use agent_start_core::fit_badge::Fit;
 
 use super::{EngineCtl, Ui};
@@ -24,5 +25,13 @@ impl EngineCtl {
             return None;
         }
         self.fit_for(&fit_read::source_of(&self.cfg)?)
+    }
+
+    /// Under "Reading from SSD (slower)": why (the engine log's words) and the fix it names, as text.
+    pub fn slow_why(&self) -> (Option<String>, Option<String>) {
+        if self.low_ram_line().is_none() {
+            return (None, None);
+        }
+        self.load.report().map(|r| engine_log::slow_reason(&r)).unwrap_or((None, None))
     }
 }

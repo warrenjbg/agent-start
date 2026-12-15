@@ -51,7 +51,7 @@ pub struct EngineLoad {
     pub gpu_shrunk: bool,
     /// Python keeps epoch seconds (`started_at`); the system crate converts this stamp the same way.
     pub started: Option<Stamp>,
-    /// Beyond Python (the fit badge; not in the golden parity): the memory guard's figures
+    /// Beyond Python (the fit badge and the "why slow" line; not in the golden parity): the memory guard's figures
     /// when the run started (RAM in use, RAM available), before the arena line replaces `available_gib`.
     pub used_gib: Option<f64>,
     pub start_available_gib: Option<f64>,
@@ -170,6 +170,25 @@ const SHORT: [Tok; 5] = [
     Tok::Lit("not enough RAM for the expert arena (it needs "),
     Tok::Num,
     Tok::Lit(" GiB and "),
+    Tok::Num,
+    Tok::Lit(" GiB is available"),
+];
+/// Strata 0.1.79's form with --ram-keep-gib (not in Python's parser; only tried when Python's form is absent).
+const NEEDS_KEEP: [Tok; 7] = [
+    Tok::Lit("expert arena needs "),
+    Tok::Num,
+    Tok::Lit(" GiB of RAM, with the "),
+    Tok::Num,
+    Tok::Lit(" GiB --ram-keep-gib asks to leave free and "),
+    Tok::Num,
+    Tok::Lit(" GiB is available; waiting"),
+];
+const SHORT_KEEP: [Tok; 7] = [
+    Tok::Lit("not enough RAM for the expert arena (it needs "),
+    Tok::Num,
+    Tok::Lit(" GiB, with the "),
+    Tok::Num,
+    Tok::Lit(" GiB --ram-keep-gib asks to leave free and "),
     Tok::Num,
     Tok::Lit(" GiB is available"),
 ];
@@ -310,10 +329,25 @@ pub fn parse(block: &str) -> EngineLoad {
         arena = py_float(w[0]);
         available = py_float(w[1]);
         mode = Mode::WaitingForRam;
+    } else if let Some(w) = find_all(block, &NEEDS_KEEP, false).last() {
+        arena = py_float(w[0]);
+        available = py_float(w[2]);
+        mode = Mode::WaitingForRam;
     }
     if let Some((s, end)) = search_end(block, &SHORT) {
         arena = py_float(s[0]);
         available = py_float(s[1]);
+        short = match seq_at(block, end, &SHORT_TAIL) {
+            Some((t, _)) => py_float(t[0]),
+            None => match (arena, available) {
+                (Some(a), Some(v)) => Some(py_round(a - v, 2)),
+                _ => None,
+            },
+        };
+        mode = Mode::LowRam;
+    } else if let Some((s, end)) = search_end(block, &SHORT_KEEP) {
+        arena = py_float(s[0]);
+        available = py_float(s[2]);
         short = match seq_at(block, end, &SHORT_TAIL) {
             Some((t, _)) => py_float(t[0]),
             None => match (arena, available) {
@@ -366,6 +400,22 @@ pub fn parse(block: &str) -> EngineLoad {
         ple_locked: block.contains(PLE_LOCKED),
         ple_fix: block.contains(PLE_FIX),
     }
+}
+
+/// Why a run landed in the slow Low-RAM mode, in one line, and the fix the log names (as text to show; nothing is
+/// ever changed in Strata's config or launcher). (None, None) for a run that is not Low-RAM.
+pub fn slow_reason(l: &EngineLoad) -> (Option<String>, Option<String>) {
+    if l.mode != Mode::LowRam {
+        return (None, None);
+    }
+    let table = l.ple_table_gib.filter(|_| l.ple_locked);
+    let why = match (table, l.used_gib) {
+        (Some(t), _) => Some(format!("Strata locked a {t:.1} GB lookup table in RAM first")),
+        (None, Some(u)) => Some(format!("Other apps use {u:.0} GB")),
+        (None, None) => None,
+    };
+    let fix = (table.is_some() && l.ple_fix).then(|| "Fix: set STRATA_PLE_AUTO_RAM=0 for this model".to_string());
+    (why, fix)
 }
 
 /// Every run in a log's text, oldest first: each from its "engine started" line to the next one (or the end).
@@ -514,6 +564,29 @@ mod tests {
         both.extend_from_slice(b"\xff\xfe\x00garbage\x81\n");
         assert_eq!(parse(read_run(&tail_text(&both, false), None, |_| None)).mode, Mode::LowRam);
         assert_eq!(parse("").mode, Mode::Unknown);
+    }
+
+    #[test]
+    fn a_slow_run_says_why() {
+        let t = text("ple_q4.log");
+        let last = parse(runs(&t).last().unwrap());
+        assert_eq!(last.mode, Mode::LowRam);
+        let ple = (last.ple_table_gib, last.ple_fill_gib, last.ple_locked, last.ple_fix);
+        assert_eq!(ple, (Some(10.7), Some(19.9), true, true));
+        assert_eq!((last.keep_gib, last.used_gib, last.start_available_gib), (Some(8.0), Some(24.0), Some(39.7)));
+        assert_eq!((last.available_gib, last.arena_gib, last.short_gib), (Some(23.54), Some(27.92), Some(4.38)),
+                   "the --ram-keep-gib form of the short line");
+        let (why, fix) = slow_reason(&last);
+        assert_eq!(why.as_deref(), Some("Strata locked a 10.7 GB lookup table in RAM first"));
+        assert_eq!(fix.as_deref(), Some("Fix: set STRATA_PLE_AUTO_RAM=0 for this model"));
+        // no table in RAM: the apps are why
+        let low = parse(&text("low_ram_iq3_s.log"));
+        assert_eq!(slow_reason(&low), (Some("Other apps use 28 GB".into()), None));
+        // a full load needs no reason; the direct run locked nothing
+        assert_eq!(slow_reason(&parse(&text("full_ram_iq3_s.log"))), (None, None));
+        let direct = parse(runs(&t)[4]);
+        assert!(direct.mode == Mode::FullRam && !direct.ple_locked && direct.ple_table_gib.is_none());
+        assert_eq!(runs(&t).len(), 7);
     }
 
     #[test]

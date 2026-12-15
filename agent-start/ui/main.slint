@@ -400,6 +400,9 @@ export component AppWindow inherits Window {
     in property <string> idle-preview;
     // one warning line (GPU fit, a nearly full context): its own words, in the warn colour
     in property <string> warning;
+    // under the Low-RAM warning: why the engine log says it went slow, and the fix it names (selectable, to copy)
+    in property <string> warning-why;
+    in property <string> warning-fix;
     // while off: will the model fit ("Fits in RAM" / "Needs ~4.0 GB more (close apps)" / "Will read from SSD");
     // 0 fine, 1 warn, 2 muted
     in property <string> fit-badge;
@@ -647,7 +650,7 @@ export component AppWindow inherits Window {
 
             // ---- one line each, under the block: the full message, a warning, the update
             if root.message != "" || root.message-link != "" || root.offer != "" || root.idle-preview != ""
-                || root.warning != "" || root.update-note != ""
+                || root.warning != "" || root.warning-why != "" || root.warning-fix != "" || root.update-note != ""
                 || root.pending-line != "": VerticalLayout {
                 padding-top: 10px;
                 padding-bottom: 2px;
@@ -703,6 +706,23 @@ export component AppWindow inherits Window {
                 if root.warning != "": Text {
                     text: root.warning;
                     color: Theme.warn;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                if root.warning-why != "": Text {
+                    text: root.warning-why;
+                    color: Theme.text-2;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                // the fix as text the user can select and copy (Agent Start never edits Strata's config)
+                if root.warning-fix != "": TextInput {
+                    text: root.warning-fix;
+                    read-only: true;
+                    color: Theme.muted;
+                    selection-background-color: Theme.hover;
                     font-size: Theme.fs-label;
                     wrap: word-wrap;
                     horizontal-alignment: center;

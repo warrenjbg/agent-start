@@ -439,6 +439,15 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_status_detail("· Low-RAM mode".into());
     ui.set_warning("Reading from SSD (slower) · ~3.2 GB short".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-{t}.bmp")));
+    // why: the engine log's reason, and the fix it names as text to copy
+    ui.set_warning("Reading from SSD (slower) · ~4.4 GB short".into());
+    ui.set_warning_why("Strata locked a 10.7 GB lookup table in RAM first".into());
+    ui.set_warning_fix("Fix: set STRATA_PLE_AUTO_RAM=0 for this model".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-why-{t}.bmp")));
+    ui.set_warning_fix("".into());
+    ui.set_warning_why("Other apps use 28 GB".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-apps-{t}.bmp")));
+    ui.set_warning_why("".into());
     // the polls keep failing: the speeds say so
     ui.set_metrics_down(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-nometrics-{t}.bmp")));

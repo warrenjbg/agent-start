@@ -2296,6 +2296,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let fit = c.fit_badge();
             ui.set_fit_badge(fit.as_ref().map(|f| f.label()).unwrap_or_default().into());
             ui.set_fit_tone(fit.as_ref().map_or(2, |f| f.tone()));
+            let (why, fix) = c.slow_why();
+            ui.set_warning_why(why.unwrap_or_default().into());
+            ui.set_warning_fix(fix.unwrap_or_default().into());
             ui.set_offer(c.reopen_offer().unwrap_or_default().into());
             // what Turn on would close (a read-only scan while off), under any note
             let preview = c.preview.clone().filter(|_| {
