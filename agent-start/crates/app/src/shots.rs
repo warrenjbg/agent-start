@@ -548,4 +548,20 @@ fn window_pictures() {
         settings(&win, &dir, light);
     }
     scaled(&win, &dir);
+    // the tray icon in its four states, 4x
+    for tone in 0..4 {
+        let rgba = crate::tray_icon_rgba(tone);
+        let s = crate::TRAY_PX as usize;
+        let mut buf = Vec::new();
+        for y in 0..s * 4 {
+            for x in 0..s * 4 {
+                let p = &rgba[((y / 4) * s + x / 4) * 4..][..4];
+                let a = p[3] as u32;
+                let mix = |c: u8, bg: u32| ((c as u32 * a + bg * (255 - a)) / 255) as u16;
+                let (r, g, b) = (mix(p[0], 0xf0), mix(p[1], 0xf0), mix(p[2], 0xf0));
+                buf.push(Rgb565Pixel((r >> 3) << 11 | (g >> 2) << 5 | b >> 3));
+            }
+        }
+        std::fs::write(dir.join(format!("tray-{tone}.bmp")), bmp(&buf, (s * 4) as u32, (s * 4) as u32)).unwrap();
+    }
 }

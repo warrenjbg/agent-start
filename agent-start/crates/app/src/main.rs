@@ -96,20 +96,56 @@ fn start_vram_worker(
         .expect("vram thread");
 }
 
-/// A small green-dot tray icon drawn in code (no image files or decoders needed).
-fn tray_icon_image(on: bool) -> tray_icon::Icon {
-    const S: u32 = 32;
-    let (r, g, b) = if on { (0x3e, 0xcf, 0x8e) } else { (0x8b, 0x8f, 0x99) };
+/// The tray icon (assets\app.png drawn in code: no image files or decoders needed): the power sign on a dark
+/// rounded square, with the state's dot in the corner (tray.py's LED): grey off, green serving, amber loading or
+/// stopping, red when it cannot turn on.
+fn tray_icon_image(tone: i32) -> tray_icon::Icon {
+    tray_icon::Icon::from_rgba(tray_icon_rgba(tone), TRAY_PX, TRAY_PX).expect("tray icon")
+}
+
+const TRAY_PX: u32 = 32;
+
+fn tray_icon_rgba(tone: i32) -> Vec<u8> {
+    const S: u32 = TRAY_PX;
+    let dot = match tone {
+        1 => (0x4f, 0xbf, 0x8a),
+        2 => (0xe0, 0xa8, 0x4a),
+        3 => (0xef, 0x6b, 0x63),
+        _ => (0x8b, 0x8f, 0x99),
+    };
+    let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0); // anti-aliased edge: d = signed distance outside the shape
     let mut rgba = Vec::with_capacity((S * S * 4) as usize);
     for y in 0..S {
         for x in 0..S {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let d = (dx * dx + dy * dy).sqrt();
-            let a = (13.0 - d).clamp(0.0, 1.0); // anti-aliased edge
-            rgba.extend_from_slice(&[r, g, b, (a * 255.0) as u8]);
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            // the rounded square (radius 7, 1 px inset)
+            let (qx, qy) = ((px - 16.0).abs() - 8.0, (py - 16.0).abs() - 8.0);
+            let out = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)) - 7.0;
+            let square = cover(out);
+            // the power sign: a ring open at the top and the stroke through the gap
+            let (dx, dy) = (px - 16.0, py - 17.5);
+            let r = dx.hypot(dy);
+            let top = dy < 0.0 && dx.abs() < -dy * 0.75;
+            let ring = if top { 0.0 } else { cover((r - 8.0).abs() - 1.6) };
+            let bar = cover((dx.abs() - 1.6).max((py - 13.0).abs() - 5.5));
+            let glyph = ring.max(bar);
+            // the state's dot, top right, with a dark ring around it
+            let dd = (px - 25.0).hypot(py - 7.0);
+            let (dot_a, ring_a) = (cover(dd - 5.5), cover(dd - 7.0));
+            let mut c = [0x1e as f32, 0x1f as f32, 0x22 as f32];
+            for (k, v) in [0xee, 0xee, 0xec].iter().enumerate() {
+                c[k] = c[k] * (1.0 - glyph) + *v as f32 * glyph;
+            }
+            let mut a = square;
+            for (k, v) in [dot.0, dot.1, dot.2].iter().enumerate() {
+                c[k] = c[k] * (1.0 - dot_a) + *v as f32 * dot_a;
+            }
+            // the ring cuts the square around the dot (transparent), the dot itself is opaque
+            a = (a * (1.0 - ring_a)).max(dot_a);
+            rgba.extend_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, (a * 255.0) as u8]);
         }
     }
-    tray_icon::Icon::from_rgba(rgba, S, S).expect("tray icon")
+    rgba
 }
 
 // the memory list's colours (theme.py): a muted categorical ramp by rank, grey for Other, darker grey for System
@@ -1488,6 +1524,65 @@ impl Readd {
     }
 }
 
+/// The first time the window goes into the tray: one toast saying where the app went (main_tray's tray hint,
+/// state.json tray_hint_shown, the Python app's key: shown once for both apps).
+fn tray_hint_once() {
+    let state = agent_start_system::engine_sys::data_dir().join("state.json");
+    let shown = agent_start_core::config_store::load_state(&state).get("tray_hint_shown")
+        == Some(&agent_start_core::pyjson::PyValue::Bool(true));
+    if shown || review_home() {
+        return;
+    }
+    let _ = agent_start_core::config_store::save_state(
+        &state,
+        &[("tray_hint_shown", agent_start_core::pyjson::PyValue::Bool(true))],
+    );
+    let _ = std::thread::Builder::new().name("tray-hint".into()).spawn(|| {
+        agent_start_system::toasts::show(
+            "Agent Start",
+            "Still running in the tray. Right-click the icon for Turn off and Exit.",
+            "Agent Start",
+            "",
+            &[],
+            "",
+        );
+    });
+}
+
+/// What the tray shows (tray.set_status): the dot's tone, the tooltip, the toggle's words and whether it works.
+#[derive(Clone, PartialEq, Default)]
+struct TrayLook {
+    tone: i32,
+    tip: String,
+    toggle: String,
+    enabled: bool,
+}
+
+/// The tray's toggle for the engine's state: Turn on / Cancel / a greyed Stopping… / Turn off, or Stop now while a
+/// stop waits for the reply (the window's button says the same).
+fn tray_toggle(c: &EngineCtl) -> (String, bool) {
+    let label = match c.ui {
+        Ui::Idle => "Turn on".to_string(),
+        Ui::Preparing | Ui::Starting(_) => "Cancel".into(),
+        Ui::Stopping => "Stopping…".into(),
+        Ui::Serving => c.pending_texts().map_or("Turn off", |p| p.1).to_string(),
+    };
+    (label, c.ui != Ui::Stopping && !c.update_installing.get())
+}
+
+/// The tooltip: "Agent Start · Serving · Strata · up 2h 14m · Context 96K of 128K" (Windows shows 127 characters).
+fn tray_tip(title: &str, detail: &str, ctx: Option<&str>) -> String {
+    let mut tip = format!("Agent Start · {title}");
+    let detail = detail.trim_start_matches('·').trim();
+    if !detail.is_empty() {
+        tip.push_str(&format!(" · {detail}"));
+    }
+    if let Some(ctx) = ctx {
+        tip.push_str(&format!(" · Context {ctx}"));
+    }
+    short(&tip, 127)
+}
+
 /// A question asked in place under the engine block (the busy engine, the exit).
 struct Ask {
     title: String,
@@ -1638,8 +1733,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let tray_menu = menu.clone();
     let tray: Option<TrayIcon> = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("Agent Start · Idle")
-        .with_icon(tray_icon_image(false))
+        .with_tooltip("Agent Start · Off")
+        .with_icon(tray_icon_image(0))
         .build()
         .ok();
 
@@ -1667,6 +1762,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 ctl.borrow_mut().request_exit();
                 return slint::CloseRequestResponse::KeepWindowShown;
             }
+            tray_hint_once();
             slint::CloseRequestResponse::HideWindow
         }
     });
@@ -1950,8 +2046,11 @@ fn main() -> Result<(), slint::PlatformError> {
     let cur_model: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(
         picker_ctl::tray_list(&agent_start_system::engine_sys::data_dir().join("config.json")).1,
     ));
+    // what the tray shows, worked out with the window's status once a second
+    let tray_look: Rc<RefCell<TrayLook>> = Rc::default();
     // the once-a-second refresh: real RAM and the engine's state
     let mut tick = {
+        let tray_look_t = tray_look.clone();
         let weak = ui.as_weak();
         let cur_model = cur_model.clone();
         let ctl = ctl.clone();
@@ -2124,6 +2223,11 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_warning(warning.into());
             ui.set_state_title(title.into());
             ui.set_state_tone(tone);
+            {
+                let ctx = context_figures(&c).map(|f| f.number);
+                let (toggle, enabled) = tray_toggle(&c);
+                *tray_look_t.borrow_mut() = TrayLook { tone, tip: tray_tip(title, &detail, ctx.as_deref()), toggle, enabled };
+            }
             ui.set_status_detail(detail.into());
             ui.set_serving(c.ui == Ui::Serving);
             match context_figures(&c) {
@@ -2281,7 +2385,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let tray_sync = Timer::default();
     {
         let ctl = ctl.clone();
-        let mut last: Option<bool> = None;
+        let mut last: Option<TrayLook> = None;
         let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
         // the model list is read again when config.json changes and at least every LIST_S (new launcher files)
         let mut list: Option<(Option<std::time::SystemTime>, Instant, Vec<(String, String)>, Option<String>)> = None;
@@ -2317,14 +2421,17 @@ fn main() -> Result<(), slint::PlatformError> {
                 *tray_pick.borrow_mut() = ids;
                 *tray_state.borrow_mut() = want;
             }
-            let on = ctl.borrow().ui != Ui::Idle;
-            if last != Some(on) {
-                last = Some(on);
+            let look = tray_look.borrow().clone();
+            if last.as_ref() != Some(&look) {
                 if let Some(t) = tray.as_ref() {
-                    let _ = t.set_icon(Some(tray_icon_image(on)));
-                    let _ = t.set_tooltip(Some(if on { "Agent Start · On" } else { "Agent Start · Idle" }));
+                    if last.as_ref().is_none_or(|l| l.tone != look.tone) {
+                        let _ = t.set_icon(Some(tray_icon_image(look.tone)));
+                    }
+                    let _ = t.set_tooltip(Some(look.tip.as_str()));
                 }
-                toggle_item.set_text(if on { "Turn off" } else { "Turn on" });
+                toggle_item.set_text(&look.toggle);
+                toggle_item.set_enabled(look.enabled);
+                last = Some(look);
             }
         });
     }
@@ -2365,6 +2472,27 @@ mod models_view_tests {
         assert_eq!(model_key_for("ab.gguf", &items).as_deref(), Some("ab · 2 GB"));
         assert_eq!(model_key_for("a.gguf", &items).as_deref(), Some("a · 1 GB"));
         assert_eq!(model_key_for("c.gguf", &items), None);
+    }
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+
+    #[test]
+    fn the_tooltip_says_state_summary_and_context() {
+        assert_eq!(tray_tip("Serving", "· Strata · up 2h 14m", Some("96K of 128K")),
+                   "Agent Start · Serving · Strata · up 2h 14m · Context 96K of 128K");
+        assert_eq!(tray_tip("Off", "", None), "Agent Start · Off");
+        assert!(tray_tip("Serving", &"x".repeat(300), None).chars().count() <= 127, "Windows' limit");
+    }
+
+    #[test]
+    fn the_icon_carries_the_states_dot() {
+        let px = |rgba: &[u8], x: usize, y: usize| rgba[(y * TRAY_PX as usize + x) * 4..][..4].to_vec();
+        assert_eq!(px(&tray_icon_rgba(1), 25, 7)[..3], [0x4f, 0xbf, 0x8a], "serving: green");
+        assert_eq!(px(&tray_icon_rgba(2), 25, 7)[..3], [0xe0, 0xa8, 0x4a], "loading: amber");
+        assert_eq!(px(&tray_icon_rgba(0), 0, 31)[3], 0, "the corner is transparent");
     }
 }
 
