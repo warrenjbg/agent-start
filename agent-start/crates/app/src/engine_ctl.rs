@@ -136,12 +136,33 @@ pub trait Pc: Send + Sync {
     fn fit_precheck(&self, _cfg: &serde_json::Value) -> Option<bool> {
         None
     }
+    /// hermes.exe (file checks only; nothing is started). The default finds none (the test PCs).
+    fn find_hermes(&self) -> Option<String> {
+        None
+    }
+    /// Keep Hermes' default model in step (core::hermes_alias::sync_default: blocking, on a worker). The default
+    /// runs nothing.
+    fn hermes_default(&self, _exe: &str, _model: &str, _url: &str) -> agent_start_core::hermes_alias::AliasResult {
+        agent_start_core::hermes_alias::AliasResult { ok: false, changed: false, note: String::new() }
+    }
 }
 
 /// The PC itself.
 pub struct WinPc;
 
 impl Pc for WinPc {
+    fn find_hermes(&self) -> Option<String> {
+        agent_start_core::hermes_alias::find_hermes(&app_env(), &|p| Path::new(p).is_file())
+    }
+    fn hermes_default(&self, exe: &str, model: &str, url: &str) -> agent_start_core::hermes_alias::AliasResult {
+        use agent_start_core::hermes_alias::{Ctx, TIMEOUT_S, sync_default};
+        let env = app_env();
+        let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let exists = |p: &str| Path::new(p).is_file();
+        let ctx = Ctx { runner: &agent_start_system::hermes::WinRunner, exists: &exists, env: &env, timeout_s: TIMEOUT_S,
+                        cwd: &cwd };
+        sync_default(model, url, Some(exe), &ctx)
+    }
     fn cpu_seconds(&self, pids: &[u32]) -> Option<f64> {
         agent_start_system::engine_sys::cpu_seconds(pids)
     }
@@ -221,6 +242,8 @@ pub enum Ev {
     Preview(Option<String>, Option<f64>, Option<f64>),
     /// one Hermes alias update finished: (the model it was for, its result)
     Alias(String, agent_start_core::hermes_alias::AliasResult),
+    /// one update of Hermes' default model finished: (the model it was for, its result)
+    HermesDefault(String, agent_start_core::hermes_alias::AliasResult),
 }
 
 /// The list the user ticks before a start ("Free up RAM first?").
@@ -463,6 +486,10 @@ pub struct EngineCtl {
     pub show_window_req: bool,
     /// keeps Hermes' "llama" alias in step with the served model (state.json "hermes_alias", off by default)
     alias: AliasController,
+    /// keeps Hermes' default model (model.default, provider, base_url) in step with the served model (state.json
+    /// "hermes_default", on by default); and whether "Hermes not found" was told in this app run
+    pub hermes_default: AliasController,
+    hermes_missing_told: bool,
     /// bumped by every reload: the status / metrics workers of an older supervisor stop
     generation: Arc<AtomicU64>,
     /// a model switch asked for while serving: written to config.json once the engine stopped, then started again
@@ -637,6 +664,11 @@ impl EngineCtl {
             polled: false,
             show_window_req: false,
             alias,
+            hermes_default: AliasController::new(
+                saved.get("hermes_default").and_then(serde_json::Value::as_bool).unwrap_or(true),
+                true,
+            ),
+            hermes_missing_told: false,
             generation: Arc::new(AtomicU64::new(0)),
             pending_switch: None,
             pending_engine: None,
@@ -1243,6 +1275,15 @@ impl EngineCtl {
     }
 
     /// Settings: keep Hermes' alias in step (AliasController.set_pref); on while serving brings it in step now.
+    /// Settings: keep Hermes' default model in step (on by default); on brings it in step now while serving.
+    pub fn set_hermes_default(&mut self, on: bool) {
+        self.hermes_default.set_pref(on);
+        self.save_state("hermes_default", serde_json::Value::Bool(on));
+        if on {
+            self.alias_check();
+        }
+    }
+
     pub fn set_alias(&mut self, on: bool) {
         self.alias.set_pref(on);
         self.save_state("hermes_alias", serde_json::Value::Bool(on));
@@ -1499,6 +1540,16 @@ impl EngineCtl {
                 }
                 Ev::Alias(model, res) => {
                     if let Some(n) = self.alias.result(&model, &res, false) {
+                        self.note = Some(n.replace('\n', " · "));
+                    }
+                    self.alias_check(); // the model may have changed while hermes ran
+                }
+                Ev::HermesDefault(model, res) => {
+                    self.hermes_default.busy = false;
+                    if res.changed {
+                        self.note = Some(format!("Hermes now uses {}", agent_start_core::text_util::short(&model, 40)));
+                    } else if !res.ok && !res.note.is_empty() {
+                        let n = agent_start_core::alias_controller::alias_note(&res.note);
                         self.note = Some(n.replace('\n', " · "));
                     }
                     self.alias_check(); // the model may have changed while hermes ran
@@ -1827,6 +1878,7 @@ impl EngineCtl {
     /// Every status poll while serving: bring Hermes' alias in step when the served model or port is new this run
     /// (hermes_alias decides how hermes runs; this only starts the one worker).
     fn alias_check(&mut self) {
+        self.default_check();
         let supported = self.mgr.as_ref().is_some_and(|m| m.engine().id() == "llama_cpp");
         let view = AliasView {
             active: self.ui == Ui::Serving,
@@ -2357,6 +2409,7 @@ fn load(path: &Path) -> Result<serde_json::Value, String> {
 mod badges;
 mod crash;
 mod flow;
+mod hermes_default;
 pub use crash::Crash;
 pub use flow::{Busy, Exit, ExitKind, StopAct};
 

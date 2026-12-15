@@ -190,6 +190,10 @@ struct FakePc {
     /// the GPU-fit pre-check's answer (a recorder: nothing is run) and how often it was asked
     fit: Mutex<Option<bool>>,
     fit_asked: AtomicUsize,
+    /// hermes.exe as found (None: not there), the default-model updates asked for (model, url) and their answer
+    hermes: Mutex<Option<String>>,
+    hermes_jobs: Mutex<Vec<(String, String)>>,
+    hermes_changes: AtomicBool,
 }
 
 impl FakePc {
@@ -206,6 +210,9 @@ impl FakePc {
             carry: Mutex::new(None),
             fit: Mutex::new(None),
             fit_asked: AtomicUsize::new(0),
+            hermes: Mutex::new(Some(r"C:\hermes\hermes.exe".into())),
+            hermes_jobs: Mutex::new(Vec::new()),
+            hermes_changes: AtomicBool::new(false),
         })
     }
     fn builds(&self) -> usize {
@@ -234,6 +241,15 @@ impl FakePc {
 }
 
 impl Pc for FakePc {
+    fn find_hermes(&self) -> Option<String> {
+        self.hermes.lock().unwrap().clone()
+    }
+    fn hermes_default(&self, _exe: &str, model: &str, url: &str) -> agent_start_core::hermes_alias::AliasResult {
+        // a recorder: hermes.exe is never run, Hermes' config never written
+        self.hermes_jobs.lock().unwrap().push((model.into(), url.into()));
+        let changed = self.hermes_changes.load(Ordering::SeqCst);
+        agent_start_core::hermes_alias::AliasResult { ok: true, changed, note: String::new() }
+    }
     fn fit_precheck(&self, _cfg: &Value) -> Option<bool> {
         self.fit_asked.fetch_add(1, Ordering::SeqCst);
         *self.fit.lock().unwrap()
@@ -1713,4 +1729,37 @@ fn a_stop_that_ended_our_process_but_failed_is_no_crash_and_a_wanted_stop_is_nev
         c.drain();
     }
     assert!(!c.crashed.as_ref().unwrap().auto && c.ui == Ui::Idle, "no automatic restart against a wanted stop");
+}
+
+#[test]
+fn hermes_default_model_follows_the_served_model_once_per_model() {
+    let (mut c, pc, h) = ctl(None);
+    assert!(c.hermes_default.pref, "on by default");
+    pc.hermes_changes.store(true, Ordering::SeqCst);
+    serve(&mut c, &pc);
+    pump(&mut c, "the update", |c| c.note.as_deref() == Some("Hermes now uses a.gguf"));
+    let want = vec![("a.gguf".to_string(), format!("http://127.0.0.1:{PORT}/v1"))];
+    assert_eq!(pc.hermes_jobs.lock().unwrap().clone(), want);
+    loaded(&c);
+    for _ in 0..10 {
+        c.drain();
+    }
+    assert_eq!(pc.hermes_jobs.lock().unwrap().len(), 1, "once per (model, address)");
+    // switched off in Settings: nothing more; the choice is saved
+    c.set_hermes_default(false);
+    let saved: Value = serde_json::from_slice(&std::fs::read(h.join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["hermes_default"], json!(false));
+}
+
+#[test]
+fn hermes_not_found_is_told_once_and_nothing_runs() {
+    let (mut c, pc, _h) = ctl(None);
+    *pc.hermes.lock().unwrap() = None;
+    serve(&mut c, &pc);
+    loaded(&c);
+    for _ in 0..10 {
+        c.drain();
+    }
+    assert_eq!(pc.toast_titles(), vec!["Hermes not found".to_string()]);
+    assert!(pc.hermes_jobs.lock().unwrap().is_empty());
 }

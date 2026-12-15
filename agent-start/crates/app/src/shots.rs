@@ -225,6 +225,7 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ])));
     w.set_reopen_after(true);
     w.set_reply_toast(true); // on by default; "Restart after a crash" is off by default
+    w.set_hermes_default(true);
     w.set_autostart(true);
     w.set_alias_supported(true);
     w.set_alias(true);

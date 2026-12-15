@@ -24,6 +24,7 @@ export global SettingsData {
     in-out property <bool> autostart;
     in-out property <string> autostart-hint;
     in-out property <bool> alias-supported;
+    in-out property <bool> hermes-default;
     in-out property <bool> alias;
     in-out property <string> alias-label;
     in-out property <[string]> protected;
@@ -73,6 +74,7 @@ export global SettingsData {
     callback reply-toast-toggled(bool);
     callback autostart-toggled(bool);
     callback alias-toggled(bool);
+    callback hermes-default-toggled(bool);
     callback add-protected(string);
     callback remove-protected(int);
     callback add-not-game(string);
@@ -757,6 +759,12 @@ export component SettingsView inherits Rectangle {
                         value <=> SettingsData.args;
                         placeholder: "-m model.gguf --port 9931";
                         save(t) => { SettingsData.save-args(t); }
+                    }
+                    SwitchRow {
+                        label: "Keep Hermes' default model in step";
+                        hint: "Hermes asks for the model that is running (only while it uses this PC's server)";
+                        checked: SettingsData.hermes-default;
+                        toggled(on) => { SettingsData.hermes-default-toggled(on); }
                     }
                     if SettingsData.alias-supported: SwitchRow {
                         label: "Hermes alias";

@@ -1001,6 +1001,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
         .into(),
     );
     w.set_alias_supported(b.alias_supported);
+    w.set_hermes_default(ctl.hermes_default.pref);
     w.set_alias(b.alias);
     let found = agent_start_core::hermes_alias::find_hermes(
         &std::env::vars().collect::<Vec<_>>(),
@@ -1358,6 +1359,13 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
         let (ctl, rd) = (ctl.clone(), redraw.clone());
         w.on_alias_toggled(move |on| {
             ctl.borrow_mut().set_alias(on);
+            rd();
+        });
+    }
+    {
+        let (ctl, rd) = (ctl.clone(), redraw.clone());
+        w.on_hermes_default_toggled(move |on| {
+            ctl.borrow_mut().set_hermes_default(on);
             rd();
         });
     }

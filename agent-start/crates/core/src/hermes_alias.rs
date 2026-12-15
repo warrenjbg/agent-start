@@ -869,6 +869,115 @@ pub fn parse_full(text: &str) -> Option<(HashMap<String, String>, HashSet<String
     (!seen.is_empty()).then_some((result, seen))
 }
 
+// ------------------------------------------------------------------------------------------- Hermes' default model
+// Strata Control 0.1.80 refuses a request whose model names a Strata model that is not loaded, so Hermes' own
+// default model (`model.default`, with `model.provider` / `model.base_url`) is kept in step with the served model.
+// The same rules as the alias: an argv list (`config set -- KEY VALUE`), only keys whose value differs, each read
+// back with `config get KEY` (one key at a time: `model` as a whole may hold an api_key, which is never read), and
+// nothing else is touched. Hermes is changed only while it already uses a local custom server (provider `custom` or
+// none, base_url on 127.0.0.1 / localhost or none): a cloud provider the user chose is left alone.
+
+pub const DEFAULT_KEY: &str = "model.default";
+pub const DEFAULT_PROVIDER_KEY: &str = "model.provider";
+pub const DEFAULT_URL_KEY: &str = "model.base_url";
+pub const DEFAULT_CHECK_COMMAND: &str = "hermes config get model.default";
+
+fn d_refused(why: &str) -> AliasResult {
+    AliasResult { ok: false, changed: false, note: format!("Hermes' default model not changed: {why}") }
+}
+
+fn d_maybe_wrong(why: &str) -> AliasResult {
+    AliasResult {
+        ok: false,
+        changed: false,
+        note: format!("Hermes' default model may be wrong: {why}; check it with: {DEFAULT_CHECK_COMMAND}"),
+    }
+}
+
+/// One plain key's value as `hermes config get KEY` prints it (`str(value)` and a line end): Ok(None) when it is not
+/// set (exit code 1 with "config key not set"), Err(why) for anything else.
+fn get_value(ctx: &Ctx, exe: &str, key: &str, timeout: f64) -> Result<Option<String>, String> {
+    let res = match run(ctx, exe, &["config", "get", key], timeout) {
+        Ok(r) => r,
+        Err(RunErr::Timeout) => return Err(format!("hermes did not answer within {timeout:.0} s")),
+        Err(e) => return Err(start_failed(&e)),
+    };
+    if res.code == Some(1) && text(&res.stderr).to_lowercase().contains(NOT_SET_MARK) {
+        return Ok(None);
+    }
+    if res.code != Some(0) {
+        return Err(with_line(format!("reading {key} gave exit code {}", code_text(res.code)), &res.stderr));
+    }
+    let out = text(&res.stdout);
+    let out = out.trim_start_matches('\u{feff}');
+    let lines: Vec<&str> = py_splitlines(out).into_iter().filter(|l| !l.trim().is_empty()).collect();
+    match lines.as_slice() {
+        [one] => Ok(Some(one.trim_end().to_string())),
+        _ => Err(format!("Hermes' answer for {key} could not be read")),
+    }
+}
+
+/// The address is this PC's own (a local server Agent Start may point Hermes at).
+fn local_url(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    ["http://127.0.0.1:", "http://localhost:", "http://127.0.0.1/", "http://localhost/"].iter().any(|p| u.starts_with(p))
+}
+
+/// Bring Hermes' default model in step with `model` served at `base_url`: three GETs; nothing more runs when all
+/// match; refused when Hermes uses another provider or a server elsewhere; else one SET per differing key, then
+/// each read back. BLOCKING (up to 9 hermes runs): call from a worker thread.
+pub fn sync_default(model: &str, base_url: &str, exe: Option<&str>, ctx: &Ctx) -> AliasResult {
+    if let Some(why) = validate_model(model).or_else(|| validate_base_url(base_url)) {
+        return d_refused(&why);
+    }
+    let Some(timeout) = time_limit(ctx.timeout_s) else {
+        return d_refused(&format!("bad time limit {}", py_repr(ctx.timeout_s)));
+    };
+    let path = match resolve(ctx, exe) {
+        Ok(p) => p,
+        Err(why) => return d_refused(&why),
+    };
+    let mut now = Vec::new();
+    for key in [DEFAULT_PROVIDER_KEY, DEFAULT_URL_KEY, DEFAULT_KEY] {
+        match get_value(ctx, &path, key, timeout) {
+            Ok(v) => now.push(v),
+            Err(why) => return d_refused(&why),
+        }
+    }
+    let (provider, url) = (now[0].as_deref(), now[1].as_deref());
+    if let Some(p) = provider.filter(|p| *p != PROVIDER) {
+        let shown = if p.chars().count() <= 40 { p } else { "another" };
+        return d_refused(&format!("Hermes uses the {shown} provider, not this PC's server"));
+    }
+    if url.is_some_and(|u| !local_url(u)) {
+        return d_refused("Hermes uses a server elsewhere, not this PC's");
+    }
+    let wanted = [(DEFAULT_PROVIDER_KEY, PROVIDER), (DEFAULT_URL_KEY, base_url), (DEFAULT_KEY, model)];
+    let differing: Vec<(&str, &str)> =
+        wanted.iter().zip(&now).filter(|((_, want), cur)| cur.as_deref() != Some(*want)).map(|(w, _)| *w).collect();
+    if differing.is_empty() {
+        return AliasResult { ok: true, changed: false, note: String::new() };
+    }
+    for (key, value) in &differing {
+        match run(ctx, &path, &["config", "set", "--", key, value], timeout) {
+            Ok(r) if r.code == Some(0) => {}
+            Ok(r) => {
+                return d_refused(&with_line(format!("hermes exited with code {}", code_text(r.code)), &r.stderr));
+            }
+            Err(RunErr::Timeout) => return d_maybe_wrong(&format!("hermes did not finish within {timeout:.0} s")),
+            Err(e) => return d_refused(&start_failed(&e)),
+        }
+    }
+    for (key, value) in &differing {
+        match get_value(ctx, &path, key, timeout) {
+            Ok(Some(v)) if v == *value => {}
+            Ok(_) => return d_maybe_wrong(&format!("Hermes does not show the {key} that was sent")),
+            Err(why) => return d_maybe_wrong(&why),
+        }
+    }
+    AliasResult { ok: true, changed: true, note: format!("Hermes now uses {model}") }
+}
+
 #[cfg(test)]
 mod tests {
     //! tests/test_hermes_alias.py, with a fake runner (nothing is ever started).
@@ -1191,5 +1300,111 @@ mod golden {
         }
         assert!(bad.is_empty(), "{} of {n} differ:\n{}", bad.len(), bad.join("\n"));
         assert!(n > 6000, "{n} checks");
+    }
+}
+
+#[cfg(test)]
+mod default_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A recorder in place of hermes.exe: answers by argv, records every call (nothing is run).
+    struct Hermes {
+        values: RefCell<HashMap<String, String>>,
+        calls: RefCell<Vec<Vec<String>>>,
+        /// a SET that is accepted but not stored (the read-back must catch it)
+        ignore_sets: bool,
+    }
+    impl Runner for Hermes {
+        fn run(&self, argv: &[String], _cwd: &str, _t: f64) -> Result<RunOut, RunErr> {
+            self.calls.borrow_mut().push(argv.to_vec());
+            let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+            match &a[1..] {
+                ["config", "get", key] => Ok(match self.values.borrow().get(*key) {
+                    Some(v) => RunOut { code: Some(0), stdout: format!("{v}\r\n").into_bytes(), stderr: vec![] },
+                    None => {
+                        let err = format!("Config key not set: {key}").into_bytes();
+                        RunOut { code: Some(1), stdout: vec![], stderr: err }
+                    }
+                }),
+                ["config", "set", "--", key, value] => {
+                    if !self.ignore_sets {
+                        self.values.borrow_mut().insert(key.to_string(), value.to_string());
+                    }
+                    Ok(RunOut { code: Some(0), ..Default::default() })
+                }
+                _ => Ok(RunOut { code: Some(2), ..Default::default() }),
+            }
+        }
+    }
+    const EXE: &str = r"C:\h\hermes.exe";
+    const URL: &str = "http://127.0.0.1:8080/v1";
+    fn hermes(pairs: &[(&str, &str)]) -> Hermes {
+        let values = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Hermes { values: RefCell::new(values), calls: RefCell::default(), ignore_sets: false }
+    }
+    fn sync(h: &Hermes, model: &str) -> AliasResult {
+        let exists = |p: &str| p == EXE;
+        sync_default(model, URL, Some(EXE), &Ctx { runner: h, exists: &exists, env: &[], timeout_s: TIMEOUT_S, cwd: "" })
+    }
+    fn sets(h: &Hermes) -> Vec<String> {
+        h.calls.borrow().iter().filter(|c| c[2] == "set").map(|c| format!("{}={}", c[4], c[5])).collect()
+    }
+
+    #[test]
+    fn only_the_keys_that_differ_are_set_then_read_back() {
+        let h = hermes(&[("model.default", "swift-1.5-iq3_s"), ("model.provider", "custom"), ("model.base_url", URL)]);
+        let r = sync(&h, "qwen4-35b-a3b-ud-q4_k_xl");
+        assert!(r.ok && r.changed && r.note == "Hermes now uses qwen4-35b-a3b-ud-q4_k_xl", "{r:?}");
+        assert_eq!(sets(&h), vec!["model.default=qwen4-35b-a3b-ud-q4_k_xl".to_string()], "nothing else touched");
+        let calls = h.calls.borrow();
+        assert!(calls.iter().all(|c| c[0] == EXE && c[1] == "config"), "an argv list, hermes.exe only");
+        assert_eq!(calls.last().unwrap()[2..], ["get".to_string(), "model.default".to_string()], "read back");
+        assert!(!calls.iter().any(|c| c.len() == 4 && c[3] == "model"), "the whole model section is never read");
+        drop(calls);
+        // in step already: three GETs, no SET
+        let n = h.calls.borrow().len();
+        let r = sync(&h, "qwen4-35b-a3b-ud-q4_k_xl");
+        assert!(r.ok && !r.changed && r.note.is_empty());
+        assert_eq!(h.calls.borrow().len(), n + 3);
+    }
+
+    #[test]
+    fn an_empty_section_gets_the_local_server() {
+        let h = hermes(&[]);
+        let r = sync(&h, "m1");
+        assert!(r.ok && r.changed);
+        let want = ["model.provider=custom", "model.base_url=http://127.0.0.1:8080/v1", "model.default=m1"];
+        assert_eq!(sets(&h), want);
+    }
+
+    #[test]
+    fn another_provider_or_server_is_left_alone() {
+        let h = hermes(&[("model.default", "gpt-x"), ("model.provider", "openrouter")]);
+        let r = sync(&h, "m1");
+        assert!(!r.ok && !r.changed && r.note.contains("openrouter provider"), "{r:?}");
+        assert!(sets(&h).is_empty());
+        let h = hermes(&[("model.provider", "custom"), ("model.base_url", "https://api.example.com/v1")]);
+        assert!(!sync(&h, "m1").ok && sets(&h).is_empty());
+        let h = hermes(&[("model.provider", "custom"), ("model.base_url", "http://127.0.0.1:9931/v1")]);
+        assert!(sync(&h, "m1").changed, "another local port is brought in step");
+        assert_eq!(sets(&h), vec!["model.base_url=http://127.0.0.1:8080/v1", "model.default=m1"]);
+    }
+
+    #[test]
+    fn a_set_that_did_not_stick_is_reported() {
+        let mut h = hermes(&[("model.default", "old"), ("model.provider", "custom"), ("model.base_url", URL)]);
+        h.ignore_sets = true;
+        let r = sync(&h, "new");
+        assert!(!r.ok && r.note.contains("may be wrong") && r.note.contains(DEFAULT_CHECK_COMMAND), "{r:?}");
+    }
+
+    #[test]
+    fn odd_values_and_answers_are_refused() {
+        let h = hermes(&[]);
+        assert!(!sync(&h, "").ok && h.calls.borrow().is_empty(), "an empty model: nothing runs");
+        let h = hermes(&[("model.default", "a\r\nb")]);
+        let r = sync(&h, "m1");
+        assert!(!r.ok && sets(&h).is_empty(), "a two-line answer is not read as a value: {r:?}");
     }
 }
