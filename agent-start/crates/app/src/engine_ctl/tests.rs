@@ -2033,3 +2033,42 @@ fn turn_on_skips_the_close_list_only_when_the_model_surely_fits() {
         }
     }
 }
+
+/// Review of the pick-while-preparing change: a choice that cannot be written ends the old turn-on as a cancel
+/// does (nothing starts, the closed apps come back) and says why once; a plan that says "not enough" keeps the list
+/// even when the model's own need would fit; a pick during the GPU-fit pre-check (launched) still waits.
+#[test]
+fn a_pick_that_cannot_be_written_ends_the_turn_on_and_the_plan_can_refuse_the_skip() {
+    let (mut c, pc, h) = ctl(None);
+    *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+    *pc.close_records.lock().unwrap() = vec![record("Editor", r"C:\Apps\editor.exe", None)];
+    c.toggle();
+    pump(&mut c, "the list", |c| c.sweep.is_some());
+    c.sweep_go();
+    pc.sup().running.store(true, Ordering::SeqCst); // something holds the old supervisor's port: no rebuild
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    let note = c.note.clone().unwrap_or_default();
+    assert!(note.starts_with("Not switched to b: ") && !note.contains("Not changed"), "{note}");
+    pump(&mut c, "reopened", |_| !pc.launched.lock().unwrap().is_empty());
+    assert_eq!(saved_model(&h), MODEL_A);
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "nothing started");
+
+    use agent_start_core::ram_plan::RamPlan;
+    let (c, pc, _h) = ctl(None);
+    *pc.avail.lock().unwrap() = Some(64.0 * 1024.0);
+    c.fits.put(crate::fit_read::source_of(c.cfg()).unwrap(), crate::fit_read::Need::Llama(Some(4.0)));
+    let plan = |enough_now| RamPlan { need_mb: 0.0, available_mb: 0.0, short_mb: 0.0, preticked_pids: vec![],
+                                      freed_mb: 0.0, reachable: true, enough_now, summary: String::new(),
+                                      detail: String::new() };
+    assert!(c.surely_fits(Some(&plan(true))) && c.surely_fits(None));
+    assert!(!c.surely_fits(Some(&plan(false))), "the scan's plan says not enough: the list");
+
+    let (mut c, pc, _h) = ctl(None);
+    c.fit_precheck_on = true;
+    c.toggle();
+    pump(&mut c, "the pre-check", |c| matches!(c.ui, Ui::Starting(_)));
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    assert_eq!(c.queued_line().as_deref(), Some("When ready, switches to b"));
+    assert_eq!(pc.builds(), 1, "nothing rebuilt under a launched start");
+}

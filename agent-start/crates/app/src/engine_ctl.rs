@@ -1626,7 +1626,12 @@ impl EngineCtl {
                         continue;
                     }
                     if self.switch_before_launch() {
-                        continue; // a model picked while the apps closed: they stay closed, its turn-on begins
+                        // a model picked while the apps closed: they stay closed, its turn-on begins (and says what
+                        // was closed, as the start would have)
+                        if self.ui == Ui::Preparing && !parts.is_empty() {
+                            self.note = Some(parts.join(" · "));
+                        }
+                        continue;
                     }
                     self.start_engine();
                     if !parts.is_empty() {

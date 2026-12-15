@@ -432,6 +432,7 @@ impl EngineCtl {
         self.ui = Ui::Idle;
         if !self.write_config(&write, &label) {
             let why = self.note.take().unwrap_or_default();
+            let why = why.strip_prefix("Not changed: ").unwrap_or(&why).to_string();
             self.keep_records = false;
             self.reopen(); // as a cancelled start: what was closed for it comes back
             self.note = Some(format!("Not switched to {label}: {why}"));
@@ -439,6 +440,13 @@ impl EngineCtl {
         }
         let kept = std::mem::take(&mut self.records); // new_start would drop them: they are this switch's apps
         let keep = self.keep_records || !kept.is_empty();
+        if self.ui != Ui::Idle || self.reload_when_idle {
+            // the rebuild did not happen now: a report the old watchers still held acted on the moment the engine
+            // read as off (it may have started it), or the old supervisor kept its port. No turn-on over that: the
+            // closed apps stay kept for the reopen, and the new settings apply at the next start.
+            (self.records, self.keep_records) = (kept, keep);
+            return true;
+        }
         self.begin_turn_on();
         (self.records, self.keep_records) = (kept, keep);
         true
