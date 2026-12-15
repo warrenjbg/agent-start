@@ -44,7 +44,7 @@ export component PickerWindow inherits Window {
     in property <[PickRow]> rows;
     in property <int> chosen: -1;
     in property <[string]> ctx-labels;
-    in property <int> ctx-index;
+    in-out property <int> ctx-index;   // two-way: a refused entry is put back from Rust
     in property <bool> vision-possible;
     in property <bool> vision-on;
     in property <string> vision-label;
@@ -54,7 +54,7 @@ export component PickerWindow inherits Window {
     in property <bool> can-search;       // llama.cpp: "Search this PC" for builds and .gguf models
     in property <bool> searching;
     in property <[string]> builds;       // the builds the search found (none: no Build row)
-    in property <int> build-index;
+    in-out property <int> build-index;
     callback search();
     callback build-chosen(int);
     callback pick-engine(int);
@@ -111,7 +111,7 @@ export component PickerWindow inherits Window {
             ComboBox {
                 width: 300px;
                 model: root.builds;
-                current-index: root.build-index;
+                current-index <=> root.build-index;
                 selected => { root.build-chosen(self.current-index); }
             }
         }
@@ -160,7 +160,7 @@ export component PickerWindow inherits Window {
             ComboBox {
                 width: 220px;
                 model: root.ctx-labels;
-                current-index: root.ctx-index;
+                current-index <=> root.ctx-index;
                 selected => { root.context-chosen(self.current-index); }
             }
         }

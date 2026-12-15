@@ -68,6 +68,19 @@ pub fn context_readout(used: Option<f64>, window: Option<f64>) -> Option<String>
     Some(format!("Context: {} / {} ({:.0}%)", fmt_tokens(Some(u)), fmt_tokens(Some(w)), 100.0 * u / w))
 }
 
+/// `f"{n:,}"`: 26112 -> "26,112".
+pub fn thousands(n: i64) -> String {
+    let s = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -537,6 +537,35 @@ pub fn apply(cfg: &mut PyValue, old_args: Option<&[String]>, new_args: &[String]
     }
 }
 
+/// Remember that `tokens` is the context the GPU-fit check found for the arguments' model (Session.mark_fit): the
+/// entry goes into `models` (the launch's entries to save); the arguments must already carry `-c tokens`, anything
+/// else leaves no mark.
+pub fn mark_fit(cfg: &PyValue, models: &mut Table, args: &[String], base_dir: &str, tokens: i64) {
+    let parts = split(args);
+    let Some(m) = &parts.model else { return };
+    let key = model_key(m, base_dir);
+    if key.is_empty() {
+        return;
+    }
+    if get(models, &key).is_none()
+        && let Some(e) = get(&table_of(cfg), &key)
+    {
+        models.push((key.clone(), e.clone())); // keeps its alias mark
+    }
+    put(models, &key, &parts.own, None, Some(tokens));
+    models.sort_by(|a, b| a.0.cmp(&b.0));
+}
+
+/// The context the fit check found for the arguments' model, while the arguments still name it (Session.fit_of):
+/// looked up in the launch's entries first, then the config's table.
+pub fn fit_of(cfg: &PyValue, models: &Table, args: &[String], base_dir: &str) -> Option<i64> {
+    let parts = split(args);
+    let key = model_key(parts.model.as_deref()?, base_dir);
+    let table = table_of(cfg);
+    let fit = get(models, &key).or_else(|| get(&table, &key))?.fit_context?;
+    (context_of(&parts.own) == Some(fit)).then_some(fit)
+}
+
 /// True when every entry a launch carries is already in the config's table as it is.
 pub fn same(cfg: &PyValue, models: &Table) -> bool {
     let table = table_of(cfg);

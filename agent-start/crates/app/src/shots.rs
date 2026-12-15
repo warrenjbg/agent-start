@@ -88,6 +88,12 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.set_message("Found 3 models and CUDA · b5123 · llama-b5123-bin-win-cuda-x64 (best of 3 builds).".into());
     ui.set_apply_label("Use this model".into());
     shoot(win, &ui, 460, 560, &dir.join("picker-search.bmp"));
+    // "Largest that fits the GPU" measured
+    ui.set_ctx_labels(strs(&["Auto (llama.cpp decides)", "Largest that fits the GPU", "8K tokens", "16K tokens",
+                             "32K tokens", "26,112 tokens (fits the GPU)"]));
+    ui.set_ctx_index(5);
+    ui.set_message("Fits the GPU at 26,112 tokens".into());
+    shoot(win, &ui, 460, 560, &dir.join("picker-fit.bmp"));
     ui.set_searching(true);
     ui.set_builds(strs(&[]));
     ui.set_message("Searching this PC for llama.cpp and .gguf models…".into());

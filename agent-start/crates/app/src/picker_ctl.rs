@@ -8,6 +8,7 @@ use std::sync::{Arc, mpsc};
 
 use agent_start_core::config_store;
 use agent_start_core::engine_profiles;
+use agent_start_core::engines::llama_fit::{self, Largest};
 use agent_start_core::engines::backend_of;
 use agent_start_core::launcher_bat::{self, LauncherInfo};
 use agent_start_core::llama_finder::{self, Build};
@@ -74,7 +75,19 @@ pub struct PickerCtl {
     found: Option<Found>,
     build_index: usize,
     search: Option<(mpsc::Receiver<Found>, Arc<AtomicBool>)>,
+    /// llama.cpp: where "Largest that fits the GPU" sits in the context list, why it cannot run now (shown in its
+    /// label), the context the check found for the chosen row, and a check under way (its row; the index before)
+    fit_entry: Option<usize>,
+    fit_reason: Option<String>,
+    fit_mark: Option<i64>,
+    fit_job: Option<(mpsc::Receiver<Largest>, usize, usize)>,
+    /// test seams: the reason and the check (the real ones read the PC and run llama-fit-params.exe)
+    fit_reason_of: FitReasonFn,
+    fit_run: FitRunFn,
 }
+
+type FitReasonFn = Arc<dyn Fn(&PyValue) -> Option<String> + Send + Sync>;
+type FitRunFn = Arc<dyn Fn(&PyValue) -> Largest + Send + Sync>;
 
 impl Drop for PickerCtl {
     /// A search still running is told to stop (the window was closed or opened again).
@@ -95,15 +108,12 @@ fn exists(p: &str) -> bool {
 
 /// "131,072 tokens (custom)"
 fn custom_label(tokens: i64) -> String {
-    let s = tokens.to_string();
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    format!("{out} tokens (custom)")
+    format!("{} tokens (custom)", agent_start_core::text_util::thousands(tokens))
+}
+
+/// "26,112 tokens (fits the GPU)": the context the fit check found
+fn fit_label(tokens: i64) -> String {
+    format!("{} tokens (fits the GPU)", agent_start_core::text_util::thousands(tokens))
 }
 
 impl PickerCtl {
@@ -111,6 +121,9 @@ impl PickerCtl {
     pub fn load(cfg_path: &std::path::Path) -> Self {
         let cfg = config_store::load_config(cfg_path).unwrap_or_else(|_| config_store::defaults());
         let mut me = Self::from_cfg(cfg, &|c| list_rows(c));
+        me.fit_reason_of = Arc::new(agent_start_system::fit_run::largest_reason);
+        me.fit_run = Arc::new(agent_start_system::fit_run::largest);
+        me.choose_current(); // the fit entry's label with the real reason
         if me.engine_id == "llama_cpp" {
             me.folder_models = launchers::list_models(&crate::settings_ctl::models_folder(&me.cfg.to_serde()));
         }
@@ -143,6 +156,13 @@ impl PickerCtl {
             found: None,
             build_index: 0,
             search: None,
+            fit_entry: None,
+            fit_reason: None,
+            fit_mark: None,
+            fit_job: None,
+            // until load() sets the real ones: nothing is measured
+            fit_reason_of: Arc::new(|_| Some("not available".into())),
+            fit_run: Arc::new(|_| Largest::Failed),
         };
         me.choose_current();
         me
@@ -183,8 +203,50 @@ impl PickerCtl {
         }
     }
 
-    /// The search's answer, once: true when the view changed.
+    /// The search's or the fit check's answer, once: true when the view changed.
     pub fn poll(&mut self) -> bool {
+        let fit = self.poll_fit();
+        self.poll_search() || fit
+    }
+
+    fn poll_fit(&mut self) -> bool {
+        let got = match &self.fit_job {
+            Some((rx, _, _)) => match rx.try_recv() {
+                Ok(ans) => ans,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => Largest::Failed,
+            },
+            None => return false,
+        };
+        let Some((_, row, prev)) = self.fit_job.take() else { return false };
+        if self.chosen != Some(row) {
+            return true; // another model was chosen meanwhile: the answer is for a launch no longer shown
+        }
+        self.message = llama_fit::largest_text(got);
+        match got {
+            Largest::Ok(n) => {
+                let label = fit_label(n);
+                self.ctx.retain(|(l, _)| !l.ends_with("(fits the GPU)"));
+                let at = match self.ctx.iter().position(|(_, c)| *c == Some(n)) {
+                    Some(i) => {
+                        self.ctx[i].0 = label;
+                        i
+                    }
+                    None => {
+                        self.ctx.push((label, Some(n)));
+                        self.ctx.len() - 1
+                    }
+                };
+                self.ctx_index = at;
+                self.fit_mark = Some(n);
+            }
+            Largest::Full => self.ctx_index = 0,
+            _ => self.ctx_index = prev,
+        }
+        true
+    }
+
+    fn poll_search(&mut self) -> bool {
         let got = match &self.search {
             Some((rx, _)) => match rx.try_recv() {
                 Ok(found) => Some(found),
@@ -267,7 +329,7 @@ impl PickerCtl {
             vision_on: self.vision_on,
             vision_label: self.vision_label.clone(),
             message: if empty && self.message.is_empty() { self.empty_text() } else { self.message.clone() },
-            can_apply: self.write().is_some(),
+            can_apply: self.fit_job.is_none() && self.write().is_some(),
             builds: llama_finder::unique_build_labels(self.builds()),
             build_index: self.build_index as i32,
             can_search: self.engine_id == "llama_cpp",
@@ -296,6 +358,10 @@ impl PickerCtl {
         self.vision_on = false;
         self.vision_label.clear();
         self.projector = None;
+        self.fit_entry = None;
+        self.fit_reason = None;
+        self.fit_mark = None;
+        self.fit_job = None; // an answer for another row is dropped
         match &self.rows[i].pick {
             Pick::Strata { controls: Some(c), .. } => {
                 self.ctx = c.context_choices.iter().map(|(l, n)| (l.clone(), Some(*n))).collect();
@@ -307,9 +373,27 @@ impl PickerCtl {
             Pick::Strata { controls: None, .. } => {}
             Pick::Llama { launch } => {
                 self.ctx = llama_models::CONTEXT_CHOICES.iter().map(|(l, n)| (l.to_string(), *n)).collect();
+                // "Largest that fits the GPU" second, as in Python's Settings (its reason in the label when it
+                // cannot run for this launch)
+                let mut trial = self.cfg.clone();
+                llama_models::apply_launch(&mut trial, launch);
+                self.fit_reason = (self.fit_reason_of)(&trial);
+                let entry = match &self.fit_reason {
+                    Some(r) => format!("{} · {r}", llama_fit::FIT_LARGEST_LABEL),
+                    None => llama_fit::FIT_LARGEST_LABEL.to_string(),
+                };
+                self.ctx.insert(1, (entry, None));
+                self.fit_entry = Some(1);
                 let cur = llama_models::context_of(&launch.args);
-                if let Some(n) = cur.filter(|n| !self.ctx.iter().any(|(_, c)| *c == Some(*n))) {
-                    self.ctx.push((custom_label(n), Some(n)));
+                let base = ntpath::dirname(&launch.program);
+                self.fit_mark = llama_models::fit_of(&self.cfg, &launch.models, &launch.args, &base);
+                if let Some(n) = cur {
+                    let label = if self.fit_mark == Some(n) { fit_label(n) } else { custom_label(n) };
+                    match self.ctx.iter().position(|(_, c)| *c == Some(n)) {
+                        Some(i) if self.fit_mark == Some(n) => self.ctx[i].0 = label,
+                        Some(_) => {}
+                        None => self.ctx.push((label, Some(n))),
+                    }
                 }
                 self.ctx_index = self.ctx.iter().position(|(_, n)| *n == cur).unwrap_or(0);
                 let model = llama_models::last_model(&launch.args).unwrap_or_default();
@@ -326,11 +410,47 @@ impl PickerCtl {
         }
     }
 
-    pub fn set_context(&mut self, i: usize) {
-        if i < self.ctx.len() {
-            self.ctx_index = i;
-            self.message.clear();
+    /// A context entry picked. "Largest that fits the GPU" starts the measurement (two runs of llama-fit-params
+    /// on a worker thread; poll() takes the answer) unless it cannot run now: then the entry before stays and the
+    /// reason is shown. `engine_on`: never while the engine runs (its own video memory would be counted).
+    pub fn set_context(&mut self, i: usize, engine_on: bool) {
+        if i >= self.ctx.len() {
+            return;
         }
+        if Some(i) != self.fit_entry {
+            self.ctx_index = i;
+            self.fit_job = None;
+            self.message.clear();
+            return;
+        }
+        let why =
+            if engine_on { Some(format!("turn {} off first", self.engine_name())) } else { self.fit_reason.clone() };
+        if let Some(why) = why {
+            self.message = format!("{}: {why}", llama_fit::FIT_LARGEST_LABEL);
+            return; // ctx_index unchanged: the window shows the entry before again
+        }
+        let (Some(row), Some(Pick::Llama { launch })) = (self.chosen, self.chosen.map(|c| &self.rows[c].pick)) else {
+            return;
+        };
+        if self.fit_job.is_some() {
+            return;
+        }
+        let mut trial = self.cfg.clone();
+        llama_models::apply_launch(&mut trial, launch);
+        let (tx, rx) = mpsc::channel();
+        let run = self.fit_run.clone();
+        let spawned = std::thread::Builder::new().name("fit-largest".into()).spawn(move || {
+            let _ = tx.send(run(&trial));
+        });
+        if spawned.is_ok() {
+            self.fit_job = Some((rx, row, self.ctx_index));
+            self.ctx_index = i;
+            self.message = "Measuring the largest context that fits the GPU (a few seconds)…".into();
+        }
+    }
+
+    fn engine_name(&self) -> &'static str {
+        ENGINES.iter().find(|(id, _)| *id == self.engine_id).map_or("the engine", |(_, n)| *n)
     }
 
     pub fn set_vision(&mut self, on: bool) {
@@ -368,7 +488,12 @@ impl PickerCtl {
                         args = llama_models::with_vision(&args, self.projector.as_deref());
                     }
                 }
-                let info = LlamaLaunch { program: launch.program.clone(), args, models: launch.models.clone() };
+                let mut models = launch.models.clone();
+                if let Some(n) = self.fit_mark.filter(|n| ctx == Some(*n)) {
+                    // the measured context is remembered for this model (llama_models fit_context)
+                    llama_models::mark_fit(&self.cfg, &mut models, &args, &ntpath::dirname(&launch.program), n);
+                }
+                let info = LlamaLaunch { program: launch.program.clone(), args, models };
                 let same = llama_models::same_launch(&self.cfg, &info);
                 (Arc::new(move |c: &mut PyValue| llama_models::apply_launch(c, &info)), same)
             }
@@ -521,7 +646,7 @@ mod tests {
     fn context_choice_is_written() {
         let mut p = PickerCtl::from_cfg(llama_cfg(), &fake_rows);
         let i = p.ctx.iter().position(|(_, n)| *n == Some(32768)).unwrap();
-        p.set_context(i);
+        p.set_context(i, false);
         let (write, _) = p.write().unwrap();
         let mut c = llama_cfg();
         write(&mut c);
@@ -632,6 +757,74 @@ mod tests {
         let cmd = llama_models::launch_cmd(&c);
         assert_eq!(cmd[0], r"C:\new\llama-server.exe");
         assert!(cmd.contains(&"8192".to_string()), "the model keeps its own arguments: {cmd:?}");
+    }
+
+    /// A picker whose fit check answers `ans` (a recorder: nothing is run).
+    fn fit_picker(ans: Largest, reason: Option<&'static str>) -> PickerCtl {
+        let mut p = PickerCtl::from_cfg(llama_cfg(), &fake_rows);
+        p.fit_reason_of = Arc::new(move |_| reason.map(str::to_string));
+        p.fit_run = Arc::new(move |_| ans);
+        p.choose(0);
+        p
+    }
+
+    fn wait_fit(p: &mut PickerCtl) {
+        for _ in 0..200 {
+            if p.fit_job.is_none() {
+                return;
+            }
+            p.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no answer");
+    }
+
+    #[test]
+    fn largest_that_fits_writes_and_remembers_the_size() {
+        let mut p = fit_picker(Largest::Ok(26112), None);
+        let v = p.view();
+        assert_eq!(v.ctx_labels[1], "Largest that fits the GPU");
+        p.set_context(1, false);
+        assert!(p.fit_job.is_some() && !p.view().can_apply, "no saving while it measures");
+        wait_fit(&mut p);
+        let v = p.view();
+        assert_eq!(v.ctx_labels[v.ctx_index as usize], "26,112 tokens (fits the GPU)");
+        assert_eq!(v.message, "Fits the GPU at 26,112 tokens");
+        let (write, _) = p.write().unwrap();
+        let mut c = llama_cfg();
+        write(&mut c);
+        assert_eq!(llama_models::context_of(&llama_models::launch_cmd(&c)[1..]), Some(26112));
+        let t = llama_models::table_of(&c);
+        let e = t.iter().find(|(k, _)| k == r"c:\m\a.gguf").map(|(_, e)| e).unwrap();
+        assert_eq!(e.fit_context, Some(26112), "the size is remembered for the model");
+        // opened again: the stored size is shown as the one that fits
+        let mut again = PickerCtl::from_cfg(c, &fake_rows);
+        again.choose(0);
+        let v = again.view();
+        assert_eq!(v.ctx_labels[v.ctx_index as usize], "26,112 tokens (fits the GPU)");
+    }
+
+    #[test]
+    fn largest_that_fits_when_it_cannot_or_does_not() {
+        let mut p = fit_picker(Largest::Ok(1), Some("no NVIDIA card"));
+        assert_eq!(p.view().ctx_labels[1], "Largest that fits the GPU · no NVIDIA card");
+        let before = p.view().ctx_index;
+        p.set_context(1, false);
+        assert!(p.fit_job.is_none(), "nothing is run");
+        assert_eq!(p.view().ctx_index, before);
+        assert!(p.view().message.ends_with("no NVIDIA card"));
+        let mut on = fit_picker(Largest::Ok(1), None);
+        on.set_context(1, true);
+        assert!(on.fit_job.is_none() && on.view().message.ends_with("turn llama.cpp off first"));
+        let mut nofit = fit_picker(Largest::NoFit, None);
+        nofit.set_context(1, false);
+        wait_fit(&mut nofit);
+        assert_eq!(nofit.view().ctx_index, before, "the entry before comes back");
+        assert!(nofit.view().message.starts_with("Does not fit"));
+        let mut full = fit_picker(Largest::Full, None);
+        full.set_context(1, false);
+        wait_fit(&mut full);
+        assert_eq!(full.view().ctx_index, 0, "the whole context fits: Auto");
     }
 
     #[test]

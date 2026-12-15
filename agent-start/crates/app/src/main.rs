@@ -487,9 +487,10 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         });
     }
     {
-        let (cc, rd) = (c.clone(), redraw.clone());
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
         w.on_context_chosen(move |i| {
-            cc.borrow_mut().set_context(i.max(0) as usize);
+            let on = !ctl.borrow().is_idle();
+            cc.borrow_mut().set_context(i.max(0) as usize, on);
             rd();
         });
     }

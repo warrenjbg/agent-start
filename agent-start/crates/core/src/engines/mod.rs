@@ -12,6 +12,7 @@
 #[cfg(test)]
 mod golden_tests;
 pub mod llama_cpp;
+pub mod llama_fit;
 pub mod llama_poller;
 pub mod strata;
 
