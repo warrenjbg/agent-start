@@ -408,7 +408,8 @@ fn game(title: &str) -> GameStart {
 
 // ---------------------------------------------------------------- the review's five problems
 
-/// Review problem 1: A switch rebuilds the watchers disarmed: the controller must arm the new ones (it thought they still were).
+/// Review problem 1: A switch rebuilds the watchers disarmed: the controller must arm the new ones (it thought they
+/// still were).
 #[test]
 fn game_and_memory_watch_armed_again_after_a_switch() {
     let (mut c, pc, h) = ctl(None);
@@ -431,8 +432,8 @@ fn game_and_memory_watch_armed_again_after_a_switch() {
     assert_eq!(second, (true, true), "the new watchers are armed too");
 }
 
-/// Review problem 2: The supervisor is never rebuilt while the old one still has its own process or something on its port: the
-/// new one would not know that process and could never stop it.
+/// Review problem 2: The supervisor is never rebuilt while the old one still has its own process or something on its
+/// port: the new one would not know that process and could never stop it.
 #[test]
 fn no_rebuild_while_the_old_supervisor_holds_its_process_or_port() {
     for holds in ["own spawn", "port"] {
@@ -466,8 +467,8 @@ fn no_rebuild_while_the_old_supervisor_holds_its_process_or_port() {
     }
 }
 
-/// Review problem 3: A switch keeps the apps closed for the old model (they come back at the next Turn off, with the new model's),
-/// and brings them back when the switch does not go ahead.
+/// Review problem 3: A switch keeps the apps closed for the old model (they come back at the next Turn off, with the
+/// new model's), and brings them back when the switch does not go ahead.
 #[test]
 fn apps_closed_for_the_old_model_are_kept_across_a_switch() {
     let (mut c, pc, _h) = ctl(None);
@@ -524,8 +525,8 @@ fn apps_closed_for_the_old_model_come_back_when_the_new_settings_cannot_be_writt
     assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "no new start");
 }
 
-/// Review problem 4: The watch for a closing game moves to the new watchers as it is: the same target and start time (no fresh
-/// expiry, no automatic turn-on for a watch that was already cancelled).
+/// Review problem 4: The watch for a closing game moves to the new watchers as it is: the same target and start time
+/// (no fresh expiry, no automatic turn-on for a watch that was already cancelled).
 #[test]
 fn the_watch_for_a_closing_game_moves_to_the_new_watchers_as_it_is() {
     let (mut c, pc, _h) = ctl(None);
@@ -546,7 +547,8 @@ fn the_watch_for_a_closing_game_moves_to_the_new_watchers_as_it_is() {
     assert_eq!(pc.with_last(|b| b.probe.resume()), None);
 }
 
-/// Review problem 5a: A "that app closed" report the old watcher threads already queued is handled before they are replaced.
+/// Review problem 5a: A "that app closed" report the old watcher threads already queued is handled before they are
+/// replaced.
 #[test]
 fn a_queued_closed_report_is_handled_before_the_rebuild() {
     let (mut c, pc, _h) = ctl(None); // resume_action "ask": a toast offers the turn-on
@@ -569,8 +571,8 @@ fn a_queued_closed_report_that_turns_the_engine_on_defers_the_rebuild() {
     assert!(c.reload_when_idle, "rebuilt later");
 }
 
-/// Review problem 5c: A config write whose rebuild lost a race for the port (taken between the check and the rebuild) is rebuilt
-/// later, not forgotten.
+/// Review problem 5c: A config write whose rebuild lost a race for the port (taken between the check and the rebuild)
+/// is rebuilt later, not forgotten.
 #[test]
 fn a_write_whose_rebuild_lost_the_race_for_the_port_is_rebuilt_later() {
     let (mut c, pc, h) = ctl(None);
@@ -588,8 +590,8 @@ fn a_write_whose_rebuild_lost_the_race_for_the_port_is_rebuilt_later() {
     assert!(c.cfg()["launch_cmd"][2] == MODEL_B, "the new supervisor has the new model");
 }
 
-/// Review problem 5d: The apps kept across a switch are one each by exe, else app id, else name (two packaged apps with no exe
-/// are not the same app).
+/// Review problem 5d: The apps kept across a switch are one each by exe, else app id, else name (two packaged apps with
+/// no exe are not the same app).
 #[test]
 fn kept_apps_are_matched_by_exe_else_app_id_else_name() {
     let (mut c, pc, _h) = ctl(None);
