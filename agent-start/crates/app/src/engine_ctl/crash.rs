@@ -2,8 +2,11 @@
 //! child has an exit code). The window shows "<engine> stopped unexpectedly" with the run log's telling lines and
 //! a Restart button; a toast offers the same. Restart is a normal start (the scan, the apps to close, the launch):
 //! never a loop. At most one automatic restart per crash, only when the user turned it on in Settings, and never
-//! for a run that was itself that automatic restart. The apps closed for the engine stay closed (their Reopen
-//! offer stays); a restart adds to them, as a model switch does.
+//! for a run that was itself that automatic restart, nor when a stop or switch was already wanted, the exit came
+//! right after a stop was asked for, or the process ended cleanly (code 0). Only the process this app started for
+//! the serving run counts (an adopted engine, or one a stop of ours ended, never does). The apps closed for the
+//! engine are not reopened by the crash (their Reopen offer stays); a restart adds to them, as a model switch does
+//! (cancelling that restart's app list brings them back, as there).
 
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
@@ -18,6 +21,8 @@ use super::{EngineCtl, Ui};
 const TAIL: u64 = 16 * 1024;
 /// Telling lines shown under the state.
 pub const LINES: usize = 3;
+/// An exit this soon after a stop was asked for is the stop's business, never restarted automatically.
+const STOP_GRACE_S: f64 = 30.0;
 
 /// What the window shows after a crash.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,9 +50,19 @@ impl EngineCtl {
     pub(super) fn engine_crashed(&mut self, code: i64, log: Option<String>) {
         let lines = log.as_deref().map(|p| crash_note::relevant_lines(&read_tail(p), LINES)).unwrap_or_default();
         // one automatic restart per crash: never for the run an automatic restart began, never while an update
-        // installs or the app is exiting
+        // installs or the app is exiting, never against a stop, switch or exit already wanted (a game's, the
+        // user's), never for an exit just after a stop was asked for or a clean exit
+        let wanted_off = self.stop_pending.is_some()
+            || self.busy_ask.is_some()
+            || self.game_stop.is_some()
+            || self.pending_switch.is_some()
+            || self.pending_engine.is_some()
+            || self.exit_ask
+            || self.stop_asked_at.is_some_and(|t| t.elapsed().as_secs_f64() < STOP_GRACE_S);
         let auto = self.crash_restart_once
             && !self.auto_restart_run
+            && !wanted_off
+            && code != 0
             && !self.update_installing.get()
             && !self.exit_pending
             && self.mgr.is_some();

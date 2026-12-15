@@ -97,6 +97,7 @@ impl EngineCtl {
     /// The stop itself (main._execute): the supervisor's stop, the switch kept for when it has stopped.
     pub(super) fn execute(&mut self, act: StopAct, force: bool) -> bool {
         let Some(m) = self.mgr.clone() else { return false };
+        self.stop_asked_at = Some(Instant::now()); // an exit right after this is never restarted automatically
         let tx = self.tx.clone();
         if !m.stop_endpoint(
             Box::new(move |r| {

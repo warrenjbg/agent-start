@@ -280,7 +280,8 @@ pub fn llama_need_gib(
     let w = weights_bytes? as f64 / GIB;
     let kv_gib = kv.map_or(0.0, |k| {
         let tokens = ctx.filter(|c| *c > 0).or(k.train_ctx).unwrap_or(4096).min(1 << 20) as f64;
-        (k.layers * k.kv_heads * (k.key_len + k.value_len)) as f64 * tokens * elem_bytes / GIB
+        // in f64: the header's figures are untrusted and their product can pass i64
+        k.layers as f64 * k.kv_heads as f64 * (k.key_len as f64 + k.value_len as f64) * tokens * elem_bytes / GIB
     });
     Some(w + kv_gib + LLAMA_EXTRA_GIB)
 }
@@ -401,6 +402,9 @@ mod tests {
         let q8 = llama_need_gib(Some(5 * (1 << 30)), Some(k), Some(32768), kv_elem_bytes(Some("q8_0"))).unwrap();
         assert!(close(q8, 5.0 + 4.0 * 34.0 / 64.0 + LLAMA_EXTRA_GIB), "{q8}");
         assert_eq!(llama_need_gib(None, Some(k), None, 2.0), None);
+        let huge = KvShape { layers: 9_999_999, kv_heads: 9_999_999, key_len: 9_999_999, value_len: 9_999_999,
+                             train_ctx: None };
+        assert!(llama_need_gib(Some(1), Some(huge), Some(4096), 2.0).is_some_and(|g| g > 1e9), "no overflow, no wrap");
         assert_eq!(llama_fit(Some(10.0), 6.0, 5.0, None), Fit::Fits, "RAM and VRAM together");
         assert_eq!(llama_fit(Some(10.0), 4.0, 2.0, None), Fit::Short(4.0));
         assert_eq!(llama_fit(Some(10.0), 4.0, 2.0, Some(1.0)), Fit::Ssd);

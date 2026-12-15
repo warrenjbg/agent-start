@@ -49,6 +49,8 @@ pub trait Supervisor: Send + Sync {
     fn clear_next_toast(&self);
     /// The engine process this app started has exited without a stop of ours: its exit code (read-only).
     fn spawn_exit(&self) -> Option<i64>;
+    /// The engine process this app started, while the supervisor holds it (read-only).
+    fn own_spawn(&self) -> Option<ProcessIdentity>;
 }
 
 impl Supervisor for EndpointManager {
@@ -93,6 +95,9 @@ impl Supervisor for EndpointManager {
     }
     fn spawn_exit(&self) -> Option<i64> {
         EndpointManager::spawn_exit(self)
+    }
+    fn own_spawn(&self) -> Option<ProcessIdentity> {
+        EndpointManager::own_spawn(self)
     }
 }
 
@@ -377,6 +382,11 @@ pub struct EngineCtl {
     pub crash_restart_once: bool,
     auto_restart_run: bool,
     auto_restart_due: bool,
+    /// the process this app started for the run now serving (set when it became ready; none for an adopted run,
+    /// and dropped once a stop of ours ended it): only its exit is a crash. When a stop was last asked for: an
+    /// exit right after it is never restarted automatically.
+    run_spawn: Option<ProcessIdentity>,
+    pub(super) stop_asked_at: Option<Instant>,
     /// Settings: "Reply finished" toast for a long reply while the window is not in front (state.json
     /// "reply_toast", on by default); the window is in front (main's tick sets it); the reply being timed
     pub reply_toast: bool,
@@ -576,6 +586,8 @@ impl EngineCtl {
             crash_restart_once: saved.get("crash_restart_once").and_then(serde_json::Value::as_bool).unwrap_or(false),
             auto_restart_run: false,
             auto_restart_due: false,
+            run_spawn: None,
+            stop_asked_at: None,
             reply_toast: saved.get("reply_toast").and_then(serde_json::Value::as_bool).unwrap_or(true),
             window_front: false,
             reply: Default::default(),
@@ -1372,6 +1384,7 @@ impl EngineCtl {
             match ev {
                 Ev::Ready => {
                     self.ui = Ui::Serving;
+                    self.run_spawn = self.mgr.as_ref().and_then(|m| m.own_spawn());
                     self.new_run();
                     // the usual load time learns from this cold load (main._on_ready)
                     let elapsed = self.launched_at.take().map_or(0.0, |t| t.elapsed().as_secs_f64());
@@ -1535,6 +1548,9 @@ impl EngineCtl {
                     self.failed = Some((e, self.load.run_log()));
                 }
                 Ev::Stopped(r) => {
+                    if !r.killed_pids.is_empty() {
+                        self.run_spawn = None; // a process our stop ended never counts as a crash
+                    }
                     let stop_game = self.last_stop_game.take();
                     let was_pending = std::mem::take(&mut self.pending_retry);
                     let was_idle_stop = std::mem::take(&mut self.idle_stop);
@@ -1644,6 +1660,8 @@ impl EngineCtl {
                         Phase::Active => {
                             if self.ui != Ui::Serving {
                                 self.new_run(); // found running (adopted): a run of its own
+                                // not ours: its exit is no crash, and an earlier crash's panel and Restart go
+                                (self.run_spawn, self.crashed, self.auto_restart_due) = (None, None, false);
                                 self.new_start();
                                 self.gpu_fit_pre = false; // not this app's start: its pre-check says nothing
                                 // how it loaded: the engine log's latest run
@@ -1665,7 +1683,9 @@ impl EngineCtl {
                             if self.ui == Ui::Serving {
                                 // the engine this app started exited and nobody stopped it: a crash (an adopted
                                 // engine, or ours still alive but silent, keeps the plain note)
-                                match self.mgr.as_ref().and_then(|m| m.spawn_exit()) {
+                                let ours = self.run_spawn.is_some()
+                                    && self.mgr.as_ref().and_then(|m| m.own_spawn()) == self.run_spawn;
+                                match self.mgr.as_ref().filter(|_| ours).and_then(|m| m.spawn_exit()) {
                                     Some(code) => self.engine_crashed(code, status.log_path.clone()),
                                     None => self.note = Some(format!("{} is no longer running", self.name)),
                                 }
@@ -1686,10 +1706,6 @@ impl EngineCtl {
         }
         self.drain_watch();
         self.drain_toasts();
-        // a crash with "Restart automatically once" on: the one try, now that the run's state is cleared
-        if self.auto_restart_due && self.ui == Ui::Idle {
-            self.restart_after_crash(true);
-        }
         // the load reading ends a little after the model is ready, or with the run
         let reading_over = match self.ui {
             Ui::Starting(_) | Ui::Preparing => false,
@@ -1714,6 +1730,11 @@ impl EngineCtl {
         {
             self.reload_retry_at = Some(Instant::now());
             self.reload();
+        }
+        // a crash with "Restart automatically once" on: the one try, now that the run's state is cleared (after a
+        // Settings change that waited for the engine to be off)
+        if self.auto_restart_due && self.ui == Ui::Idle {
+            self.restart_after_crash(true);
         }
     }
 

@@ -97,23 +97,26 @@ fn stamp(files: &[String]) -> Stamp {
     files.iter().map(|f| std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?)))).collect()
 }
 
-/// A model's parts: "x-00001-of-00003.gguf" and its siblings, else the file itself.
+/// A model's parts: "x-00001-of-00003.gguf" and its siblings, else the file itself. Any other name (odd characters
+/// included) is one file.
 pub fn shards(model: &str) -> Vec<String> {
+    let one = || vec![model.to_string()];
     let p = std::path::Path::new(model);
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let lower = name.to_ascii_lowercase();
-    let Some(at) = lower.rfind("-of-").filter(|&i| i >= 6 && lower.ends_with(".gguf")) else {
-        return vec![model.to_string()];
-    };
-    let (stem_end, total) = (at - 6, &name[at + 4..name.len() - 5]);
-    let Ok(n) = total.parse::<u32>() else { return vec![model.to_string()] };
-    if !(1..=256).contains(&n) || &name[stem_end..stem_end + 1] != "-" {
-        return vec![model.to_string()];
+    // "<stem>-NNNNN-of-TTTTT.gguf", all ASCII at the end: checked by characters, never by byte offsets alone
+    let Some(rest) = name.strip_suffix(".gguf").or_else(|| name.strip_suffix(".GGUF")) else { return one() };
+    let Some((head, total)) = rest.rsplit_once("-of-") else { return one() };
+    let Some((stem, part)) = head.rsplit_once('-') else { return one() };
+    let digits = |t: &str| t.len() == 5 && t.bytes().all(|b| b.is_ascii_digit());
+    if !digits(part) || !digits(total) || stem.is_empty() {
+        return one();
+    }
+    let n: u32 = total.parse().unwrap_or(0);
+    if !(1..=256).contains(&n) {
+        return one();
     }
     let dir = p.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    (1..=n)
-        .map(|i| dir.join(format!("{}-{i:05}-of-{total}.gguf", &name[..stem_end])).to_string_lossy().into_owned())
-        .collect()
+    (1..=n).map(|i| dir.join(format!("{stem}-{i:05}-of-{total}.gguf")).to_string_lossy().into_owned()).collect()
 }
 
 /// Read one source's needs (files only; never runs anything).
@@ -209,6 +212,9 @@ mod tests {
         assert_eq!(parts[2], r"C:\m\Qwen-Q4_K_M-00003-of-00003.gguf");
         assert_eq!(shards(r"C:\m\one.gguf"), vec![r"C:\m\one.gguf".to_string()]);
         assert_eq!(shards(r"C:\m\x-of-y.gguf"), vec![r"C:\m\x-of-y.gguf".to_string()]);
+        // a name with wide characters where the offsets would land: one file, never a panic
+        assert_eq!(shards("€€x-of-2.gguf"), vec!["€€x-of-2.gguf".to_string()]);
+        assert_eq!(shards("€€€-00001-of-00002.gguf").len(), 2);
     }
 
     #[test]

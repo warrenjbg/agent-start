@@ -143,6 +143,9 @@ impl Supervisor for FakeSup {
     fn spawn_exit(&self) -> Option<i64> {
         *self.exit.lock().unwrap()
     }
+    fn own_spawn(&self) -> Option<ProcessIdentity> {
+        Some(ProcessIdentity { pid: 4242, create_time: 4242.0 }) // the run this app started (FakeSup never adopts)
+    }
 }
 
 /// Files that "exist"; nothing is read from the disk.
@@ -1652,4 +1655,53 @@ fn the_fit_badge_shows_while_off_from_what_was_read() {
     assert_eq!(c.fit_badge(), None, "free RAM unknown");
     assert_eq!(Need::Llama(Some(9.0)).fit(4096.0, Some(2048.0), Some(1024.0)), Fit::Ssd);
     assert_eq!(Need::Llama(Some(9.0)).fit(8192.0, Some(2048.0), None), Fit::Fits);
+}
+
+#[test]
+fn an_adopted_engine_never_counts_as_a_crash_and_clears_an_old_one() {
+    let (mut c, pc, _h) = ctl(Some(json!({"crash_restart_once": false})));
+    serve(&mut c, &pc);
+    *pc.sup().exit.lock().unwrap() = Some(1);
+    gone(&c, None);
+    pump(&mut c, "the crash", |c| c.crashed.is_some());
+    // the user starts the engine outside the app: adopted, the crash panel and its Restart go
+    loaded(&c);
+    pump(&mut c, "adopted", |c| c.ui == Ui::Serving);
+    assert!(c.crashed.is_none());
+    // its exit (the old child's code still readable) is no crash
+    gone(&c, None);
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert!(c.crashed.is_none() && c.note.as_deref() == Some("llama.cpp is no longer running"));
+    let starts = pc.sup().starts.load(Ordering::SeqCst);
+    pc.click("llama.cpp stopped unexpectedly", ToastAction::Restart);
+    for _ in 0..10 {
+        c.drain();
+    }
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), starts, "an old toast's Restart starts nothing");
+}
+
+#[test]
+fn a_stop_that_ended_our_process_but_failed_is_no_crash_and_a_wanted_stop_is_never_restarted() {
+    let (mut c, pc, _h) = ctl(Some(json!({"crash_restart_once": true})));
+    serve(&mut c, &pc);
+    c.toggle();
+    *pc.sup().exit.lock().unwrap() = Some(1);
+    // our hung process was ended, but the port stayed held: the stop reports failure
+    let r = StopResult { ok: false, released: false, killed_pids: vec![4242], error: Some("port held".into()),
+                         ..released(0.0) };
+    pc.sup().fire_stopped(r);
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    gone(&c, None);
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert!(c.crashed.is_none(), "our stop ended it");
+    // a crash right after a stop was asked for (it refused: nothing ran) is shown, never restarted by itself
+    serve(&mut c, &pc);
+    pc.sup().stop_ok.store(false, Ordering::SeqCst);
+    c.toggle();
+    gone(&c, None);
+    pump(&mut c, "the crash", |c| c.crashed.is_some());
+    for _ in 0..10 {
+        c.drain();
+    }
+    assert!(!c.crashed.as_ref().unwrap().auto && c.ui == Ui::Idle, "no automatic restart against a wanted stop");
 }
