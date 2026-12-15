@@ -2,28 +2,165 @@
 //! Turn on / Turn off button. Start, stop and status run on worker threads; their results come back to the UI thread
 //! as [`Ev`] through a channel the window drains. Nothing here talks to a port or ends a process itself.
 
-use std::path::Path;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_start_core::config_store;
-use agent_start_core::detector::App;
-use agent_start_core::engines::get_engine;
+use agent_start_core::detector::{App, ProcInfo};
+use agent_start_core::engines::{Engine, Host, HttpReply, get_engine};
 use agent_start_core::idle_watch::{self, IdleWatch};
 use agent_start_core::ram_plan::{self, RamPlan};
-use agent_start_core::sweep::{LaunchRecord, Seen, classify, launch_plan, remember, select};
+use agent_start_core::sweep::{LaunchPlan, LaunchRecord, Seen, Target, classify, launch_plan, remember, select};
 use agent_start_core::engines::llama_poller::{LlamaCppPoller, ReadSeek};
 use agent_start_core::metrics_store::{MAX_REQUESTS, MetricsSample, MetricsStore, StrataPoller, WarnLimiter};
-use agent_start_core::server_manager::{EndpointManager, Phase, Status, StopResult};
+use agent_start_core::server_manager::{EndpointManager, Phase, ProcessIdentity, Status, StopResult};
 use agent_start_system::WinHost;
 use agent_start_system::engine_sys::{WinEngineSys, data_dir};
+use agent_start_system::sweep::CloseResult;
 use agent_start_core::watch_controller::{HostState, Src, WatchController, WatchHost};
 
 use agent_start_core::alias_controller::{AliasController, AliasView};
 
 use crate::watchers::{WatchEv, Watchers, wall_now};
+
+/// The supervisor as the window drives it: core's EndpointManager (the only place that ends a process); a recorder
+/// in the tests.
+pub trait Supervisor: Send + Sync {
+    fn engine(&self) -> &dyn Engine;
+    fn port(&self) -> u16;
+    fn is_running(&self) -> bool;
+    fn own_spawn_alive(&self) -> bool;
+    fn start_endpoint(&self, on_ready: Box<dyn FnOnce() + Send>, on_error: Box<dyn FnOnce(String) + Send>) -> bool;
+    fn stop_endpoint(&self, on_stopped: Box<dyn FnOnce(StopResult) + Send>, force: bool) -> bool;
+    fn status(&self) -> Status;
+    fn engine_pids(&self) -> HashSet<u32>;
+    fn protected_pids(&self) -> HashSet<u32>;
+    fn engine_memory_mb(&self) -> Option<f64>;
+    fn engine_http(&self, method: &str, path: &str, timeout: f64) -> HttpReply;
+    fn set_next_toast(&self, title: &str, msg: &str);
+    fn clear_next_toast(&self);
+}
+
+impl Supervisor for EndpointManager {
+    fn engine(&self) -> &dyn Engine {
+        EndpointManager::engine(self)
+    }
+    fn port(&self) -> u16 {
+        EndpointManager::port(self)
+    }
+    fn is_running(&self) -> bool {
+        EndpointManager::is_running(self)
+    }
+    fn own_spawn_alive(&self) -> bool {
+        EndpointManager::own_spawn_alive(self)
+    }
+    fn start_endpoint(&self, on_ready: Box<dyn FnOnce() + Send>, on_error: Box<dyn FnOnce(String) + Send>) -> bool {
+        EndpointManager::start_endpoint(self, on_ready, on_error)
+    }
+    fn stop_endpoint(&self, on_stopped: Box<dyn FnOnce(StopResult) + Send>, force: bool) -> bool {
+        EndpointManager::stop_endpoint(self, on_stopped, force)
+    }
+    fn status(&self) -> Status {
+        EndpointManager::status(self)
+    }
+    fn engine_pids(&self) -> HashSet<u32> {
+        EndpointManager::engine_pids(self)
+    }
+    fn protected_pids(&self) -> HashSet<u32> {
+        EndpointManager::protected_pids(self)
+    }
+    fn engine_memory_mb(&self) -> Option<f64> {
+        EndpointManager::engine_memory_mb(self)
+    }
+    fn engine_http(&self, method: &str, path: &str, timeout: f64) -> HttpReply {
+        EndpointManager::engine_http(self, method, path, timeout)
+    }
+    fn set_next_toast(&self, title: &str, msg: &str) {
+        EndpointManager::set_next_toast(self, title, msg)
+    }
+    fn clear_next_toast(&self) {
+        EndpointManager::clear_next_toast(self)
+    }
+}
+
+/// Everything the controller does to the PC besides the supervisor: the scan and close of a sweep, starting closed
+/// apps again, toasts and the watcher threads. [`WinPc`] is the real one; the tests use recorders that start, close
+/// and show nothing.
+pub trait Pc: Send + Sync {
+    /// The supervisor for these settings and its watcher threads (reporting to `tx`).
+    fn build(&self, home: &Path, cfg: &serde_json::Value, tx: Sender<WatchEv>, t0: Instant)
+    -> (Arc<dyn Supervisor>, Watchers);
+    fn host(&self) -> Arc<dyn Host>;
+    /// The apps that could be closed (detector), and the process facts the choice was made on.
+    fn scan(
+        &self,
+        cfg: &serde_json::Value,
+        engine: &dyn Engine,
+        protected: HashSet<u32>,
+        released: Vec<(u32, f64)>,
+    ) -> Option<(Vec<App>, BTreeMap<u32, ProcInfo>)>;
+    fn avail_mb(&self) -> Option<f64>;
+    fn close(&self, targets: &[Target]) -> CloseResult;
+    fn running_exes(&self) -> HashSet<String>;
+    fn launch(&self, plan: &LaunchPlan) -> Result<ProcessIdentity, String>;
+    fn toast(&self, title: &str, msg: &str, buttons: &[(String, String)]);
+    /// The status / metrics polling threads run (off in the tests: they drive the events themselves).
+    fn workers(&self) -> bool {
+        true
+    }
+}
+
+/// The PC itself.
+pub struct WinPc;
+
+impl Pc for WinPc {
+    fn build(&self, home: &Path, cfg: &serde_json::Value, tx: Sender<WatchEv>, t0: Instant)
+    -> (Arc<dyn Supervisor>, Watchers) {
+        let sys = Arc::new(WinEngineSys::new(home.join("logs")));
+        let toast: agent_start_core::server_manager::Toast = Box::new(|title: &str, msg: &str| {
+            agent_start_system::toasts::show(title, msg, "Agent Start", "", &[], "")
+        });
+        let (engine, host) = (get_engine(cfg), Arc::new(WinHost));
+        let m = EndpointManager::with_options(cfg.clone(), engine, sys, host, Some(toast), 1.0, 15.0);
+        let w = Watchers::start(Arc::new(cfg.clone()), m.clone(), tx, t0);
+        (Arc::new(m), w)
+    }
+    fn host(&self) -> Arc<dyn Host> {
+        Arc::new(WinHost)
+    }
+    fn scan(
+        &self,
+        cfg: &serde_json::Value,
+        engine: &dyn Engine,
+        protected: HashSet<u32>,
+        released: Vec<(u32, f64)>,
+    ) -> Option<(Vec<App>, BTreeMap<u32, ProcInfo>)> {
+        agent_start_system::scan::scan_apps(cfg, engine, protected, released)
+    }
+    fn avail_mb(&self) -> Option<f64> {
+        agent_start_system::Memory::status(&agent_start_system::WinMemory).map(|s| s.avail_mb)
+    }
+    fn close(&self, targets: &[Target]) -> CloseResult {
+        agent_start_system::sweep::close(targets)
+    }
+    fn running_exes(&self) -> HashSet<String> {
+        agent_start_system::sweep::running_exes()
+    }
+    fn launch(&self, plan: &LaunchPlan) -> Result<ProcessIdentity, String> {
+        agent_start_system::sweep::launch(plan)
+    }
+    fn toast(&self, title: &str, msg: &str, buttons: &[(String, String)]) {
+        let (title, msg, buttons) = (title.to_string(), msg.to_string(), buttons.to_vec());
+        std::thread::spawn(move || {
+            let b: Vec<(&str, &str)> = buttons.iter().map(|(l, u)| (l.as_str(), u.as_str())).collect();
+            agent_start_system::toasts::show(&title, &msg, "Agent Start", "", &b, "");
+        });
+    }
+}
 
 /// What the workers report to the window.
 pub enum Ev {
@@ -77,7 +214,10 @@ pub enum Ui {
 }
 
 pub struct EngineCtl {
-    mgr: Option<EndpointManager>,
+    mgr: Option<Arc<dyn Supervisor>>,
+    /// the data folder (config.json, state.json, usage.json) and what the controller does to the PC
+    home: PathBuf,
+    pc: Arc<dyn Pc>,
     pub setup_error: Option<String>,
     pub ui: Ui,
     /// one line for the user (an error, "busy", a refused stop); cleared by the next action
@@ -172,21 +312,14 @@ pub struct Behaviour {
 /// One change to config.json (a model or engine choice), applied inside config_store's locked read-modify-write.
 pub type ConfigWrite = Arc<dyn Fn(&mut agent_start_core::pyjson::PyValue) + Send + Sync>;
 
-/// The supervisor for the settings in <home>\config.json: (supervisor, why there is none, engine name, settings).
-fn build_engine(home: &Path) -> (Option<EndpointManager>, Option<String>, String, serde_json::Value) {
-    let path = home.join("config.json");
-    match load(&path) {
+/// The settings in <home>\config.json: (settings, why there are none, engine name).
+fn read_settings(home: &Path) -> (Option<serde_json::Value>, Option<String>, String) {
+    match load(&home.join("config.json")) {
         Ok(cfg) => {
-            let engine = get_engine(&cfg);
-            let name = engine.name().to_string();
-            let sys = Arc::new(WinEngineSys::new(home.join("logs")));
-            let toast: agent_start_core::server_manager::Toast = Box::new(|title: &str, msg: &str| {
-                agent_start_system::toasts::show(title, msg, "Agent Start", "", &[], "")
-            });
-            let m = EndpointManager::with_options(cfg.clone(), engine, sys, Arc::new(WinHost), Some(toast), 1.0, 15.0);
-            (Some(m), None, name, cfg)
+            let name = get_engine(&cfg).name().to_string();
+            (Some(cfg), None, name)
         }
-        Err(e) => (None, Some(e), "Strata".to_string(), serde_json::Value::Null),
+        Err(e) => (None, Some(e), "Strata".to_string()),
     }
 }
 
@@ -194,23 +327,28 @@ impl EngineCtl {
     /// Reads <data folder>\config.json (AGENT_START_HOME, else %APPDATA%\AgentStart). Without one the button stays
     /// off and says why: nothing is guessed.
     pub fn new() -> Self {
+        Self::with(data_dir(), Arc::new(WinPc))
+    }
+
+    /// The controller for the data folder `home`, acting on the PC through `pc`.
+    pub fn with(home: PathBuf, pc: Arc<dyn Pc>) -> Self {
         let (tx, rx) = channel();
-        let home = data_dir();
         let t0 = Instant::now();
-        let (mgr, setup_error, name, cfg_copy) = build_engine(&home);
+        let (cfg, setup_error, name) = read_settings(&home);
         let saved = saved_state(&home.join("state.json"));
         let alias = AliasController::new(saved.get("hermes_alias") == Some(&serde_json::Value::Bool(true)), true);
         let mut watch = WatchController::new(&saved);
         watch.cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut watch_rx = None;
-        let mut resume_handle = None;
-        if let Some(m) = &mgr {
+        let (mut mgr, mut watch_rx, mut resume_handle) = (None, None, None);
+        if let Some(cfg) = &cfg {
             let (wtx, wrx) = channel();
-            let w = Watchers::start(Arc::new(cfg_copy.clone()), m.clone(), wtx, t0);
+            let (m, w) = pc.build(&home, cfg, wtx, t0);
+            mgr = Some(m);
             resume_handle = Some(w.resume_handle());
             watch.watchers = Some(Box::new(w));
             watch_rx = Some(wrx);
         }
+        let cfg_copy = cfg.unwrap_or(serde_json::Value::Null);
         Self {
             mgr,
             setup_error,
@@ -257,6 +395,8 @@ impl EngineCtl {
             usage: Some(agent_start_system::usage_file::UsageFile::open(
                 home.join(agent_start_core::usage_history::FILE_NAME),
             )),
+            home,
+            pc,
             energy_j: Arc::new(Mutex::new(None)),
             meter: Default::default(),
             served_acc: 0.0,
@@ -292,6 +432,7 @@ impl EngineCtl {
             cfg: self.cfg.clone(),
             tx: self.tx.clone(),
             relaunched: self.relaunched.clone(),
+            pc: self.pc.clone(),
         }
     }
 
@@ -349,11 +490,11 @@ impl EngineCtl {
             let res = match me.scan() {
                 Some((fresh, procs)) => {
                     let (targets, refused) = select(&fresh, &procs, &ticked, &choice.seen);
-                    let mut r = agent_start_system::sweep::close(&targets);
+                    let mut r = me.pc.close(&targets);
                     r.failed.extend(refused.into_iter().map(|(n, why)| (n, 0, why)));
                     r
                 }
-                None => agent_start_system::sweep::CloseResult {
+                None => CloseResult {
                     failed: vec![("*".into(), 0, "the process list could not be read; nothing closed".into())],
                     ..Default::default()
                 },
@@ -373,9 +514,9 @@ impl EngineCtl {
         }
         let me = self.worker_view();
         std::thread::spawn(move || {
-            let host = WinHost;
-            let (auto, manual, skipped) = classify(&records, &host);
-            let running = agent_start_system::sweep::running_exes();
+            let host = me.pc.host();
+            let (auto, manual, skipped) = classify(&records, host.as_ref());
+            let running = me.pc.running_exes();
             let mut started = Vec::new();
             let mut lines = Vec::new();
             for (k, r) in auto.iter().enumerate() {
@@ -385,7 +526,7 @@ impl EngineCtl {
                 if k > 0 {
                     std::thread::sleep(Duration::from_secs(1));
                 }
-                match launch_plan(r, &host).and_then(|p| agent_start_system::sweep::launch(&p)) {
+                match launch_plan(r, host.as_ref()).and_then(|p| me.pc.launch(&p)) {
                     Ok(id) => {
                         me.relaunched.lock().unwrap().push((id.pid, id.create_time));
                         started.push(r.name.clone());
@@ -423,7 +564,7 @@ impl EngineCtl {
     /// itself). Each result goes to the window first; a failing poll is logged at WARNING at most once a minute.
     /// llama.cpp's finished requests come from the log of the run this app started (none for one it adopted).
     pub fn start_metrics_worker(&mut self) {
-        let Some(m) = self.mgr.clone() else { return };
+        let Some(m) = self.mgr.clone().filter(|_| self.pc.workers()) else { return };
         enum Poller {
             Strata(StrataPoller),
             Llama(LlamaCppPoller),
@@ -489,7 +630,7 @@ impl EngineCtl {
 
     /// The status worker: every 2 s, off the UI thread (the identity probe is HTTP), status + the engine's RAM.
     pub fn start_status_worker(&self) {
-        let Some(m) = self.mgr.clone() else { return };
+        let Some(m) = self.mgr.clone().filter(|_| self.pc.workers()) else { return };
         let tx = self.tx.clone();
         let pids = self.pids.clone();
         let verified = self.verified.clone();
@@ -530,8 +671,7 @@ impl EngineCtl {
         if self.reload_blocked().is_some() {
             return false; // that report turned the engine back on: the rebuild waits until it is off again
         }
-        let home = data_dir();
-        let (mgr, setup_error, name, cfg) = build_engine(&home);
+        let (cfg, setup_error, name) = read_settings(&self.home);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.verified.store(false, Ordering::SeqCst);
         self.pids.lock().unwrap().clear();
@@ -542,13 +682,14 @@ impl EngineCtl {
         self.watch.watchers = None; // ends the old watcher threads
         self.watch_rx = None;
         self.reload_when_idle = false;
-        self.mgr = mgr;
+        self.mgr = None;
         self.setup_error = setup_error;
         self.name = name;
-        self.cfg = cfg;
-        if let Some(m) = &self.mgr {
+        self.cfg = cfg.clone().unwrap_or(serde_json::Value::Null);
+        if let Some(cfg) = &cfg {
             let (wtx, wrx) = channel();
-            let w = Watchers::start(Arc::new(self.cfg.clone()), m.clone(), wtx, self.t0);
+            let (m, w) = self.pc.build(&self.home, cfg, wtx, self.t0);
+            self.mgr = Some(m);
             let handle = w.resume_handle();
             if let Some(r) = resume {
                 handle.put(r); // same target, same start time (one clock): expiry and cancel carry over
@@ -583,11 +724,11 @@ impl EngineCtl {
     /// The change would leave something the engine cannot start (engine.plan_launch on the result; Python's
     /// switch_model runs the same check before it stops a serving model).
     fn trial(&self, write: &ConfigWrite) -> Result<(), String> {
-        let path = data_dir().join("config.json");
+        let path = self.home.join("config.json");
         let mut cfg = config_store::load_config(&path).map_err(|e| format!("Settings unreadable: {e:?}"))?;
         write(&mut cfg);
         let cfg = cfg.to_serde();
-        get_engine(&cfg).plan_launch(&cfg, &WinHost).map(|_| ()).map_err(|e| e.0)
+        get_engine(&cfg).plan_launch(&cfg, self.pc.host().as_ref()).map(|_| ()).map_err(|e| e.0)
     }
 
     /// Write one change to config.json (locked read-modify-write, the Python app's format) and reload. Refused,
@@ -597,7 +738,7 @@ impl EngineCtl {
             self.note = Some(format!("Not changed: {why}"));
             return false;
         }
-        let path = data_dir().join("config.json");
+        let path = self.home.join("config.json");
         let res = config_store::update::<config_store::ConfigError>(&path, |c| {
             write(c);
             Ok(())
@@ -1134,11 +1275,7 @@ impl WatchHost for EngineCtl {
     }
 
     fn toast(&mut self, title: &str, msg: &str, buttons: Vec<(String, String)>) {
-        let (title, msg) = (title.to_string(), msg.to_string());
-        std::thread::spawn(move || {
-            let b: Vec<(&str, &str)> = buttons.iter().map(|(l, u)| (l.as_str(), u.as_str())).collect();
-            agent_start_system::toasts::show(&title, &msg, "Agent Start", "", &b, "");
-        });
+        self.pc.toast(title, msg, &buttons);
     }
 
     /// Toast buttons need agentstart:// to open THIS exe and the running app to receive it (Python: a second
@@ -1150,7 +1287,7 @@ impl WatchHost for EngineCtl {
 
     /// A choice made in Settings goes to state.json (merged, the Python app's format); a failed write only loses it.
     fn save_state(&mut self, key: &str, value: serde_json::Value) {
-        let path = data_dir().join("state.json");
+        let path = self.home.join("state.json");
         if let Err(e) = config_store::save_state(&path, &[(key, agent_start_core::pyjson::from_serde(&value))]) {
             eprintln!("state.json: could not save {key}: {e}");
         }
@@ -1416,25 +1553,26 @@ fn idle_choice(path: &Path) -> i64 {
 
 /// What a worker thread may use: the supervisor, the config, the channel back, the released set.
 struct WorkerView {
-    mgr: Option<EndpointManager>,
+    mgr: Option<Arc<dyn Supervisor>>,
     cfg: serde_json::Value,
     tx: Sender<Ev>,
     relaunched: Arc<Mutex<Vec<(u32, f64)>>>,
+    pc: Arc<dyn Pc>,
 }
 
 impl WorkerView {
     /// The scan the detector would show (protected: the engine's tree and launcher, this app's tree but the apps it
     /// started again).
-    fn scan(&self) -> Option<(Vec<App>, std::collections::BTreeMap<u32, agent_start_core::detector::ProcInfo>)> {
+    fn scan(&self) -> Option<(Vec<App>, BTreeMap<u32, ProcInfo>)> {
         let m = self.mgr.as_ref()?;
         let released = self.relaunched.lock().unwrap().clone();
-        agent_start_system::scan::scan_apps(&self.cfg, m.engine(), m.protected_pids(), released)
+        self.pc.scan(&self.cfg, m.engine(), m.protected_pids(), released)
     }
 
     /// Does the engine get its fast full-RAM mode, and which apps would get it there? None if unknown.
     fn ram_plan(&self, apps: &[App]) -> Option<RamPlan> {
         let arena = memory_need_gib(&self.cfg)?;
-        let avail = agent_start_system::Memory::status(&agent_start_system::WinMemory)?.avail_mb;
+        let avail = self.pc.avail_mb()?;
         let cands: Vec<ram_plan::Candidate> = apps
             .iter()
             .map(|a| ram_plan::Candidate {
@@ -1484,3 +1622,6 @@ fn load(path: &Path) -> Result<serde_json::Value, String> {
     }
     config_store::load_config(path).map(|c| c.to_serde()).map_err(|e| format!("Settings unreadable: {e:?}"))
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,776 @@
+//! EngineCtl on recorders: a supervisor that only records start / stop and fires their callbacks when the test says
+//! so, watchers with no threads behind them, and a PC whose scan, close, launch and toasts only record. Nothing is
+//! started, closed, ended, contacted or shown; the data folder is a fresh temporary folder per test.
+//!
+//! The first tests pin the five problems the last review found in this file (8a5d43b, ca2d156); each was checked to
+//! fail with its fix reverted.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use agent_start_core::detector::{App, ProcInfo};
+use agent_start_core::engines::{Engine, Host, HttpReply, get_engine};
+use agent_start_core::game_watch::GameStart;
+use agent_start_core::pyjson::{PyValue, from_serde};
+use agent_start_core::resume_watch::target_for_game;
+use agent_start_core::server_manager::{Phase, ProcessIdentity, Status, StopResult};
+use agent_start_core::sweep::{LaunchPlan, LaunchRecord, Target};
+use agent_start_system::sweep::CloseResult;
+use serde_json::{Value, json};
+
+use super::{ConfigWrite, EngineCtl, Ev, Pc, Supervisor, Ui};
+use crate::watchers::{WatchEv, WatchProbe, Watchers};
+
+const SRV: &str = r"C:\llama\llama-server.exe";
+const MODEL_A: &str = r"C:\models\a.gguf";
+const MODEL_B: &str = r"C:\models\b.gguf";
+const PORT: u16 = 19931;
+
+// ---------------------------------------------------------------- recorders
+
+type Ready = (Box<dyn FnOnce() + Send>, Box<dyn FnOnce(String) + Send>);
+type Stopped = Box<dyn FnOnce(StopResult) + Send>;
+type Shown = (String, String, Vec<(String, String)>);
+
+/// The supervisor: start / stop are recorded and wait for the test to fire their callback.
+struct FakeSup {
+    engine: Box<dyn Engine>,
+    /// something answers on the port / the old supervisor's own process is alive
+    running: AtomicBool,
+    own: AtomicBool,
+    /// is_running() turns true from this call on (a program that takes the port between two checks)
+    busy_from_call: AtomicUsize,
+    running_calls: AtomicUsize,
+    stop_ok: AtomicBool,
+    starts: AtomicUsize,
+    stops: Mutex<Vec<bool>>,
+    ready: Mutex<Option<Ready>>,
+    stopped: Mutex<Option<Stopped>>,
+    next_toast: Mutex<Option<(String, String)>>,
+}
+
+impl FakeSup {
+    fn new(cfg: &Value) -> Self {
+        Self {
+            engine: get_engine(cfg),
+            running: AtomicBool::new(false),
+            own: AtomicBool::new(false),
+            busy_from_call: AtomicUsize::new(usize::MAX),
+            running_calls: AtomicUsize::new(0),
+            stop_ok: AtomicBool::new(true),
+            starts: AtomicUsize::new(0),
+            stops: Mutex::new(Vec::new()),
+            ready: Mutex::new(None),
+            stopped: Mutex::new(None),
+            next_toast: Mutex::new(None),
+        }
+    }
+    fn fire_ready(&self) {
+        let (ok, _) = self.ready.lock().unwrap().take().expect("no start waiting");
+        ok();
+    }
+    fn fire_failed(&self, why: &str) {
+        let (_, failed) = self.ready.lock().unwrap().take().expect("no start waiting");
+        failed(why.to_string());
+    }
+    fn fire_stopped(&self, r: StopResult) {
+        let cb = self.stopped.lock().unwrap().take().expect("no stop waiting");
+        cb(r);
+    }
+    fn stop_count(&self) -> usize {
+        self.stops.lock().unwrap().len()
+    }
+}
+
+impl Supervisor for FakeSup {
+    fn engine(&self) -> &dyn Engine {
+        self.engine.as_ref()
+    }
+    fn port(&self) -> u16 {
+        PORT
+    }
+    fn is_running(&self) -> bool {
+        let n = self.running_calls.fetch_add(1, Ordering::SeqCst);
+        self.running.load(Ordering::SeqCst) || n >= self.busy_from_call.load(Ordering::SeqCst)
+    }
+    fn own_spawn_alive(&self) -> bool {
+        self.own.load(Ordering::SeqCst)
+    }
+    fn start_endpoint(&self, on_ready: Box<dyn FnOnce() + Send>, on_error: Box<dyn FnOnce(String) + Send>) -> bool {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        *self.ready.lock().unwrap() = Some((on_ready, on_error));
+        true
+    }
+    fn stop_endpoint(&self, on_stopped: Box<dyn FnOnce(StopResult) + Send>, force: bool) -> bool {
+        if !self.stop_ok.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.stops.lock().unwrap().push(force);
+        *self.stopped.lock().unwrap() = Some(on_stopped);
+        true
+    }
+    fn status(&self) -> Status {
+        Status { state: Phase::Idle, pid: None, model_id: None, adopted: false, log_path: None, loaded: None }
+    }
+    fn engine_pids(&self) -> HashSet<u32> {
+        HashSet::new()
+    }
+    fn protected_pids(&self) -> HashSet<u32> {
+        HashSet::new()
+    }
+    fn engine_memory_mb(&self) -> Option<f64> {
+        None
+    }
+    fn engine_http(&self, _method: &str, _path: &str, _timeout: f64) -> HttpReply {
+        HttpReply::default() // never reached: the tests run no metrics worker
+    }
+    fn set_next_toast(&self, title: &str, msg: &str) {
+        *self.next_toast.lock().unwrap() = Some((title.into(), msg.into()));
+    }
+    fn clear_next_toast(&self) {
+        *self.next_toast.lock().unwrap() = None;
+    }
+}
+
+/// Files that "exist"; nothing is read from the disk.
+struct TestHost {
+    files: HashSet<String>,
+}
+
+impl Host for TestHost {
+    fn cwd(&self) -> String {
+        r"C:\cwd".into()
+    }
+    fn env(&self, _key: &str) -> Option<String> {
+        None
+    }
+    fn is_file(&self, path: &str) -> bool {
+        self.files.iter().any(|f| f.eq_ignore_ascii_case(path))
+    }
+    fn is_dir(&self, path: &str) -> bool {
+        path.eq_ignore_ascii_case(r"C:\llama")
+    }
+}
+
+/// One supervisor build: the supervisor, its watchers' state, and the watchers' channel.
+struct Built {
+    sup: Arc<FakeSup>,
+    probe: WatchProbe,
+    tx: Sender<WatchEv>,
+}
+
+struct FakePc {
+    host: Arc<TestHost>,
+    built: Mutex<Vec<Built>>,
+    /// what the next scans show
+    apps: Mutex<Vec<App>>,
+    /// what the next close reports as closed
+    close_records: Mutex<Vec<LaunchRecord>>,
+    closed: Mutex<Vec<Vec<u32>>>,
+    launched: Mutex<Vec<String>>,
+    toasts: Mutex<Vec<Shown>>,
+    /// the old supervisor's state is copied into the next one built (the PC does not change with the settings)
+    carry: Mutex<Option<(bool, bool)>>,
+}
+
+impl FakePc {
+    fn new() -> Arc<Self> {
+        let files = [SRV, MODEL_A, MODEL_B, r"C:\Apps\editor.exe", r"C:\Apps\chat.exe"];
+        Arc::new(Self {
+            host: Arc::new(TestHost { files: files.iter().map(|s| s.to_string()).collect() }),
+            built: Mutex::new(Vec::new()),
+            apps: Mutex::new(Vec::new()),
+            close_records: Mutex::new(Vec::new()),
+            closed: Mutex::new(Vec::new()),
+            launched: Mutex::new(Vec::new()),
+            toasts: Mutex::new(Vec::new()),
+            carry: Mutex::new(None),
+        })
+    }
+    fn builds(&self) -> usize {
+        self.built.lock().unwrap().len()
+    }
+    fn sup(&self) -> Arc<FakeSup> {
+        self.built.lock().unwrap().last().expect("built").sup.clone()
+    }
+    fn with_last<R>(&self, f: impl FnOnce(&Built) -> R) -> R {
+        f(self.built.lock().unwrap().last().expect("built"))
+    }
+    fn toast_titles(&self) -> Vec<String> {
+        self.toasts.lock().unwrap().iter().map(|t| t.0.clone()).collect()
+    }
+}
+
+impl Pc for FakePc {
+    fn build(
+        &self,
+        _home: &std::path::Path,
+        cfg: &Value,
+        tx: Sender<WatchEv>,
+        t0: Instant,
+    ) -> (Arc<dyn Supervisor>, Watchers) {
+        let sup = Arc::new(FakeSup::new(cfg));
+        if let Some((running, own)) = *self.carry.lock().unwrap() {
+            sup.running.store(running, Ordering::SeqCst);
+            sup.own.store(own, Ordering::SeqCst);
+        }
+        let w = Watchers::inert(t0);
+        self.built.lock().unwrap().push(Built { sup: sup.clone(), probe: w.probe(), tx });
+        (sup, w)
+    }
+    fn host(&self) -> Arc<dyn Host> {
+        self.host.clone()
+    }
+    fn scan(
+        &self,
+        _cfg: &Value,
+        _engine: &dyn Engine,
+        _protected: HashSet<u32>,
+        _released: Vec<(u32, f64)>,
+    ) -> Option<(Vec<App>, BTreeMap<u32, ProcInfo>)> {
+        Some((self.apps.lock().unwrap().clone(), BTreeMap::new()))
+    }
+    fn avail_mb(&self) -> Option<f64> {
+        None
+    }
+    fn close(&self, targets: &[Target]) -> CloseResult {
+        self.closed.lock().unwrap().push(targets.iter().map(|t| t.pid).collect());
+        let records = std::mem::take(&mut *self.close_records.lock().unwrap());
+        CloseResult { closed: records.iter().map(|r| r.name.clone()).collect(), records, ..Default::default() }
+    }
+    fn running_exes(&self) -> HashSet<String> {
+        HashSet::new()
+    }
+    fn launch(&self, plan: &LaunchPlan) -> Result<ProcessIdentity, String> {
+        self.launched.lock().unwrap().push(plan.program.clone());
+        Ok(ProcessIdentity { pid: 1, create_time: 1.0 })
+    }
+    fn toast(&self, title: &str, msg: &str, buttons: &[(String, String)]) {
+        self.toasts.lock().unwrap().push((title.into(), msg.into(), buttons.to_vec()));
+    }
+    fn workers(&self) -> bool {
+        false
+    }
+}
+
+// ---------------------------------------------------------------- set-up
+
+/// A fresh data folder with a llama.cpp config.json serving MODEL_A, and state.json if given.
+fn home(state: Option<Value>) -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir()
+        .join(format!("agent-start-engctl-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), cfg_for(MODEL_A).to_string()).unwrap();
+    if let Some(s) = state {
+        std::fs::write(dir.join("state.json"), s.to_string()).unwrap();
+    }
+    dir
+}
+
+fn cfg_for(model: &str) -> Value {
+    let port = PORT.to_string();
+    json!({"backend": "llama_cpp", "port": PORT, "launch_cmd": [SRV, "-m", model, "--port", port]})
+}
+
+fn ctl(state: Option<Value>) -> (EngineCtl, Arc<FakePc>, PathBuf) {
+    let pc = FakePc::new();
+    let h = home(state);
+    let c = EngineCtl::with(h.clone(), pc.clone());
+    assert!(c.setup_error.is_none(), "set-up: {:?}", c.setup_error);
+    (c, pc, h)
+}
+
+/// The model picker's choice: llama.cpp with this model.
+fn model_write(model: &'static str) -> ConfigWrite {
+    Arc::new(move |c: &mut PyValue| c.set("launch_cmd", from_serde(&cfg_for(model)["launch_cmd"])))
+}
+
+fn saved_model(h: &std::path::Path) -> String {
+    let v: Value = serde_json::from_slice(&std::fs::read(h.join("config.json")).unwrap()).unwrap();
+    v["launch_cmd"][2].as_str().unwrap_or_default().to_string()
+}
+
+/// Drain until `f` holds (the scan / close / reopen workers are threads), at most 5 s.
+fn pump(c: &mut EngineCtl, what: &str, f: impl Fn(&EngineCtl) -> bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        c.drain();
+        if f(c) {
+            return;
+        }
+        assert!(Instant::now() < until, "timed out waiting for: {what} (ui {:?}, note {:?})", c.ui, c.note);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn released(freed_mb: f64) -> StopResult {
+    StopResult {
+        ok: true,
+        released: true,
+        port_released: true,
+        killed_pids: Vec::new(),
+        ram_freed_mb: freed_mb,
+        unload: "skipped".into(),
+        error: None,
+        cancelled_start: false,
+    }
+}
+
+fn busy() -> StopResult {
+    StopResult { ok: false, released: false, error: Some("busy".into()), ..released(0.0) }
+}
+
+/// The status poll of a loaded, serving model (memory is watched only then).
+fn loaded(c: &EngineCtl) {
+    let status = Status {
+        state: Phase::Active,
+        pid: Some(4242),
+        model_id: Some("a.gguf".into()),
+        adopted: false,
+        log_path: None,
+        loaded: Some(true),
+    };
+    c.tx.send(Ev::Status { status, engine_mb: Some(1024.0) }).unwrap();
+}
+
+fn app(pid: u32, name: &str, exe: &str) -> App {
+    App {
+        pid,
+        name: name.into(),
+        exe: exe.into(),
+        create_time: f64::from(pid),
+        ram_mb: 900.0,
+        vram_mb: None,
+        reason: String::new(),
+        category: "app",
+        preselect: true,
+        member_count: 1,
+        member_pids: vec![pid],
+        hwnds: Vec::new(),
+    }
+}
+
+fn record(name: &str, exe: &str, aumid: Option<&str>) -> LaunchRecord {
+    LaunchRecord {
+        name: name.into(),
+        exe: exe.into(),
+        cmdline: if exe.is_empty() { Vec::new() } else { vec![exe.into()] },
+        cwd: String::new(),
+        category: "app".into(),
+        create_time: 1.0,
+        elevated: false,
+        aumid: aumid.map(String::from),
+        sealed: false,
+    }
+}
+
+/// Turn on with nothing to close, until serving (model loaded).
+fn serve(c: &mut EngineCtl, pc: &FakePc) {
+    let starts = pc.sup().starts.load(Ordering::SeqCst);
+    c.toggle();
+    pump(c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) > starts);
+    pc.sup().fire_ready();
+    pump(c, "serving", |c| c.ui == Ui::Serving);
+    loaded(c);
+    pump(c, "loaded", |c| c.loaded == Some(true));
+}
+
+/// Turn on with `apps` shown and ticked, the close reporting `closed`: until serving.
+fn serve_after_sweep(c: &mut EngineCtl, pc: &FakePc, apps: Vec<App>, closed: Vec<LaunchRecord>) {
+    *pc.apps.lock().unwrap() = apps;
+    *pc.close_records.lock().unwrap() = closed;
+    c.toggle();
+    pump(c, "the list", |c| c.sweep.is_some());
+    let starts = pc.sup().starts.load(Ordering::SeqCst);
+    c.sweep_go();
+    pump(c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) > starts);
+    pc.sup().fire_ready();
+    pump(c, "serving", |c| c.ui == Ui::Serving);
+}
+
+fn game(title: &str) -> GameStart {
+    GameStart {
+        name: "game.exe".into(),
+        title: title.into(),
+        pid: 777,
+        create_time: 777.0,
+        exe: r"D:\Games\Game\game.exe".into(),
+        ram_mb: 8000.0,
+        small: false,
+    }
+}
+
+// ---------------------------------------------------------------- the review's five problems
+
+/// Review problem 1: A switch rebuilds the watchers disarmed: the controller must arm the new ones (it thought they still were).
+#[test]
+fn game_and_memory_watch_armed_again_after_a_switch() {
+    let (mut c, pc, h) = ctl(None);
+    serve(&mut c, &pc);
+    let first = pc.with_last(|b| (b.probe.games_armed(), b.probe.memory_armed()));
+    assert_eq!(first, (true, true), "serving: games and memory watched");
+
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    assert_eq!(c.ui, Ui::Stopping);
+    pc.sup().fire_stopped(released(5000.0));
+    pump(&mut c, "the new supervisor", |_| pc.builds() == 2);
+    assert_eq!(saved_model(&h), MODEL_B);
+    assert!(pc.built.lock().unwrap()[0].probe.stopped(), "the old watchers end");
+    pump(&mut c, "the new start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
+    pc.sup().fire_ready();
+    pump(&mut c, "serving the new model", |c| c.ui == Ui::Serving);
+    loaded(&c);
+    pump(&mut c, "loaded", |c| c.loaded == Some(true));
+    let second = pc.with_last(|b| (b.probe.games_armed(), b.probe.memory_armed()));
+    assert_eq!(second, (true, true), "the new watchers are armed too");
+}
+
+/// Review problem 2: The supervisor is never rebuilt while the old one still has its own process or something on its port: the
+/// new one would not know that process and could never stop it.
+#[test]
+fn no_rebuild_while_the_old_supervisor_holds_its_process_or_port() {
+    for holds in ["own spawn", "port"] {
+        let (mut c, pc, h) = ctl(None);
+        let sup = pc.sup();
+        match holds {
+            "own spawn" => sup.own.store(true, Ordering::SeqCst),
+            _ => sup.running.store(true, Ordering::SeqCst),
+        }
+        *pc.carry.lock().unwrap() = Some((false, false));
+        assert_eq!(c.ui, Ui::Idle);
+
+        let err = c.apply_config(model_write(MODEL_B), "b".into()).unwrap_err();
+        assert!(err.contains("still holds port"), "{holds}: {err}");
+        assert_eq!(saved_model(&h), MODEL_A, "{holds}: nothing written");
+        assert_eq!(pc.builds(), 1, "{holds}: not rebuilt");
+
+        c.config_changed(); // Settings saved something: waits
+        assert_eq!(pc.builds(), 1, "{holds}: Settings' change waits");
+        assert!(c.reload_when_idle);
+        c.reload_retry_at = None;
+        c.drain();
+        assert_eq!(pc.builds(), 1, "{holds}: still held: still waits");
+
+        sup.own.store(false, Ordering::SeqCst);
+        sup.running.store(false, Ordering::SeqCst);
+        c.reload_retry_at = None; // ten seconds later
+        c.drain();
+        assert_eq!(pc.builds(), 2, "{holds}: rebuilt once the old engine let go");
+        assert!(!c.reload_when_idle);
+    }
+}
+
+/// Review problem 3: A switch keeps the apps closed for the old model (they come back at the next Turn off, with the new model's),
+/// and brings them back when the switch does not go ahead.
+#[test]
+fn apps_closed_for_the_old_model_are_kept_across_a_switch() {
+    let (mut c, pc, _h) = ctl(None);
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
+    assert_eq!(pc.closed.lock().unwrap().clone(), vec![vec![100]]);
+
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    *pc.apps.lock().unwrap() = vec![app(200, "Chat", r"C:\Apps\chat.exe")];
+    *pc.close_records.lock().unwrap() = vec![record("Chat", r"C:\Apps\chat.exe", None)];
+    pc.sup().fire_stopped(released(5000.0));
+    pump(&mut c, "the list for the new model", |c| c.sweep.is_some());
+    assert!(pc.launched.lock().unwrap().is_empty(), "nothing reopened by the switch");
+    c.sweep_go();
+    pump(&mut c, "the new start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
+    pc.sup().fire_ready();
+    pump(&mut c, "serving the new model", |c| c.ui == Ui::Serving);
+
+    c.toggle(); // Turn off
+    pc.sup().fire_stopped(released(5000.0));
+    pump(&mut c, "both reopened", |_| pc.launched.lock().unwrap().len() == 2);
+    let mut got = pc.launched.lock().unwrap().clone();
+    got.sort();
+    assert_eq!(got, vec![r"C:\Apps\chat.exe".to_string(), r"C:\Apps\editor.exe".to_string()]);
+}
+
+#[test]
+fn apps_closed_for_the_old_model_come_back_when_the_switch_is_cancelled() {
+    let (mut c, pc, _h) = ctl(None);
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    *pc.apps.lock().unwrap() = vec![app(200, "Chat", r"C:\Apps\chat.exe")];
+    pc.sup().fire_stopped(released(5000.0));
+    pump(&mut c, "the list for the new model", |c| c.sweep.is_some());
+    c.sweep_cancel();
+    pump(&mut c, "the old model's apps reopened", |_| !pc.launched.lock().unwrap().is_empty());
+    assert_eq!(pc.launched.lock().unwrap().clone(), vec![r"C:\Apps\editor.exe".to_string()]);
+    assert_eq!(c.ui, Ui::Idle);
+}
+
+#[test]
+fn apps_closed_for_the_old_model_come_back_when_the_new_settings_cannot_be_written() {
+    let (mut c, pc, _h) = ctl(None);
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    pc.sup().running.store(true, Ordering::SeqCst); // the old engine still answers after its stop
+    pc.sup().fire_stopped(released(5000.0));
+    c.drain();
+    assert!(c.note.as_deref().unwrap_or_default().contains("Not changed"), "{:?}", c.note);
+    pump(&mut c, "the old model's apps reopened", |_| !pc.launched.lock().unwrap().is_empty());
+    assert_eq!(pc.builds(), 1, "not rebuilt over a running engine");
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "no new start");
+}
+
+/// Review problem 4: The watch for a closing game moves to the new watchers as it is: the same target and start time (no fresh
+/// expiry, no automatic turn-on for a watch that was already cancelled).
+#[test]
+fn the_watch_for_a_closing_game_moves_to_the_new_watchers_as_it_is() {
+    let (mut c, pc, _h) = ctl(None);
+    let target = target_for_game(&game("Big Game"), &[], 1000.0, r"C:\cwd");
+    c.watch.watchers.as_ref().unwrap().resume_watch(target);
+    let before = pc.with_last(|b| b.probe.resume()).expect("watching");
+    assert_eq!(before.0, "Big Game");
+
+    c.config_changed();
+    assert_eq!(pc.builds(), 2);
+    assert_eq!(pc.with_last(|b| b.probe.resume()), Some(before), "same target, same watch (not a new one)");
+    assert!(pc.built.lock().unwrap()[0].probe.resume().is_none(), "taken from the old watchers");
+
+    // cancelled (a new start voids it): a rebuild must not bring it back
+    c.watch.watchers.as_ref().unwrap().resume_cancel();
+    c.config_changed();
+    assert_eq!(pc.builds(), 3);
+    assert_eq!(pc.with_last(|b| b.probe.resume()), None);
+}
+
+/// Review problem 5a: A "that app closed" report the old watcher threads already queued is handled before they are replaced.
+#[test]
+fn a_queued_closed_report_is_handled_before_the_rebuild() {
+    let (mut c, pc, _h) = ctl(None); // resume_action "ask": a toast offers the turn-on
+    let target = target_for_game(&game("Big Game"), &[], 1000.0, r"C:\cwd");
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Closed(target, 30.0)).is_ok()));
+    c.config_changed();
+    assert_eq!(pc.builds(), 2);
+    assert_eq!(pc.toast_titles(), vec!["Big Game closed".to_string()]);
+}
+
+/// Review problem 5b: ...and when that report turned the engine back on, the rebuild waits until it is off again.
+#[test]
+fn a_queued_closed_report_that_turns_the_engine_on_defers_the_rebuild() {
+    let (mut c, pc, _h) = ctl(Some(json!({"resume_action": "on"})));
+    let target = target_for_game(&game("Big Game"), &[], 1000.0, r"C:\cwd");
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Closed(target, 30.0)).is_ok()));
+    c.config_changed();
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "turned back on");
+    assert_eq!(pc.builds(), 1, "not rebuilt under the start");
+    assert!(c.reload_when_idle, "rebuilt later");
+}
+
+/// Review problem 5c: A config write whose rebuild lost a race for the port (taken between the check and the rebuild) is rebuilt
+/// later, not forgotten.
+#[test]
+fn a_write_whose_rebuild_lost_the_race_for_the_port_is_rebuilt_later() {
+    let (mut c, pc, h) = ctl(None);
+    let sup = pc.sup();
+    sup.busy_from_call.store(1, Ordering::SeqCst); // the write's own check passes, the rebuild's does not
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    assert_eq!(saved_model(&h), MODEL_B, "written");
+    assert_eq!(pc.builds(), 1, "the port was taken: not rebuilt now");
+    assert!(c.reload_when_idle);
+
+    sup.busy_from_call.store(usize::MAX, Ordering::SeqCst);
+    c.reload_retry_at = None;
+    c.drain();
+    assert_eq!(pc.builds(), 2, "rebuilt once the port is free");
+    assert!(c.cfg()["launch_cmd"][2] == MODEL_B, "the new supervisor has the new model");
+}
+
+/// Review problem 5d: The apps kept across a switch are one each by exe, else app id, else name (two packaged apps with no exe
+/// are not the same app).
+#[test]
+fn kept_apps_are_matched_by_exe_else_app_id_else_name() {
+    let (mut c, pc, _h) = ctl(None);
+    let mail = record("Mail", "", Some("Microsoft.Mail_8wekyb3d8bbwe!App"));
+    let photos = record("Photos", "", Some("Microsoft.Photos_8wekyb3d8bbwe!App"));
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Mail", "")], vec![mail.clone(), editor.clone()]);
+
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    *pc.apps.lock().unwrap() = vec![app(200, "Photos", "")];
+    let editor_again = LaunchRecord { name: "Editor 2".into(), exe: r"c:\apps\EDITOR.exe".into(), ..editor.clone() };
+    *pc.close_records.lock().unwrap() = vec![photos.clone(), editor_again, mail.clone()];
+    pc.sup().fire_stopped(released(5000.0));
+    pump(&mut c, "the list for the new model", |c| c.sweep.is_some());
+    c.sweep_go();
+    pump(&mut c, "the new start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
+    let names: Vec<String> = c.records.iter().map(|r| r.name.clone()).collect();
+    assert_eq!(names, vec!["Mail", "Editor", "Photos"]);
+}
+
+// ---------------------------------------------------------------- the normal paths
+
+#[test]
+fn turn_on_and_off_closes_the_ticked_apps_and_opens_them_again() {
+    let (mut c, pc, _h) = ctl(None);
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
+    assert_eq!(pc.closed.lock().unwrap().clone(), vec![vec![100]], "only the ticked app, from the shown list");
+    assert!(c.note.as_deref().unwrap_or_default().starts_with("Closed Editor"), "{:?}", c.note);
+
+    c.toggle();
+    assert_eq!(c.ui, Ui::Stopping);
+    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false], "the normal stop, not forced");
+    pc.sup().fire_stopped(released(6144.0));
+    pump(&mut c, "reopened", |_| !pc.launched.lock().unwrap().is_empty());
+    assert_eq!(c.ui, Ui::Idle);
+    assert_eq!(pc.launched.lock().unwrap().clone(), vec![r"C:\Apps\editor.exe".to_string()]);
+    pump(&mut c, "the reopen note", |c| c.note.as_deref() == Some("Reopened Editor"));
+}
+
+#[test]
+fn unticked_apps_are_not_closed_and_skip_starts_without_closing() {
+    let (mut c, pc, _h) = ctl(None);
+    let mut a = app(100, "Editor", r"C:\Apps\editor.exe");
+    a.preselect = false;
+    *pc.apps.lock().unwrap() = vec![a];
+    c.toggle();
+    pump(&mut c, "the list", |c| c.sweep.is_some());
+    assert!(!c.sweep.as_ref().unwrap().rows[0].4, "not ticked");
+    c.sweep_go();
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1);
+    assert!(pc.closed.lock().unwrap().is_empty(), "nothing ticked: nothing closed");
+
+    let (mut c, pc, _h) = ctl(None);
+    *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+    c.toggle();
+    pump(&mut c, "the list", |c| c.sweep.is_some());
+    c.sweep_skip();
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1);
+    assert!(pc.closed.lock().unwrap().is_empty(), "skipped: nothing closed");
+}
+
+#[test]
+fn a_failed_start_goes_back_to_off_with_its_reason() {
+    let (mut c, pc, _h) = ctl(None);
+    c.toggle();
+    pump(&mut c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
+    pc.sup().fire_failed("llama-server.exe ended (exit code 1)");
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_eq!(c.note.as_deref(), Some("llama-server.exe ended (exit code 1)"));
+}
+
+#[test]
+fn a_busy_stop_is_forced_only_by_a_second_click() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.toggle();
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    assert!(c.note.as_deref().unwrap_or_default().contains("click Turn off again"), "{:?}", c.note);
+    c.toggle();
+    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false, true], "the second click forces");
+}
+
+#[test]
+fn a_switch_while_off_is_saved_and_rebuilds_without_starting() {
+    let (mut c, pc, h) = ctl(None);
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    assert_eq!(saved_model(&h), MODEL_B);
+    assert_eq!(pc.builds(), 2);
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "not started");
+    assert!(c.note.as_deref().unwrap_or_default().contains("Turn on to start it"), "{:?}", c.note);
+    assert!(pc.built.lock().unwrap()[0].probe.stopped(), "the old watchers end");
+}
+
+#[test]
+fn a_switch_to_a_model_that_cannot_start_stops_nothing() {
+    let (mut c, pc, h) = ctl(None);
+    serve(&mut c, &pc);
+    let err = c.apply_config(model_write(r"C:\models\missing.gguf"), "missing".into()).unwrap_err();
+    assert!(err.contains("Model file not found"), "{err}");
+    assert_eq!(pc.sup().stop_count(), 0, "the serving model is not stopped");
+    assert_eq!(c.ui, Ui::Serving);
+    assert_eq!(saved_model(&h), MODEL_A);
+}
+
+#[test]
+fn a_switch_refused_by_a_running_reply_keeps_the_old_model() {
+    let (mut c, pc, h) = ctl(None);
+    serve(&mut c, &pc);
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    assert!(c.note.as_deref().unwrap_or_default().contains("not switched"), "{:?}", c.note);
+    assert_eq!(saved_model(&h), MODEL_A, "nothing written");
+    assert_eq!(pc.builds(), 1);
+    assert!(c.pending_switch.is_none(), "the switch is not carried into a later stop");
+}
+
+#[test]
+fn switches_are_refused_while_starting_or_while_a_game_stop_waits() {
+    let (mut c, pc, _h) = ctl(None);
+    c.toggle();
+    pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
+    let err = c.apply_config(model_write(MODEL_B), "b".into()).unwrap_err();
+    assert!(err.contains("starting or stopping"), "{err}");
+    assert!(c.switch_engine(model_write(MODEL_B), "llama.cpp").is_err(), "the engine only while off");
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+
+    c.game_stop = Some(("Big Game".into(), "game".into()));
+    let err = c.apply_config(model_write(MODEL_B), "b".into()).unwrap_err();
+    assert!(err.contains("waiting to turn off for Big Game"), "{err}");
+    assert_eq!(pc.sup().stop_count(), 0);
+}
+
+#[test]
+fn an_engine_switch_rebuilds_with_the_new_engines_settings() {
+    let (mut c, pc, h) = ctl(None);
+    assert_eq!(c.name, "llama.cpp");
+    assert!(c.behaviour().alias_supported, "Hermes' alias: llama.cpp only");
+    let to_strata: ConfigWrite = Arc::new(|c: &mut PyValue| c.set("backend", from_serde(&json!("strata"))));
+    c.switch_engine(to_strata, "Strata").unwrap();
+    assert_eq!(pc.builds(), 2);
+    assert_eq!(c.name, "Strata");
+    assert_eq!(pc.sup().engine().id(), "strata");
+    assert!(!c.behaviour().alias_supported, "nothing of llama.cpp's carries over");
+    let v: Value = serde_json::from_slice(&std::fs::read(h.join("config.json")).unwrap()).unwrap();
+    assert_eq!(v["backend"], "strata");
+}
+
+#[test]
+fn a_game_stops_the_engine_and_its_closing_offers_the_turn_on() {
+    let (mut c, pc, _h) = ctl(None); // game_action "off", resume_action "ask"
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
+    // no metrics worker: the stop runs at once
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Game(game("Big Game"))).is_ok()));
+    pump(&mut c, "the game stop", |c| c.ui == Ui::Stopping);
+    let toast = pc.sup().next_toast.lock().unwrap().clone().expect("the stop's own toast wording");
+    assert!(toast.1.contains("were not reopened"), "{toast:?}");
+    pc.sup().fire_stopped(released(6000.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    std::thread::sleep(Duration::from_millis(50));
+    c.drain();
+    assert!(pc.launched.lock().unwrap().is_empty(), "nothing reopened over the game");
+    assert_eq!(pc.with_last(|b| b.probe.resume()).map(|r| r.0), Some("Big Game".into()), "its closing is watched");
+
+    let target = target_for_game(&game("Big Game"), &[], 1000.0, r"C:\cwd");
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Closed(target, 30.0)).is_ok()));
+    c.drain();
+    assert!(pc.toast_titles().contains(&"Big Game closed".to_string()), "{:?}", pc.toast_titles());
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "asked, not started");
+}
+
+#[test]
+fn a_new_start_voids_the_last_sessions_closing_watch() {
+    let (mut c, pc, _h) = ctl(None);
+    let target = target_for_game(&game("Big Game"), &[], 1000.0, r"C:\cwd");
+    c.watch.watchers.as_ref().unwrap().resume_watch(target);
+    c.toggle(); // the user's own Turn on
+    pump(&mut c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
+    assert_eq!(pc.with_last(|b| b.probe.resume()), None, "no stale turn-on offer for an engine already on");
+}

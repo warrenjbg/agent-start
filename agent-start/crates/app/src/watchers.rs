@@ -94,6 +94,51 @@ impl Watchers {
     fn mono(&self) -> f64 {
         self.t0.elapsed().as_secs_f64()
     }
+
+    #[cfg(test)]
+    /// The same handles without any thread behind them (the tests' watchers): arming, the resume watch and its
+    /// hand-over behave as in the app, but nothing reads the process table and nothing is ever reported.
+    pub fn inert(t0: Instant) -> Self {
+        let game = Arc::new((
+            Mutex::new(GameCore { games: GameWatcher::default(), mem: MemWatcher::default(), stop: false }),
+            Condvar::new(),
+        ));
+        let resume =
+            Arc::new((Mutex::new(ResumeCore { resume: ResumeWatcher::default(), stop: false }), Condvar::new()));
+        Self { game, resume, t0 }
+    }
+
+    #[cfg(test)]
+    /// A read-only view of these watchers' state (tests).
+    pub fn probe(&self) -> WatchProbe {
+        WatchProbe { game: self.game.clone(), resume: self.resume.clone() }
+    }
+}
+
+#[cfg(test)]
+/// What a set of watchers is doing: armed or not, the resume target and its generation, stopped or not.
+pub struct WatchProbe {
+    game: Arc<(Mutex<GameCore>, Condvar)>,
+    resume: Arc<(Mutex<ResumeCore>, Condvar)>,
+}
+
+#[cfg(test)]
+impl WatchProbe {
+    pub fn games_armed(&self) -> bool {
+        self.game.0.lock().unwrap().games.armed()
+    }
+    pub fn memory_armed(&self) -> bool {
+        self.game.0.lock().unwrap().mem.armed()
+    }
+    /// (title, generation) of the closing watch, None when not watching
+    pub fn resume(&self) -> Option<(String, u64)> {
+        let c = self.resume.0.lock().unwrap();
+        c.resume.target().map(|t| (t.title.clone(), c.resume.generation()))
+    }
+    /// the handles were dropped (the threads, if any, end)
+    pub fn stopped(&self) -> bool {
+        self.game.0.lock().unwrap().stop && self.resume.0.lock().unwrap().stop
+    }
 }
 
 /// The resume watch's state, handed from one set of watcher threads to the next when the supervisor is rebuilt:
