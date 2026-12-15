@@ -1102,8 +1102,8 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    // an agentstart: URL that started this first copy (a toast left by an earlier run): nothing to act on, as in
-    // Python (that alert is gone); the window just opens
+    // an agentstart: URL that started this first copy (the running copy exited between the check and the mutex):
+    // nothing to act on, as in Python (that alert is gone); the window just opens
     ctl.borrow().start_status_worker();
     ctl.borrow_mut().start_metrics_worker();
     let engine_mb_shared = Arc::new(Mutex::new(0.0f64));
@@ -1130,12 +1130,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let quit_item = MenuItem::new("Exit", true, None);
     menu.append_items(&[&open_item, &toggle_item, &PredefinedMenuItem::separator(), &quit_item])
         .expect("tray menu");
-    let tray: TrayIcon = TrayIconBuilder::new()
+    // no icon (Explorer not ready at login, say): the app runs on with its window reachable (_ensure_reachable)
+    let tray: Option<TrayIcon> = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("Agent Start · Idle")
         .with_icon(tray_icon_image(false))
         .build()
-        .expect("tray icon");
+        .ok();
 
     // "Keep running in the tray" (state.json tray_enabled, the Python app's key; on by default): closing the window
     // keeps the app in the tray; off, the icon is hidden and closing the window exits, as in Python
@@ -1145,8 +1146,13 @@ fn main() -> Result<(), slint::PlatformError> {
             .get("tray_enabled")
             != Some(&agent_start_core::pyjson::PyValue::Bool(false)),
     ));
-    if !tray_on.get() {
-        let _ = tray.set_visible(false);
+    if !tray_on.get()
+        && let Some(t) = tray.as_ref()
+    {
+        let _ = t.set_visible(false);
+    }
+    if tray.is_none() {
+        tray_on.set(false); // closing the window exits and --tray starts minimised (the saved choice is kept)
     }
     ui.window().on_close_requested({
         let tray_on = tray_on.clone();
@@ -1160,8 +1166,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let set_tray: Rc<dyn Fn(bool)> = {
         let (tray, tray_on) = (tray.clone(), tray_on.clone());
         Rc::new(move |on: bool| {
-            tray_on.set(on);
-            let _ = tray.set_visible(on);
+            tray_on.set(on && tray.is_some()); // never hide into a tray that has no icon
+            if let Some(t) = tray.as_ref() {
+                let _ = t.set_visible(on);
+            }
             let state = agent_start_system::engine_sys::data_dir().join("state.json");
             let _ = agent_start_core::config_store::save_state(
                 &state,
@@ -1304,6 +1312,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut c = ctl.borrow_mut();
             c.drain();
             if std::mem::take(&mut c.show_window_req) {
+                ui.window().set_minimized(false); // a second start finds the window minimised: it comes back
                 let _ = ui.show(); // the controller asked for the window (an old toast's button, a question)
                 agent_start_system::singleton::bring_forward("Agent Start");
             }
@@ -1438,8 +1447,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let on = ctl.borrow().ui != Ui::Idle;
             if last != Some(on) {
                 last = Some(on);
-                let _ = tray.set_icon(Some(tray_icon_image(on)));
-                let _ = tray.set_tooltip(Some(if on { "Agent Start · On" } else { "Agent Start · Idle" }));
+                if let Some(t) = tray.as_ref() {
+                    let _ = t.set_icon(Some(tray_icon_image(on)));
+                    let _ = t.set_tooltip(Some(if on { "Agent Start · On" } else { "Agent Start · Idle" }));
+                }
                 toggle_item.set_text(if on { "Turn off" } else { "Turn on" });
             }
         });

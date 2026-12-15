@@ -887,7 +887,6 @@ impl EngineCtl {
         }
     }
 
-    /// Off and nothing in between (the picker may change the engine itself only then).
     /// Where a second start's request goes (core::protocol: the same handling as a click on this run's toasts).
     pub fn toast_sender(&self) -> Sender<ToastAction> {
         self.toast_tx.clone()
@@ -930,6 +929,7 @@ impl EngineCtl {
         self.ui == Ui::Serving && self.loaded != Some(false) && self.fit.slow()
     }
 
+    /// Off and nothing in between (the picker may change the engine itself only then).
     pub fn is_idle(&self) -> bool {
         self.ui == Ui::Idle
     }

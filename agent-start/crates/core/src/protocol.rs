@@ -40,8 +40,9 @@ impl Action {
 /// `resume-on`, `not-game` (as `agentstart://verb`, `agentstart:verb` or `agentstart:///verb/`, any case, no
 /// query); Show for any other agentstart: URL; None when no argument is one. Nothing else is read from it.
 pub fn parse(args: &[String]) -> Option<Action> {
-    let a = args.iter().find(|a| a.to_lowercase().starts_with(&format!("{SCHEME}:")))?;
-    let rest = &a[SCHEME.len() + 1..];
+    let n = SCHEME.len() + 1;
+    let a = args.iter().find(|a| a.get(..n).is_some_and(|p| p.eq_ignore_ascii_case(&format!("{SCHEME}:"))))?;
+    let rest = &a[n..];
     // urlsplit: the fragment goes first, then the query; a query makes it a plain Show
     let rest = rest.split('#').next().unwrap_or("");
     if rest.contains('?') {

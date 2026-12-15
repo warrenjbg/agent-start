@@ -62,7 +62,7 @@ pub fn running(names: &Names) -> bool {
 ///   exits silently.
 #[cfg(windows)]
 pub fn start(names: &Names, action: Option<Action>, tray: bool) -> Start {
-    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, SetEvent};
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MessageBoxW};
     use windows::core::{HSTRING, w};
@@ -71,10 +71,22 @@ pub fn start(names: &Names, action: Option<Action>, tray: bool) -> Start {
     }
     // SAFETY: plain Win32 calls with NUL-terminated names that outlive each call; handles are closed or kept
     unsafe {
-        let Ok(m) = CreateMutexW(None, false, &HSTRING::from(names.mutex.as_str())) else {
-            return Start::First(Instance { mutex: 0, events: Vec::new() }); // no mutex: run as before
+        // the name is bound first: nothing (not even freeing a temporary) runs between the call and GetLastError
+        let mutex_name = HSTRING::from(names.mutex.as_str());
+        let created = CreateMutexW(None, false, &mutex_name);
+        let err = GetLastError();
+        let m = match created {
+            Ok(m) => m,
+            // held by a copy started as administrator (its default DACL): that copy runs; this one must not
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() || err == ERROR_ACCESS_DENIED => {
+                if action.is_none() && !tray {
+                    MessageBoxW(None, w!("Agent Start is already running."), w!("Agent Start"), MB_ICONINFORMATION);
+                }
+                return Start::Exit;
+            }
+            Err(_) => return Start::First(Instance { mutex: 0, events: Vec::new() }), // no mutex: run as before
         };
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        if err == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(m);
             if tray {
                 return Start::Exit;
@@ -115,12 +127,16 @@ pub fn start(names: &Names, action: Option<Action>, tray: bool) -> Start {
 /// of this process are looked at.
 #[cfg(windows)]
 pub fn bring_forward(title: &str) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
     if let Some(h) = own_window(title) {
+        let h = HWND(h as *mut _);
         // SAFETY: a window of this process, just found
         unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(windows::Win32::Foundation::HWND(
-                h as *mut _,
-            ));
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE); // minimised: restored, as Python's SW_RESTORE
+            }
+            let _ = SetForegroundWindow(h);
         }
     }
 }
@@ -143,11 +159,13 @@ pub fn own_window(title: &str) -> Option<isize> {
         let f = unsafe { &mut *(l.0 as *mut Find) };
         let mut pid = 0u32;
         let mut buf = [0u16; 64];
-        // SAFETY: queries of a window handle EnumWindows gave; buf outlives the call
-        let n = unsafe {
-            GetWindowThreadProcessId(h, Some(&mut pid));
-            GetWindowTextW(h, &mut buf)
-        };
+        // SAFETY: a query of a window handle EnumWindows gave
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        if pid != f.pid {
+            return BOOL(1); // another process's window: its text is never asked for
+        }
+        // SAFETY: as above; buf outlives the call
+        let n = unsafe { GetWindowTextW(h, &mut buf) };
         let visible = unsafe { IsWindowVisible(h) }.as_bool();
         if pid == f.pid && visible && buf[..n.max(0) as usize] == f.title[..] {
             f.hit = Some(h);
@@ -192,12 +210,15 @@ impl Instance {
         let _ = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
             #[cfg(windows)]
             {
-                use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-                use windows::Win32::System::Threading::WaitForMultipleObjects;
+                use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
+                use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
                 let handles: Vec<HANDLE> = events.iter().map(|(_, h)| HANDLE(*h as *mut _)).collect();
                 loop {
                     // SAFETY: the handles stay open for the life of the process (Instance never closes them)
-                    let r = unsafe { WaitForMultipleObjects(&handles, false, 1000) };
+                    let r = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                    if r == WAIT_FAILED {
+                        return; // cannot happen while the handles stay open; never spin on it
+                    }
                     let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
                     if let Some((a, _)) = events.get(i) {
                         on(*a);
