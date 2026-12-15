@@ -87,6 +87,27 @@ pub(crate) fn matches(h: &Handle, id: &ProcessIdentity) -> bool {
     create_time(h).is_some_and(|ct| (ct - id.create_time).abs() <= CT_TOLERANCE)
 }
 
+/// The CPU seconds (kernel + user) these processes used so far, summed; None when none could be read. Read-only:
+/// each process is opened for PROCESS_QUERY_LIMITED_INFORMATION and only asked for its times (the live GPU-fit
+/// check's CPU share).
+pub fn cpu_seconds(pids: &[u32]) -> Option<f64> {
+    let mut total = 0.0;
+    let mut seen = false;
+    for &pid in pids {
+        let Ok(h) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else { continue };
+        let (mut c, mut e, mut k, mut u) = Default::default();
+        // SAFETY: four out pointers to locals, a valid process handle
+        if unsafe { GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u) }.is_ok() {
+            let t = |f: windows::Win32::Foundation::FILETIME| {
+                ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as f64 / 1e7
+            };
+            total += t(k) + t(u);
+            seen = true;
+        }
+    }
+    seen.then_some(total)
+}
+
 /// Local ports in the listener tables (IPv4 and IPv6), as (pid, port).
 fn listeners() -> Option<Vec<(u32, u16)>> {
     let mut out = Vec::new();

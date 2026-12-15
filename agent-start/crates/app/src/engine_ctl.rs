@@ -115,12 +115,19 @@ pub trait Pc: Send + Sync {
     fn workers(&self) -> bool {
         true
     }
+    /// The engine processes' CPU seconds so far, summed (the live GPU-fit check); None: not read.
+    fn cpu_seconds(&self, _pids: &[u32]) -> Option<f64> {
+        None
+    }
 }
 
 /// The PC itself.
 pub struct WinPc;
 
 impl Pc for WinPc {
+    fn cpu_seconds(&self, pids: &[u32]) -> Option<f64> {
+        agent_start_system::engine_sys::cpu_seconds(pids)
+    }
     fn build(&self, home: &Path, cfg: &serde_json::Value, tx: Sender<WatchEv>, t0: Instant)
     -> (Arc<dyn Supervisor>, Watchers) {
         let sys = Arc::new(WinEngineSys::new(home.join("logs")));
@@ -293,6 +300,9 @@ pub struct EngineCtl {
     /// usage history (usage.json) and the GPU energy meter: the joules come from the VRAM worker
     pub usage: Option<agent_start_system::usage_file::UsageFile>,
     pub energy_j: Arc<Mutex<Option<f64>>>,
+    /// the VRAM worker's last reading (when, used MB, total MB) and the live GPU-fit check (llama.cpp only)
+    pub vram_now: Arc<Mutex<Option<(Instant, f64, f64)>>>,
+    fit: crate::fit_probe::FitProbe,
     meter: agent_start_core::usage_history::EnergyMeter,
     /// serving seconds not yet in the history, the poll they were last counted at, the model they belong to
     served_acc: f64,
@@ -409,6 +419,8 @@ impl EngineCtl {
             home,
             pc,
             energy_j: Arc::new(Mutex::new(None)),
+            vram_now: Arc::new(Mutex::new(None)),
+            fit: crate::fit_probe::FitProbe::default(),
             meter: Default::default(),
             served_acc: 0.0,
             served_last: None,
@@ -876,6 +888,32 @@ impl EngineCtl {
     }
 
     /// Off and nothing in between (the picker may change the engine itself only then).
+    /// One poll of the live GPU-fit check (metrics_worker._FitProbe): llama.cpp only, while serving.
+    fn fit_step(&mut self, epoch: u64) {
+        if agent_start_core::engines::backend_of(&self.cfg) != "llama_cpp" {
+            return;
+        }
+        let generating = self.metrics.activity().is_some_and(|a| a.kind == "generating");
+        let vram = self
+            .vram_now
+            .lock()
+            .unwrap()
+            .filter(|(at, _, total)| at.elapsed().as_secs_f64() <= crate::fit_probe::VRAM_FRESH_S && *total > 0.0)
+            .map(|(_, used, total)| (used, total));
+        let pids = self.pids.lock().unwrap().clone();
+        let cpu_s = if generating && !pids.is_empty() { self.pc.cpu_seconds(&pids) } else { None };
+        let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let now = self.t0.elapsed().as_secs_f64();
+        let obs = crate::fit_probe::Obs { epoch, now, generating, vram, cpu_s, pids: &pids, ncpu };
+        let cfg = agent_start_core::fit_watch::FitConfig::from_config(&self.cfg);
+        let _ = self.fit.observe(&obs, &cfg);
+    }
+
+    /// The live check's verdict for the window: serving, the model loaded, and running partly on the CPU.
+    pub fn gpu_fit_slow(&self) -> bool {
+        self.ui == Ui::Serving && self.loaded != Some(false) && self.fit.slow()
+    }
+
     pub fn is_idle(&self) -> bool {
         self.ui == Ui::Idle
     }
@@ -1005,6 +1043,7 @@ impl EngineCtl {
                         }
                     }
                     self.usage_step(epoch, sample.as_ref());
+                    self.fit_step(epoch);
                     // then a stop waiting for a game / memory, and the idle auto-off (both only through the normal,
                     // safe Turn off)
                     self.check_game_stop();

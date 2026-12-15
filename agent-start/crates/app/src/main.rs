@@ -6,6 +6,7 @@
 #![windows_subsystem = "windows"]
 
 mod engine_ctl;
+mod fit_probe;
 mod models_ctl;
 mod picker_ctl;
 mod settings_ctl;
@@ -59,7 +60,11 @@ fn vram_paths(points: &[(f64, f64)], now: f64, window: f64) -> (String, String) 
 
 /// The VRAM worker: one NVML reading every INTERVAL_S (5 minutes kept), each handed to the window through the event
 /// loop. Without an NVIDIA driver the graph says "unavailable" and NVML is looked for again every RETRY_S.
-fn start_vram_worker(ui: slint::Weak<AppWindow>, energy_j: Arc<Mutex<Option<f64>>>) {
+fn start_vram_worker(
+    ui: slint::Weak<AppWindow>,
+    energy_j: Arc<Mutex<Option<f64>>>,
+    vram_now: Arc<Mutex<Option<(Instant, f64, f64)>>>,
+) {
     std::thread::Builder::new()
         .name("vram".into())
         .spawn(move || {
@@ -76,6 +81,11 @@ fn start_vram_worker(ui: slint::Weak<AppWindow>, energy_j: Arc<Mutex<Option<f64>
                     agent_start_system::trim_own_working_set();
                 }
                 let snap = sampler.snapshot(now);
+                // the live GPU-fit check reads the newest figure (used, total MB)
+                *vram_now.lock().unwrap() = match (snap.available, snap.total_mb, snap.samples.last()) {
+                    (Some(true), Some(total), Some((_, used))) => Some((Instant::now(), *used, total)),
+                    _ => None,
+                };
                 let (value, line, area) = match (snap.available, snap.total_mb) {
                     (Some(true), Some(total)) => {
                         let pts: Vec<(f64, f64)> = snap.samples.iter().map(|(t, mb)| (*t, mb / total)).collect();
@@ -927,7 +937,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
     let ram_tx = start_ram_worker(ui.as_weak(), ram_scan.clone(), ctl.borrow().pids.clone(), engine_mb_shared.clone());
     ui.set_ram_caption("BY APP".into());
-    start_vram_worker(ui.as_weak(), ctl.borrow().energy_j.clone());
+    start_vram_worker(ui.as_weak(), ctl.borrow().energy_j.clone(), ctl.borrow().vram_now.clone());
     show_ram_rows(&ui, None, &mem, 0.0);
 
     // tray icon + menu
@@ -1107,6 +1117,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     ("Preparing", rgb(0xe0a63c), s)
                 }
             };
+            if c.gpu_fit_slow() {
+                // the live GPU-fit check: generating with the card full and the engine busy on the CPU
+                (detail, detail_color) = (fit_probe::GPU_FIT_SERVING.to_string(), rgb(0xe0a63c));
+            }
             // the header keeps a short summary; the full text goes to the wrapped message panel under it
             let (message, is_error) = if let Some(e) = &c.setup_error {
                 summary = "Can't turn on · see below".to_string();

@@ -3,7 +3,7 @@
 //!   AGENT_START_SHOT_DIR=<folder> cargo test -p agent-start window_pictures -- --ignored
 //! One test draws every window in turn (Slint takes one platform per process).
 
-use crate::{ChoiceRow, HistRow, HistoryWindow, PickRow, PickerWindow, SettingsWindow};
+use crate::{AppWindow, ChoiceRow, HistRow, HistoryWindow, PickRow, PickerWindow, SettingsWindow};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -149,6 +149,22 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     shoot(win, &ui, 744, 640, &dir.join("history.bmp"));
 }
 
+/// The main window serving, with the live GPU-fit check's amber line.
+fn main_window(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
+    let ui = AppWindow::new().unwrap();
+    ui.set_state_title("Generating".into());
+    ui.set_state_color(slint::Color::from_rgb_u8(0x3e, 0xcf, 0x8e));
+    ui.set_summary("Qwen3-30B-A3B-Q4_K_M · 41 tok/s".into());
+    ui.set_serving(true);
+    ui.set_detail(crate::fit_probe::GPU_FIT_SERVING.into());
+    ui.set_detail_color(slint::Color::from_rgb_u8(0xe0, 0xa6, 0x3c));
+    ui.set_mem_title("RAM 21.4 / 32 GB".into());
+    ui.set_mem_engine(0.3);
+    ui.set_mem_apps(0.35);
+    ui.set_vram_value("15.6 / 16.0 GB".into());
+    shoot(win, &ui, 420, 300, &dir.join("main-gpu-fit.bmp"));
+}
+
 #[test]
 #[ignore]
 fn window_pictures() {
@@ -159,4 +175,5 @@ fn window_pictures() {
     picker(&win, &dir);
     settings(&win, &dir);
     history(&win, &dir);
+    main_window(&win, &dir);
 }
