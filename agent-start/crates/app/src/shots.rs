@@ -601,10 +601,10 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_serving(true);
     ui.set_state_title("Serving".into());
     ui.set_status_detail("· Low-RAM mode".into());
-    ui.set_warning("Reading from SSD (slower) · ~3.2 GB short".into());
+    crate::show_warning(&ui, "Reading from SSD (slower) · ~3.2 GB short");
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-{t}.bmp")));
     // why: the engine log's reason, and the fix it names as text to copy
-    ui.set_warning("Reading from SSD (slower) · ~4.4 GB short".into());
+    crate::show_warning(&ui, "Reading from SSD (slower) · ~4.4 GB short");
     ui.set_warning_why("Strata locked a 10.7 GB lookup table in RAM first".into());
     ui.set_warning_fix("Fix: set STRATA_PLE_AUTO_RAM=0 for this model".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-why-{t}.bmp")));
@@ -630,7 +630,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_serving(true);
     ui.set_state_title("Serving".into());
     // an agent between two requests: its tool runs
-    ui.set_warning("".into());
+    crate::show_warning(&ui, "");
     ui.set_state_tone(1);
     ui.set_status_detail("· Agent running web_search".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-tool-{t}.bmp")));
@@ -680,16 +680,17 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_state_title("Stopped unexpectedly".into());
     ui.set_state_tone(3);
     ui.set_status_detail("· exit code 0xC0000005".into());
-    ui.set_message("RuntimeError: CUDA error: an illegal memory access was encountered\nstrata serve: the engine \
-                    process ended".into());
-    ui.set_message_link("Open strata-20261216-101500.log".into());
+    crate::show_message(&ui, "RuntimeError: CUDA error: an illegal memory access was encountered\nstrata serve: the \
+                              engine process ended");
+    ui.set_message_is_error(true);
+    ui.set_message_link("Open log".into());
     ui.set_main_label("Restart".into());
     ui.set_apps_closed_text("Brave, Discord were closed last time".into());
     ui.set_apps_can_reopen(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-crashed-{t}.bmp")));
     ui.set_apps_closed_text("".into());
     ui.set_apps_can_reopen(false);
-    ui.set_message("".into());
+    crate::show_message(&ui, "");
     ui.set_message_link("".into());
     ui.set_main_label("".into());
     ui.set_state_title("Off".into());
@@ -719,16 +720,17 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     // an error: the state says so in a word, the full message wraps under the block
     ui.set_state_title("Can't turn on".into());
     ui.set_state_tone(3);
-    ui.set_message("The launcher C:\\Strata\\run-qwen.bat names a Python that is not there any more · choose the \
-                    launcher again in Settings".into());
+    crate::show_message(&ui, "The launcher C:\\Strata\\run-qwen.bat names a Python that is not there any more · \
+                              choose the launcher again in Settings");
     ui.set_message_is_error(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-error-{t}.bmp")));
     // a failed start: its log opens from the line under the message
-    ui.set_message("llama-server.exe ended (exit code 1) · error loading model: tensor 'blk.0' has wrong shape".into());
-    ui.set_message_link("Open llama-20261215-101500.log".into());
+    crate::show_message(&ui, "llama-server.exe ended (exit code 1) · error loading model: tensor 'blk.0' has wrong \
+                              shape");
+    ui.set_message_link("Open log".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-failed-{t}.bmp")));
     ui.set_message_link("".into());
-    ui.set_message("".into());
+    crate::show_message(&ui, "");
     // closing apps before a start
     ui.set_state_title("Preparing".into());
     ui.set_state_tone(2);
@@ -757,10 +759,10 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_sweep_open(false);
     // serving with the card nearly full: the warning line, the amber bar, and an update question
     serving(&ui);
-    ui.set_message("".into());
+    crate::show_message(&ui, "");
     ui.set_vram_number("15.6 of 16 GB".into());
     ui.set_vram_frac(0.975);
-    ui.set_warning(crate::fit_probe::GPU_FIT_SERVING.into());
+    crate::show_warning(&ui, crate::fit_probe::GPU_FIT_SERVING);
     ui.set_update_note("Install v1.14.0 (19 MB)? The app restarts; Strata keeps running".into());
     ui.set_update_action("Install".into());
     ui.set_update_asking(true);
@@ -768,7 +770,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_ctx_tone(1);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-warn-{t}.bmp")));
     // the per-app RAM list open
-    ui.set_warning("".into());
+    crate::show_warning(&ui, "");
     ui.set_update_note("".into());
     ui.set_update_asking(false);
     ui.set_pin_vram(false);

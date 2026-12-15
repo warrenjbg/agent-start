@@ -45,6 +45,7 @@ pub mod strata_trust;
 pub mod strata_tuning;
 pub mod sweep;
 pub mod text_util;
+pub mod ui_text;
 pub mod toasts;
 pub mod update_controller;
 pub mod update_sig;

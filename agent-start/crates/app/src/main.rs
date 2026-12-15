@@ -328,6 +328,20 @@ fn loose_line(message: String, card: Option<&str>, is_error: bool) -> String {
     }
 }
 
+/// The message under the engine block as one notice: its first line, and the rest (the fix) muted under it.
+pub(crate) fn show_message(ui: &AppWindow, message: &str) {
+    let n = agent_start_core::ui_text::notice(message);
+    ui.set_message(n.head.into());
+    ui.set_message_body(n.body.into());
+}
+
+/// The warning line as one notice, the same way.
+pub(crate) fn show_warning(ui: &AppWindow, warning: &str) {
+    let n = agent_start_core::ui_text::notice(warning);
+    ui.set_warning(n.head.into());
+    ui.set_warning_body(n.body.into());
+}
+
 /// The model's name for the engine block: the configured model's label (its first part, before " · ").
 fn model_title(label: &str) -> String {
     label.split(" · ").next().unwrap_or(label).trim().to_string()
@@ -2476,7 +2490,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 (title, tone, detail) = ("Stopped unexpectedly", 3, format!("· {code}"));
                 // the code is in the status line: the log's "(code 3221225477)" is not said again
                 let lines: Vec<String> = cr.lines.iter().map(|l| agent_start_core::crash_note::without_code(l, cr.code)).collect();
-                (lines.join("\n"), false)
+                (lines.join("\n"), true)
             } else if let Some((why, _)) = c.failed.as_ref().filter(|_| c.ui == Ui::Idle) {
                 (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
                 (why.clone(), true)
@@ -2487,10 +2501,9 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let closed_now = c.closed_row();
             let message = loose_line(message, closed_now.as_ref().map(|r| r.0.as_str()), is_error);
-            ui.set_message(message.into());
+            show_message(&ui, &message);
             // a failed start: its own log opens from the line under it
-            let log_name = c.problem_log()
-                .and_then(|p| std::path::Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()));
+            let has_log = c.problem_log().is_some();
             // while off: will the configured model fit now (its past runs against the RAM free now)
             let fit = c.fit_badge();
             ui.set_fit_badge(fit.as_ref().map(|f| f.label()).unwrap_or_default().into());
@@ -2508,7 +2521,7 @@ fn main() -> Result<(), slint::PlatformError> {
             });
             ui.set_apps_close_names(close.as_ref().map(|r| r.0.clone()).unwrap_or_default().into());
             ui.set_apps_close_gb(close.map(|r| format!("{:.1} GB", r.1 / 1024.0)).unwrap_or_default().into());
-            ui.set_message_link(log_name.map(|f| format!("Open {f}")).unwrap_or_default().into());
+            ui.set_message_link(if has_log { "Open log" } else { "" }.into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
             // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the
             // models window (else the next tick, a second later, tries again)
@@ -2533,7 +2546,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 );
             }
             ui.set_message_is_error(is_error);
-            ui.set_warning(warning.into());
+            show_warning(&ui, &warning);
             ui.set_state_title(title.into());
             ui.set_state_tone(tone);
             let ctx = context_figures(&c, &mut ctx_keep, &hermes.borrow());

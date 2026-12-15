@@ -97,6 +97,47 @@ component SegList inherits VerticalLayout {
     for r in root.rows: SegLine { item: r; }
 }
 
+// One notice under the engine block (docs/design.md, warnings): left-aligned, a short first line in its tone
+// (0 plain, 1 warn, 2 danger), the fix in muted under it, then up to two text actions.
+component Notice inherits VerticalLayout {
+    in property <string> head;
+    in property <string> body;
+    in property <int> tone;
+    in property <string> link;
+    in property <string> link2;
+    callback link-clicked();
+    callback link2-clicked();
+    spacing: 2px;
+    alignment: start;
+    Text {
+        text: root.head;
+        color: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn : Theme.text-2;
+        font-size: Theme.fs-label;
+        wrap: word-wrap;
+    }
+    if root.body != "": Text {
+        text: root.body;
+        color: Theme.muted;
+        font-size: Theme.fs-label;
+        wrap: word-wrap;
+    }
+    if root.link != "" || root.link2 != "": HorizontalLayout {
+        padding-top: 2px;
+        spacing: 14px;
+        alignment: start;
+        if root.link != "": Link {
+            text: root.link;
+            font-weight: 600;
+            color: Theme.text;
+            clicked => { root.link-clicked(); }
+        }
+        if root.link2 != "": Link {
+            text: root.link2;
+            clicked => { root.link2-clicked(); }
+        }
+    }
+}
+
 // A section under the engine block: a 1 px line above it (unless it is the first), 13 px above and below.
 component Section inherits VerticalLayout {
     in property <bool> line: true;
@@ -473,6 +514,7 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     // a message that must be read in full (an error, or a note): word-wrapped under the block, never cut
     in property <string> message;
+    in property <string> message-body;   // the muted line under it (the fix); the message itself is one short line
     in property <bool> message-is-error;
     // under an error: "Open strata-20261215-101500.log" (the failed run's own log)
     in property <string> message-link;
@@ -487,6 +529,7 @@ export component AppWindow inherits Window {
     in property <bool> apps-can-reopen;
     // one warning line (GPU fit, a nearly full context): its own words, in the warn colour
     in property <string> warning;
+    in property <string> warning-body;
     // under the Low-RAM warning: why the engine log says it went slow, and the fix it names (selectable, to copy)
     in property <string> warning-why;
     in property <string> warning-fix;
@@ -889,92 +932,55 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ---- one line each, under the block: the full message, a warning, the update
+            // ---- the notices under the block, each left-aligned: a stop waiting for the reply, the message (an
+            // error or a note), a warning, the update
             if root.message != "" || root.message-link != ""
                 || root.warning != "" || root.warning-why != "" || root.warning-fix != "" || root.update-note != ""
                 || root.pending-line != "": VerticalLayout {
-                padding-top: 10px;
+                padding-top: 12px;
                 padding-bottom: 2px;
-                spacing: 6px;
-                if root.pending-line != "": HorizontalLayout {
-                    spacing: 6px;
-                    alignment: center;
-                    Text {
-                        text: root.pending-line + " ·";
-                        color: Theme.text-2;
+                spacing: 10px;
+                if root.pending-line != "": Notice {
+                    head: root.pending-line;
+                    link: "Cancel";
+                    link-clicked => { root.pending-cancel(); }
+                }
+                if root.message != "" || root.message-link != "": Notice {
+                    head: root.message;
+                    body: root.message-body;
+                    tone: root.message-is-error ? 2 : 0;
+                    link: root.message-link;
+                    link-clicked => { root.open-log(); }
+                }
+                if root.warning != "" || root.warning-why != "" || root.warning-fix != "": VerticalLayout {
+                    spacing: 2px;
+                    Notice {
+                        head: root.warning;
+                        body: root.warning-body;
+                        tone: 1;
+                    }
+                    if root.warning-why != "": Text {
+                        text: root.warning-why;
+                        color: Theme.muted;
                         font-size: Theme.fs-label;
-                        vertical-alignment: center;
-                        max-width: 248px;
-                        overflow: elide;
+                        wrap: word-wrap;
                     }
-                    Link {
-                        text: "Cancel";
-                        font-weight: 600;
-                        color: Theme.text;
-                        clicked => { root.pending-cancel(); }
-                    }
-                }
-                if root.message != "": Text {
-                    text: root.message;
-                    color: root.message-is-error ? Theme.danger : Theme.text-2;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                }
-                if root.message-link != "": HorizontalLayout {
-                    alignment: center;
-                    Link {
-                        text: root.message-link;
-                        font-weight: 600;
-                        color: Theme.text;
-                        clicked => { root.open-log(); }
-                    }
-                }
-                if root.warning != "": Text {
-                    text: root.warning;
-                    color: Theme.warn;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                }
-                if root.warning-why != "": Text {
-                    text: root.warning-why;
-                    color: Theme.text-2;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                }
-                // the fix as text the user can select and copy (Agent Start never edits Strata's config)
-                if root.warning-fix != "": TextInput {
-                    text: root.warning-fix;
-                    read-only: true;
-                    color: Theme.muted;
-                    selection-background-color: Theme.hover;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                }
-                if root.update-note != "": HorizontalLayout {
-                    spacing: 10px;
-                    alignment: center;
-                    Text {
-                        text: root.update-note;
+                    // the fix as text the user can select and copy (Agent Start never edits Strata's config)
+                    if root.warning-fix != "": TextInput {
+                        text: root.warning-fix;
+                        read-only: true;
                         color: Theme.text-2;
+                        selection-background-color: Theme.hover;
                         font-size: Theme.fs-label;
-                        vertical-alignment: center;
-                        wrap: word-wrap;   // a long line (the install question) wraps instead of pushing its links away
-                        max-width: 200px;
+                        wrap: word-wrap;
                     }
-                    if root.update-action != "": Link {
-                        text: root.update-action;
-                        font-weight: 600;
-                        color: Theme.text;
-                        clicked => { root.update-action-clicked(); }
-                    }
-                    if root.update-asking: Link {
-                        text: "Not now";
-                        clicked => { root.update-decline-clicked(); }
-                    }
+                }
+                if root.update-note != "": Notice {
+                    head: root.update-note;
+                    link: root.update-action;
+                    link2: root.update-asking ? "Not now" : "";
+                    link-clicked => { root.update-action-clicked(); }
+                    link2-clicked => { root.update-decline-clicked(); }
                 }
             }
 
@@ -1107,11 +1113,9 @@ export component AppWindow inherits Window {
             }
             if root.serving && (root.pin-decode || root.pin-prompt): Section {
                 line: root.pin-memory || root.pin-vram || (root.ctx-shown && root.pin-context);
-                if root.metrics-down: Text {
-                    text: "Metrics unavailable · the engine does not answer its polls";
-                    color: Theme.muted;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
+                if root.metrics-down: Notice {
+                    head: "Metrics unavailable";
+                    body: "The engine does not answer its polls.";
                 }
                 if root.pin-decode && !root.metrics-down: SpeedRow {
                     label: "Generating"; bars: root.decode; number: root.decode-value; pinned: true;
