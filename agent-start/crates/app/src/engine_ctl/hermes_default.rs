@@ -25,7 +25,8 @@ impl EngineCtl {
             supported: true, // Strata and llama.cpp alike
             destroyed: false,
         };
-        if !self.hermes_default.pref || AliasController::target(&view).is_none() {
+        // one hermes writer at a time: not while the alias update runs (each re-checks when its result arrives)
+        if !self.hermes_default.pref || self.alias.busy || AliasController::target(&view).is_none() {
             return;
         }
         let pc = self.pc.clone();

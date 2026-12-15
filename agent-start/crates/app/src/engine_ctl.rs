@@ -1653,8 +1653,9 @@ impl EngineCtl {
                     self.failed = Some((e, self.load.run_log()));
                 }
                 Ev::Stopped(r) => {
-                    if !r.killed_pids.is_empty() {
-                        self.run_spawn = None; // a process our stop ended never counts as a crash
+                    if r.error.as_deref() != Some("busy") {
+                        // a stop of ours ran (whatever it reports): an exit of that run is never a crash
+                        self.run_spawn = None;
                     }
                     let stop_game = self.last_stop_game.take();
                     let was_pending = std::mem::take(&mut self.pending_retry);
@@ -1941,6 +1942,9 @@ impl EngineCtl {
             destroyed: false,
         };
         let find = || agent_start_core::hermes_alias::find_hermes(&app_env(), &|p| Path::new(p).is_file());
+        if self.hermes_default.busy {
+            return; // one hermes writer at a time: the alias waits for the default model's update
+        }
         let Some(job) = self.alias.check(&view, &find) else { return };
         let tx = self.tx.clone();
         std::thread::Builder::new()

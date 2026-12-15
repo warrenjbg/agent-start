@@ -917,11 +917,24 @@ fn get_value(ctx: &Ctx, exe: &str, key: &str, timeout: f64) -> Result<Option<Str
     }
 }
 
-/// The address is this PC's own (a local server Agent Start may point Hermes at).
-fn local_url(url: &str) -> bool {
-    let u = url.trim().to_ascii_lowercase();
-    ["http://127.0.0.1:", "http://localhost:", "http://127.0.0.1/", "http://localhost/"].iter().any(|p| u.starts_with(p))
+/// The port of an http URL on this PC itself (127.0.0.1 / localhost, compared exactly; no user info), else None.
+/// No port: 80.
+fn local_port(url: &str) -> Option<u16> {
+    let rest = url.trim().strip_prefix("http://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().ok()?),
+        None => (authority, 80),
+    };
+    (host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")).then_some(port)
 }
+
+/// Ports Agent Start's engines serve on (Strata's 8080, llama.cpp's 9931) besides the configured one: a local
+/// server on another port (Ollama, LM Studio, ...) is the user's choice and is left alone.
+pub const ENGINE_PORTS: [u16; 2] = [8080, 9931];
 
 /// Bring Hermes' default model in step with `model` served at `base_url`: three GETs; nothing more runs when all
 /// match; refused when Hermes uses another provider or a server elsewhere; else one SET per differing key, then
@@ -949,8 +962,17 @@ pub fn sync_default(model: &str, base_url: &str, exe: Option<&str>, ctx: &Ctx) -
         let shown = if p.chars().count() <= 40 { p } else { "another" };
         return d_refused(&format!("Hermes uses the {shown} provider, not this PC's server"));
     }
-    if url.is_some_and(|u| !local_url(u)) {
-        return d_refused("Hermes uses a server elsewhere, not this PC's");
+    if provider.is_none() && url.is_none() {
+        // Hermes' own default provider (perhaps a cloud one) is in use: not switched to this PC
+        return d_refused("Hermes is not set up for this PC's server");
+    }
+    let ours = local_port(base_url);
+    match url.map(local_port) {
+        Some(None) => return d_refused("Hermes uses a server elsewhere, not this PC's"),
+        Some(Some(p)) if Some(p) != ours && !ENGINE_PORTS.contains(&p) => {
+            return d_refused(&format!("Hermes uses another local server (port {p})"));
+        }
+        _ => {}
     }
     let wanted = [(DEFAULT_PROVIDER_KEY, PROVIDER), (DEFAULT_URL_KEY, base_url), (DEFAULT_KEY, model)];
     let differing: Vec<(&str, &str)> =
@@ -1370,12 +1392,23 @@ mod default_tests {
     }
 
     #[test]
-    fn an_empty_section_gets_the_local_server() {
+    fn an_unset_provider_and_address_is_left_alone_but_custom_gets_the_local_server() {
         let h = hermes(&[]);
         let r = sync(&h, "m1");
+        assert!(!r.ok && sets(&h).is_empty(), "Hermes' own default provider is not switched: {r:?}");
+        let h = hermes(&[("model.provider", "custom")]);
+        let r = sync(&h, "m1");
         assert!(r.ok && r.changed);
-        let want = ["model.provider=custom", "model.base_url=http://127.0.0.1:8080/v1", "model.default=m1"];
-        assert_eq!(sets(&h), want);
+        assert_eq!(sets(&h), ["model.base_url=http://127.0.0.1:8080/v1", "model.default=m1"]);
+    }
+
+    #[test]
+    fn local_ports_are_read_exactly() {
+        assert_eq!(local_port("http://127.0.0.1:8080/v1"), Some(8080));
+        assert_eq!(local_port("http://LOCALHOST/v1"), Some(80));
+        assert_eq!(local_port("http://127.0.0.1:1@evil.com/v1"), None, "user info");
+        assert_eq!(local_port("http://127.0.0.1.evil.com:8080/v1"), None);
+        assert_eq!(local_port("https://127.0.0.1:8080/v1"), None);
     }
 
     #[test]
@@ -1387,8 +1420,11 @@ mod default_tests {
         let h = hermes(&[("model.provider", "custom"), ("model.base_url", "https://api.example.com/v1")]);
         assert!(!sync(&h, "m1").ok && sets(&h).is_empty());
         let h = hermes(&[("model.provider", "custom"), ("model.base_url", "http://127.0.0.1:9931/v1")]);
-        assert!(sync(&h, "m1").changed, "another local port is brought in step");
+        assert!(sync(&h, "m1").changed, "llama.cpp's port is brought to Strata's");
         assert_eq!(sets(&h), vec!["model.base_url=http://127.0.0.1:8080/v1", "model.default=m1"]);
+        let h = hermes(&[("model.provider", "custom"), ("model.base_url", "http://localhost:11434/v1")]);
+        let r = sync(&h, "m1");
+        assert!(!r.ok && r.note.contains("port 11434") && sets(&h).is_empty(), "Ollama stays: {r:?}");
     }
 
     #[test]
