@@ -1031,12 +1031,14 @@ fn save_path(
             let write = cc.borrow_mut().set_launcher(path, &agent_start_system::launchers::read_launcher);
             if let Some(write) = write {
                 settings_write(ctl, cc, write, Some(engine));
+                applies_next(ctl, cc, path);
             }
         }
         Browse::Program => {
             let write = cc.borrow_mut().set_program(path, &|p| std::path::Path::new(p).is_file());
             if let Some(write) = write {
                 settings_write(ctl, cc, write, Some(engine));
+                applies_next(ctl, cc, path);
             }
         }
         Browse::ModelsFolder => {
@@ -1051,6 +1053,21 @@ fn save_path(
             }
         }
     }
+}
+
+/// A launcher or program saved while the engine runs applies at its next start (main._pending_launcher): Settings
+/// and the serving line say "run-qwen.bat applies next start" until the supervisor is rebuilt.
+fn applies_next(ctl: &Rc<RefCell<EngineCtl>>, cc: &Rc<RefCell<settings_ctl::SettingsCtl>>, path: &str) {
+    let mut c = ctl.borrow_mut();
+    if c.is_idle() || cc.borrow().error {
+        return;
+    }
+    let name = std::path::Path::new(path.trim().trim_matches('"'))
+        .file_name()
+        .map_or_else(|| path.to_string(), |f| f.to_string_lossy().into_owned());
+    let mut s = cc.borrow_mut();
+    s.message = format!("{} · applies next start", s.message.trim_end_matches('.'));
+    c.applies_next = Some(name);
 }
 
 enum SaveErr {
@@ -2206,6 +2223,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     // Strata's slower Low-RAM mode: an amber dot, its name, and the warning line says why
                     None if c.low_ram_line().is_some() => ("Serving", 2, "· Low-RAM mode".to_string()),
+                    // a launcher saved while it runs waits for the next start
+                    None if c.applies_next.is_some() => {
+                        ("Serving", 1, format!("· {} applies next start", short(c.applies_next.as_deref().unwrap_or(""), 28)))
+                    }
                     // the model is idle, but the agent runs a tool and comes back with its result
                     None if c.tool_running().is_some() => {
                         ("Serving", 1, format!("· Agent running {}", short(c.tool_running().unwrap_or_default(), 20)))
@@ -2460,13 +2481,21 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut last: Option<TrayLook> = None;
         let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
         // the model list is read again when config.json changes and at least every LIST_S (new launcher files)
-        let mut list: Option<(Option<std::time::SystemTime>, Instant, Vec<(String, String)>, Option<String>)> = None;
+        type Stamp = (Option<std::time::SystemTime>, Option<std::time::SystemTime>);
+        let mut list: Option<(Stamp, Instant, Vec<(String, String)>, Option<String>)> = None;
+        let mut models_dir: Option<std::path::PathBuf> = None;
         let mut sub_shown = false;
         tray_sync.start(TimerMode::Repeated, Duration::from_millis(250), move || {
             const LIST_S: u64 = 30;
-            let mtime = std::fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+            // config.json changed, or the models folder did (a download finished, a model was deleted: main's
+            // _models_changed), or LIST_S passed: the list is read again
+            let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            let mtime = (modified(&cfg_path), models_dir.as_deref().and_then(modified));
             if list.as_ref().is_none_or(|(m, at, ..)| *m != mtime || at.elapsed().as_secs() >= LIST_S) {
                 let (items, cur) = picker_ctl::tray_list(&cfg_path);
+                models_dir = Some(std::path::PathBuf::from(settings_ctl::models_folder(ctl.borrow().cfg())))
+                    .filter(|p| !p.as_os_str().is_empty());
+                let mtime = (modified(&cfg_path), models_dir.as_deref().and_then(modified));
                 list = Some((mtime, Instant::now(), items, cur));
             }
             let (_, _, items, cur) = list.as_ref().expect("read above");

@@ -362,6 +362,8 @@ pub struct EngineCtl {
     expected_s: f64,
     /// the last start failed: why, and the run's own log (main.show_error's "Open <file>.log")
     pub failed: Option<(String, Option<String>)>,
+    /// a launcher or program saved in Settings while the engine runs: it applies at the next start (the file name)
+    pub applies_next: Option<String>,
     /// while off: what Turn on would close ("2 apps to close · 4.1 GB · Chrome, Discord"), what the engine needs
     /// for its fast mode (MB, Strata's arena), when the last preview ran and whether one runs
     pub preview: Option<String>,
@@ -543,6 +545,7 @@ impl EngineCtl {
             launched_at: None,
             load_reading: false,
             failed: None,
+            applies_next: None,
             preview: None,
             need_mb: None,
             preview_at: None,
@@ -972,6 +975,7 @@ impl EngineCtl {
         self.watch.watchers = None; // ends the old watcher threads
         self.watch_rx = None;
         self.reload_when_idle = false;
+        self.applies_next = None; // the saved launcher / program is the one the new supervisor starts
         self.mgr = None;
         self.setup_error = setup_error;
         self.name = name;
