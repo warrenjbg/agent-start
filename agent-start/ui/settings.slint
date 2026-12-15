@@ -44,6 +44,9 @@ export global SettingsData {
     in-out property <bool> checking;
     in-out property <string> data-folder;
     in-out property <string> api-url;
+    // a newer release was refused (its signature did not verify): its GitHub page can be opened
+    in-out property <bool> unsigned-page;
+    callback open-release-page();
     in-out property <string> message;
     in-out property <bool> message-error;
     // llama.cpp, Advanced: the arguments (split like Windows: spaces separate, "quotes" group) and the port
@@ -451,6 +454,42 @@ component InfoRow inherits HorizontalLayout {
     }
 }
 
+// A value with a Copy link (the API address): copied through a hidden read-only text field, then "Copied".
+component CopyRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    property <bool> copied;
+    spacing: 12px;
+    min-height: 40px;
+    Text { text: root.label; color: Theme.text; font-size: Theme.fs-body; vertical-alignment: center; }
+    Text {
+        text: root.value;
+        color: Theme.muted;
+        font-size: Theme.fs-label;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    if root.value != "": Link {
+        text: root.copied ? "Copied" : "Copy";
+        font-weight: 600;
+        color: Theme.text;
+        clicked => {
+            field.select-all();
+            field.copy();
+            field.clear-selection();
+            root.copied = true;
+        }
+    }
+    field := TextInput {
+        width: 1px;
+        opacity: 0;
+        read-only: true;
+        text: root.value;
+    }
+}
+
 // A sub-page's top line: back, then its title.
 component PageHead inherits HorizontalLayout {
     in property <string> title;
@@ -740,8 +779,18 @@ export component SettingsView inherits Rectangle {
                             clicked => { SettingsData.check-updates(); }
                         }
                     }
+                    if SettingsData.unsigned-page: HorizontalLayout {
+                        alignment: end;
+                        height: 32px;
+                        Link {
+                            text: "Release page";
+                            font-weight: 600;
+                            color: Theme.text;
+                            clicked => { SettingsData.open-release-page(); }
+                        }
+                    }
                     Divider { }
-                    InfoRow { label: "API address"; value: SettingsData.api-url; }
+                    CopyRow { label: "API address"; value: SettingsData.api-url; }
                     InfoRow { label: "Data folder"; value: SettingsData.data-folder; }
                     HorizontalLayout {
                         alignment: start;

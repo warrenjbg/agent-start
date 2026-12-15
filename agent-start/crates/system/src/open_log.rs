@@ -12,6 +12,18 @@ pub fn allowed(path: &Path, data_dir: &Path) -> Option<PathBuf> {
     (is_log && file.is_file() && file.parent() == Some(logs.as_path())).then_some(file)
 }
 
+/// Opens a web page of this app's own GitHub repository in the default browser (update_controller's
+/// open_unsigned_page): only an https URL under `prefix` made of plain URL characters (no spaces, quotes or
+/// backslashes), else nothing happens.
+pub fn open_page(url: &str, prefix: &str) -> bool {
+    let plain = url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/:?#[]@!$&'()*+,;=%".contains(&b))
+        && !url.contains('\'') && !url.contains("..");
+    if !prefix.starts_with("https://") || !url.starts_with(prefix) || !plain {
+        return false;
+    }
+    shell_open(Path::new(url))
+}
+
 /// Opens the log (ShellExecuteW "open"); false when it is not one of this app's logs or Windows refused.
 pub fn open(path: &Path, data_dir: &Path) -> bool {
     let Some(file) = allowed(path, data_dir) else { return false };
@@ -53,5 +65,16 @@ mod tests {
         assert!(allowed(&home.join("logs").join("..").join("logs").join("strata-1.log"), &home).is_some());
         assert!(allowed(&home.join("logs").join("gone.log"), &home).is_none(), "must exist");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn only_pages_of_the_apps_repository() {
+        let p = "https://github.com/warrenjbg/agent-start/";
+        // nothing is opened by the test: every refused URL returns before ShellExecute
+        assert!(!open_page("https://github.com/someone/else/releases/tag/v1", p));
+        assert!(!open_page("https://github.com/warrenjbg/agent-start/../x", p));
+        assert!(!open_page("https://github.com/warrenjbg/agent-start/a b", p));
+        assert!(!open_page("https://github.com/warrenjbg/agent-start/\"&calc", p));
+        assert!(!open_page("file:///C:/x", "file:///"), "https only");
     }
 }

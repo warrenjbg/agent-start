@@ -227,6 +227,12 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     w.set_running_open(true);
     w.set_running(strs(&["chrome.exe", "Code.exe", "Spotify.exe"]));
     shoot(win, &ui, 330, 900, &dir.join(format!("settings-running-{t}.bmp")));
+    // updates: a newer release was refused as unsigned; its page can be opened
+    w.set_running_open(false);
+    w.set_page(4);
+    w.set_update_text("v1.10.0 is not signed · not installed".into());
+    w.set_unsigned_page(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("settings-unsigned-{t}.bmp")));
 }
 
 fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {

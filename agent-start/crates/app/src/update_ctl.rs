@@ -390,6 +390,13 @@ impl UpdateCtl {
         self.sched.note().unwrap_or_default()
     }
 
+    /// The GitHub page of a release that was refused because its signature did not verify (open_unsigned_page):
+    /// only a page of this app's own repository.
+    pub fn unsigned_page(&self) -> Option<String> {
+        let page = &self.sched.unsigned.as_ref()?.page_url;
+        page.starts_with(&release_prefix()).then(|| page.clone())
+    }
+
     /// Settings > About's text: the install path's, else the "Check for updates" answer.
     pub fn about_text(&self) -> String {
         if self.install_text.is_empty() { self.manual_text.clone() } else { self.install_text.clone() }
@@ -815,4 +822,9 @@ mod tests {
         assert_eq!(*calls.borrow(), 0, "from the workspace: never");
         assert_eq!(src.manual_text, "Only the installed app checks for updates");
     }
+}
+
+/// Where this app's own release pages are.
+pub fn release_prefix() -> String {
+    format!("https://github.com/{}/", agent_start_core::updater::REPO)
 }

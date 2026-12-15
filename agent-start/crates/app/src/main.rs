@@ -1004,6 +1004,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_data_folder(agent_start_system::engine_sys::data_dir().display().to_string().into());
     let api = ctl.cfg().get("endpoint_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
     w.set_api_url(api.into());
+    w.set_unsigned_page(u.unsigned_page().is_some());
 }
 
 /// Would this config launch? The engine's own plan_launch (path and argument rules; nothing is run).
@@ -1206,6 +1207,14 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
     {
         let hooks = hooks.clone();
         w.on_open_history(move || (hooks.open_history)());
+    }
+    {
+        let hooks = hooks.clone();
+        w.on_open_release_page(move || {
+            if let Some(page) = hooks.updates.borrow().unsigned_page() {
+                agent_start_system::open_log::open_page(&page, &update_ctl::release_prefix());
+            }
+        });
     }
     // the dialog's and the scan's answers, and the update check's, are taken on the UI thread
     let timer = Timer::default();
