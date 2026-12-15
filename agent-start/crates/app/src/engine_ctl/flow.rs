@@ -36,7 +36,9 @@ pub enum Busy {
     Keep,
 }
 
-/// One line for what the model is doing (busy_dialog.describe).
+/// One line for what the model is doing (busy_dialog.describe). The window's busy question no longer shows it (the
+/// status line above says the same); the tests still read it to follow what the model is doing.
+#[cfg(test)]
 pub fn describe(act: Option<&agent_start_core::metrics_store::Activity>, tool: Option<&str>, name: &str) -> String {
     if let Some(tool) = tool.filter(|_| act.is_none()) {
         return format!("Agent is running {}", agent_start_core::text_util::short(tool, 24));
@@ -73,7 +75,8 @@ impl EngineCtl {
             && (self.metrics.activity().is_some() || self.tool_wait.is_some())
     }
 
-    /// The busy question's activity line (it follows the model while the question is open).
+    /// The busy question's activity line (it follows the model while the question is open); tests only.
+    #[cfg(test)]
     pub fn busy_line(&self) -> String {
         let act = self.metrics.activity();
         describe(act.as_ref(), self.tool_wait.as_ref().map(|t| t.0.as_str()), &self.name)
