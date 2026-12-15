@@ -284,6 +284,8 @@ pub struct EngineCtl {
     launched_at: Option<Instant>,
     load_reading: bool,
     expected_s: f64,
+    /// the last start failed: why, and the run's own log (main.show_error's "Open <file>.log")
+    pub failed: Option<(String, Option<String>)>,
     tx: Sender<Ev>,
     rx: Receiver<Ev>,
     /// clicks on this run's toasts (their buttons, or the toast itself), from Windows' threads
@@ -454,6 +456,7 @@ impl EngineCtl {
             load: Default::default(),
             launched_at: None,
             load_reading: false,
+            failed: None,
             expected_s: saved.get("last_cold_load_s").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
             tx,
             rx,
@@ -517,6 +520,7 @@ impl EngineCtl {
     fn begin_turn_on(&mut self) {
         self.ui = Ui::Preparing;
         self.note = None;
+        self.failed = None;
         self.new_start();
         let me = self.worker_view();
         std::thread::spawn(move || {
@@ -1274,7 +1278,8 @@ impl EngineCtl {
                 }
                 Ev::StartFailed(e) => {
                     self.ui = Ui::Idle;
-                    self.note = Some(e);
+                    self.note = None;
+                    self.failed = Some((e, self.load.run_log()));
                 }
                 Ev::Stopped(r) => {
                     let stop_game = self.last_stop_game.take();

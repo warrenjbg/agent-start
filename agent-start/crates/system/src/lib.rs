@@ -12,6 +12,7 @@ pub mod llama_finder;
 pub mod model_files;
 pub mod host;
 pub mod nvml;
+pub mod open_log;
 pub mod proc_table;
 pub mod scan;
 pub mod session;

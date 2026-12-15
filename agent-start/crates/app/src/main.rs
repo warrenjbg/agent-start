@@ -1880,6 +1880,18 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         }
     });
+    ui.on_open_log({
+        let ctl = ctl.clone();
+        move || {
+            let log = ctl.borrow().failed.as_ref().and_then(|f| f.1.clone());
+            if let Some(p) = log {
+                let home = agent_start_system::engine_sys::data_dir();
+                if !agent_start_system::open_log::open(std::path::Path::new(&p), &home) {
+                    ctl.borrow_mut().note = Some(format!("Could not open {p}"));
+                }
+            }
+        }
+    });
     ui.on_pending_cancel({
         let ctl = ctl.clone();
         move || ctl.borrow_mut().cancel_pending_stop()
@@ -2190,12 +2202,19 @@ fn main() -> Result<(), slint::PlatformError> {
                 (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
                 ("This build cannot apply the context / vision choice saved for this model yet · start it from the \
                   Python app, or clear the choice in Settings".to_string(), true)
+            } else if let Some((why, _)) = c.failed.as_ref().filter(|_| c.ui == Ui::Idle) {
+                (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
+                (why.clone(), true)
             } else if let Some(n) = &c.note {
                 (n.clone(), false)
             } else {
                 (String::new(), false)
             };
             ui.set_message(message.into());
+            // a failed start: its own log opens from the line under it
+            let log_name = c.failed.as_ref().filter(|_| c.ui == Ui::Idle).and_then(|f| f.1.as_deref())
+                .and_then(|p| std::path::Path::new(p).file_name()).map(|f| f.to_string_lossy().into_owned());
+            ui.set_message_link(log_name.map(|f| format!("Open {f}")).unwrap_or_default().into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
             // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the
             // models window (else the next tick, a second later, tries again)

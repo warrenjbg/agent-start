@@ -84,6 +84,11 @@ impl LoadWatch {
         }
     }
 
+    /// The run's own log, as the supervisor named it.
+    pub fn run_log(&self) -> Option<String> {
+        self.shared.lock().unwrap().run_log.clone()
+    }
+
     /// The engine log's verdict so far (None: unknown, or the engine has none).
     pub fn report(&self) -> Option<EngineLoad> {
         self.shared.lock().unwrap().report.clone().or_else(|| self.report.clone())

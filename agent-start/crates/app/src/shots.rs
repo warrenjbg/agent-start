@@ -452,6 +452,11 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
                     launcher again in Settings".into());
     ui.set_message_is_error(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-error-{t}.bmp")));
+    // a failed start: its log opens from the line under the message
+    ui.set_message("llama-server.exe ended (exit code 1) · error loading model: tensor 'blk.0' has wrong shape".into());
+    ui.set_message_link("Open llama-20261215-101500.log".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-failed-{t}.bmp")));
+    ui.set_message_link("".into());
     ui.set_message("".into());
     // closing apps before a start
     ui.set_state_title("Preparing".into());

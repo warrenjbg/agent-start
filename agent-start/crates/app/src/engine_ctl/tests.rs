@@ -678,13 +678,21 @@ fn unticked_apps_are_not_closed_and_skip_starts_without_closing() {
 }
 
 #[test]
-fn a_failed_start_goes_back_to_off_with_its_reason() {
+fn a_failed_start_goes_back_to_off_with_its_reason_and_its_log() {
     let (mut c, pc, _h) = ctl(None);
     c.toggle();
     pump(&mut c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
+    // the supervisor names the run's own log while it starts
+    let status = Status { state: Phase::Starting, pid: None, model_id: None, adopted: false,
+                          log_path: Some(r"C:\data\logs\llama-1.log".into()), loaded: None };
+    c.tx.send(Ev::Status { status, engine_mb: None }).unwrap();
     pc.sup().fire_failed("llama-server.exe ended (exit code 1)");
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
-    assert_eq!(c.note.as_deref(), Some("llama-server.exe ended (exit code 1)"));
+    let (why, log) = c.failed.clone().expect("the failure is shown");
+    assert_eq!(why, "llama-server.exe ended (exit code 1)");
+    assert_eq!(log.as_deref(), Some(r"C:\data\logs\llama-1.log"), "its log can be opened");
+    c.toggle();
+    assert!(c.failed.is_none(), "a new start clears it");
 }
 
 #[test]
