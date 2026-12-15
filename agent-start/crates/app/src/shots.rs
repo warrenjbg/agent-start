@@ -604,8 +604,8 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6 GB".into());
     // the Apps section: only the preview row
-    ui.set_apps_close_names("Google Chrome, Discord +1 more".into());
-    ui.set_apps_close_gb("4.1 GB".into());
+    ui.set_apps_close_names("Steam, Spotify".into());
+    ui.set_apps_close_gb("1.7 GB".into());
     ui.set_need_tick(0.66);
     ui.set_need_line("Model needs ~10 GB".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
@@ -637,7 +637,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
                     process ended (code 3221225477)".into());
     ui.set_message_link("Open strata-20261216-101500.log".into());
     ui.set_main_label("Restart".into());
-    ui.set_apps_closed_text("Brave, Discord".into());
+    ui.set_apps_closed_text("Brave, Discord were closed last time".into());
     ui.set_apps_can_reopen(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-crashed-{t}.bmp")));
     ui.set_apps_closed_text("".into());
@@ -650,7 +650,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_status_detail("· Strata".into());
     // the Apps section: only the reopen row (what the last turn-off closed and freed), then both rows, then a
     // reopen running (its progress, no button)
-    ui.set_apps_closed_text("Brave · freed 3.6 GB".into());
+    ui.set_apps_closed_text("Brave was closed last time".into());
     ui.set_apps_can_reopen(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-reopen-{t}.bmp")));
     ui.set_apps_close_names("Cyberpunk2077".into());

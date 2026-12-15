@@ -449,10 +449,8 @@ pub struct EngineCtl {
     /// the fit badge: the models' needs as read (one short-lived worker) and what the apps that could close hold
     pub fits: crate::fit_read::FitCache,
     pub closable_mb: Option<f64>,
-    /// the Apps section while off: what Turn on would close (names, MB), what the last turn-off freed (MB), and the
-    /// reopen's progress line while it runs
+    /// while off: what Turn on would close (names, MB), and the reopen's progress line while it runs
     pub preview_apps: Option<(String, f64)>,
-    pub last_freed_mb: Option<f64>,
     reopen_progress: Option<String>,
     /// a launcher or program saved in Settings while the engine runs: it applies at the next start (the file name)
     pub applies_next: Option<String>,
@@ -656,7 +654,6 @@ impl EngineCtl {
             fits: Default::default(),
             closable_mb: None,
             preview_apps: None,
-            last_freed_mb: None,
             reopen_progress: None,
             applies_next: None,
             preview: None,
@@ -916,8 +913,9 @@ impl EngineCtl {
         })
     }
 
-    /// The Apps section's "Closed last time" row while off: (text, Reopen button shown). The apps the Reopen offer
-    /// would start ("Brave · freed 3.6 GB"), or the reopen's progress while it runs; None: nothing to say.
+    /// The "closed last time" card while off: (text, Reopen button shown). The apps the Reopen offer would start
+    /// ("Brave was closed last time"), or the reopen's progress while it runs; None: nothing to say. No size: what
+    /// the turn-off freed is the engine's memory, not these apps'.
     pub fn closed_row(&self) -> Option<(String, bool)> {
         if self.ui != Ui::Idle || self.exit_pending {
             return None;
@@ -929,8 +927,8 @@ impl EngineCtl {
         let host = self.pc.host();
         let (auto, manual, _) = classify(&self.records, host.as_ref());
         let names = names_row(auto.iter().chain(manual.iter()).map(|r| r.name.strip_suffix(".exe").unwrap_or(&r.name)));
-        let freed = self.last_freed_mb.map(|mb| format!(" · freed {:.1} GB", mb / 1024.0)).unwrap_or_default();
-        Some((format!("{names}{freed}"), true))
+        let verb = if auto.len() + manual.len() == 1 { "was" } else { "were" };
+        Some((format!("{names} {verb} closed last time"), true))
     }
 
     /// The offer was clicked: exactly these apps start again, games included (the user asked), one per second.
@@ -1684,7 +1682,6 @@ impl EngineCtl {
                         self.engine_mb = 0.0;
                         let freed = r.ram_freed_mb / 1024.0;
                         self.note = (r.ram_freed_mb >= 100.0).then(|| format!("Freed {freed:.1} GB"));
-                        self.last_freed_mb = (r.ram_freed_mb >= 100.0).then_some(r.ram_freed_mb);
                         if let Some((write, label)) = switch {
                             // a model switch: the closed apps stay closed, the new model starts (main._switch_start)
                             if self.write_config(&write, &label) {
@@ -1976,7 +1973,6 @@ impl EngineCtl {
         // a start discards the apps kept closed by a game / idle stop (Python: the Reopen offer goes), and a reopen
         // still running stops: the apps it has not started yet would take the memory back from the engine
         self.records.clear();
-        self.last_freed_mb = None;
         self.reopen_stop.store(true, Ordering::SeqCst);
     }
 

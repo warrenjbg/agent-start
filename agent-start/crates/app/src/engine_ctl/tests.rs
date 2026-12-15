@@ -1781,7 +1781,7 @@ fn the_apps_section_rows_while_off() {
     c.toggle();
     pc.sup().fire_stopped(released(3686.4));
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
-    assert_eq!(c.closed_row(), Some(("Editor · freed 3.6 GB".to_string(), true)));
+    assert_eq!(c.closed_row(), Some(("Editor was closed last time".to_string(), true)), "no size: the 3.6 GB was the engine's");
     c.reopen_now();
     pump(&mut c, "reopened", |c| c.reopening == 0);
     assert_eq!(c.closed_row(), None, "nothing left closed: the row goes");
