@@ -736,16 +736,24 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                         }
                     }
-                    // the one main action: Turn on (accent) / Turn off (neutral, red power icon) / Cancel (neutral)
+                    // the one main action: Turn on (accent) / Turn off (neutral, red power icon) / Cancel (neutral);
+                    // while the close-apps list is open: Start without closing (its Cancel is under the list)
                     Button {
                         h: Theme.button-height;
                         kind: root.busy || root.serving ? 1 : 0;
                         enabled: !root.stopping;
-                        label: root.stopping ? "Stopping…" : root.main-label != "" ? root.main-label
+                        label: root.stopping ? "Stopping…" : root.sweep-open ? "Start without closing"
+                            : root.main-label != "" ? root.main-label
                             : root.busy ? "Cancel" : root.serving ? "Turn off" : "Turn on";
                         icon: root.busy || root.stopping || (root.main-label != "" && !root.serving) ? "" : Theme.i-power;
                         icon-color: root.serving ? Theme.danger : Theme.on-accent;
-                        clicked => { root.toggle-engine(); }
+                        clicked => {
+                            if root.sweep-open {
+                                root.sweep-skip();
+                            } else {
+                                root.toggle-engine();
+                            }
+                        }
                     }
                     // while off: what Turn on would close first, quietly, and "Change" to open that list now (it
                     // opens the same "Free up RAM first?" list Turn on does: nothing closes until it is confirmed)
@@ -1070,8 +1078,8 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { height: 8px; }
                 Button {
-                    label: "Start without closing";
-                    clicked => { root.sweep-skip(); }
+                    label: "Cancel";
+                    clicked => { root.sweep-cancel(); }
                 }
             }
 
