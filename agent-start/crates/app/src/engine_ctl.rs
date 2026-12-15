@@ -508,6 +508,10 @@ impl EngineCtl {
         if self.reload_blocked().is_some() {
             return false;
         }
+        self.drain_watch(); // a "that app closed" already reported by the old threads is handled, not dropped
+        if self.reload_blocked().is_some() {
+            return false; // that report turned the engine back on: the rebuild waits until it is off again
+        }
         let home = data_dir();
         let (mgr, setup_error, name, cfg) = build_engine(&home);
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -582,7 +586,10 @@ impl EngineCtl {
         });
         match res {
             Ok(_) => {
-                self.reload();
+                if !self.reload() {
+                    self.reload_when_idle = true; // the port was taken between the check and now: retried
+                    self.reload_retry_at = Some(Instant::now());
+                }
                 self.note = Some(format!("Model set to {label}"));
                 true
             }
@@ -782,7 +789,17 @@ impl EngineCtl {
                     if std::mem::take(&mut self.keep_records) {
                         // a model switch: the old model's closed apps stay listed (each exe once)
                         for r in res.records {
-                            if !self.records.iter().any(|k| k.exe.eq_ignore_ascii_case(&r.exe)) {
+                            // one app once: by exe, else its app id, else its name (Python's key)
+                            let key = |x: &agent_start_core::sweep::LaunchRecord| {
+                                if !x.exe.is_empty() {
+                                    x.exe.to_lowercase()
+                                } else if let Some(a) = x.aumid.as_ref().filter(|a| !a.is_empty()) {
+                                    a.to_lowercase()
+                                } else {
+                                    x.name.to_lowercase()
+                                }
+                            };
+                            if !self.records.iter().any(|k| key(k) == key(&r)) {
                                 self.records.push(r);
                             }
                         }
