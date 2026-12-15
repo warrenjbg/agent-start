@@ -1,6 +1,6 @@
-// Settings, as Windows Settings lays it out: a start page (the two everyday switches, then one row per sub-page
-// with a one-line summary) and four sub-pages (when other apps need the PC, protected apps, the engine, updates and
-// about). All behaviour lives in Rust (app::settings_ctl, engine_ctl, update_ctl); this file only draws and
+// Settings, as Windows Settings lays it out: a start page (the everyday things, then one row per sub-page with a
+// one-line summary) and five sub-pages (turning on, with its protected apps list; automatic actions; the engine;
+// Hermes; updates and about). All behaviour lives in Rust (app::settings_ctl, engine_ctl, update_ctl); this file only draws and
 // forwards. Everything is saved on change - a choice or a switch at once, a text field when Enter is pressed or the
 // field is left - through the same checks as before (paths, arguments, port); a refusal shows its reason under the
 // field, a save a small "Saved". Its figures and callbacks are the SettingsData global.
@@ -63,10 +63,13 @@ export global SettingsData {
     in-out property <string> last-field;
     // a change was just made: "Saved" shows for a moment (unless it was refused)
     in-out property <bool> saved-flash;
-    // 0 the start page, 1 when other apps need the PC, 2 protected apps, 3 the engine, 4 updates and about
+    // 0 the start page, 1 turning on, 2 automatic actions, 3 the engine, 4 Hermes, 5 updates and about,
+    // 6 protected apps (a page of turning on)
     in-out property <int> page;
-    // the start page's one-line summaries
+    // the start page's one-line summaries (sum-protected is also the Protected apps row's on Turning on)
+    in-out property <string> sum-turning-on;
     in-out property <string> sum-behaviour;
+    in-out property <string> sum-hermes;
     in-out property <string> sum-protected;
     in-out property <string> sum-engine;
     in-out property <string> sum-about;
@@ -316,6 +319,33 @@ component PageRow inherits Rectangle {
     }
 }
 
+// A sub-page row that opens a page of its own: label, a muted summary under it, a chevron.
+component NavRow inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> line: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.hint;
+    accessible-action-default => { root.clicked(); }
+    Row {
+        label: root.label;
+        hint: root.hint;
+        line: root.line;
+        Text {
+            text: Theme.i-chevron-right;
+            font-family: Theme.icon-font;
+            font-size: 10px;
+            color: ta.has-hover ? Theme.text : Theme.muted;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // A text field saved on Enter or when it is left (only if it was edited); Browse… beside it when asked.
 component SavedField inherits VerticalLayout {
     in property <string> label;
@@ -515,6 +545,8 @@ component CopyRow inherits HorizontalLayout {
 // A sub-page's top line: back, then its title.
 component PageHead inherits HorizontalLayout {
     in property <string> title;
+    // the page Back returns to
+    in property <int> back: 0;
     spacing: 4px;
     height: 40px;
     Rectangle {
@@ -525,7 +557,7 @@ component PageHead inherits HorizontalLayout {
         background: bt.pressed ? Theme.press : bt.has-hover ? Theme.hover : transparent;
         accessible-role: button;
         accessible-label: "Back";
-        accessible-action-default => { SettingsData.page = 0; }
+        accessible-action-default => { SettingsData.page = root.back; }
         Text {
             text: "\u{E76B}";
             font-family: Theme.icon-font;
@@ -534,7 +566,7 @@ component PageHead inherits HorizontalLayout {
         }
         bt := TouchArea {
             mouse-cursor: pointer;
-            clicked => { SettingsData.page = 0; }
+            clicked => { SettingsData.page = root.back; }
         }
     }
     Text {
@@ -566,7 +598,7 @@ export component SettingsView inherits Rectangle {
                 spacing: 0px;
                 alignment: start;
 
-                // ---- the start page
+                // ---- the start page: the everyday switches, then one row per sub-page
                 if SettingsData.page == 0: VerticalLayout {
                     Group {
                         name: "General";
@@ -584,19 +616,25 @@ export component SettingsView inherits Rectangle {
                             checked: SettingsData.tray;
                             toggled(on) => { SettingsData.tray-toggled(on); }
                         }
+                        SwitchRow {
+                            label: "Tell me when a reply finishes";
+                            hint: "For replies over 20 s while the window is hidden";
+                            checked: SettingsData.reply-toast;
+                            toggled(on) => { SettingsData.reply-toast-toggled(on); }
+                        }
                     }
                     Rectangle { height: 8px; }
                     Divider { }
                     Group {
                         name: "More settings";
                         PageRow {
-                            title: "When other apps need the PC";
-                            summary: SettingsData.sum-behaviour;
+                            title: "Turning on";
+                            summary: SettingsData.sum-turning-on;
                             clicked => { SettingsData.page = 1; }
                         }
                         PageRow {
-                            title: "Protected apps";
-                            summary: SettingsData.sum-protected;
+                            title: "Automatic actions";
+                            summary: SettingsData.sum-behaviour;
                             clicked => { SettingsData.page = 2; }
                         }
                         PageRow {
@@ -605,16 +643,50 @@ export component SettingsView inherits Rectangle {
                             clicked => { SettingsData.page = 3; }
                         }
                         PageRow {
+                            title: "Hermes";
+                            summary: SettingsData.sum-hermes;
+                            clicked => { SettingsData.page = 4; }
+                        }
+                        PageRow {
                             title: "Updates and about";
                             summary: SettingsData.sum-about;
-                            clicked => { SettingsData.page = 4; }
+                            clicked => { SettingsData.page = 5; }
                         }
                     }
                 }
 
-                // ---- when other apps need the PC (and the programs that are not games)
+                // ---- turning on: closing apps first, the apps never closed, after a turn off or a crash
                 if SettingsData.page == 1: VerticalLayout {
-                    PageHead { title: "When other apps need the PC"; }
+                    PageHead { title: "Turning on"; }
+                    // the switch says "ask"; the saved setting (skip_sweep_when_fits) says "skip": the opposite
+                    SwitchRow {
+                        line: false;
+                        label: "Ask which apps to close before starting";
+                        hint: "Skipped when the model clearly fits";
+                        checked: !SettingsData.skip-sweep;
+                        toggled(on) => { SettingsData.skip-sweep-toggled(!on); }
+                    }
+                    NavRow {
+                        label: "Protected apps";
+                        hint: SettingsData.sum-protected;
+                        clicked => { SettingsData.page = 6; }
+                    }
+                    SwitchRow {
+                        label: "Reopen closed apps after turning off";
+                        checked: SettingsData.reopen-after;
+                        toggled(on) => { SettingsData.reopen-toggled(on); }
+                    }
+                    SwitchRow {
+                        label: "Restart after a crash";
+                        hint: "Once, when the engine stops unexpectedly";
+                        checked: SettingsData.crash-restart;
+                        toggled(on) => { SettingsData.crash-restart-toggled(on); }
+                    }
+                }
+
+                // ---- automatic actions: games, low memory, idle (and the programs that are not games)
+                if SettingsData.page == 2: VerticalLayout {
+                    PageHead { title: "Automatic actions"; }
                     for c[i] in SettingsData.choices: Choice {
                         line: i > 0;
                         label: c.label;
@@ -623,30 +695,6 @@ export component SettingsView inherits Rectangle {
                         enabled: c.enabled;
                         hint: c.hint;
                         chosen(k) => { SettingsData.choice(i, k); }
-                    }
-                    SwitchRow {
-                        label: "Reopen closed apps";
-                        hint: "Start the closed apps again after turning off";
-                        checked: SettingsData.reopen-after;
-                        toggled(on) => { SettingsData.reopen-toggled(on); }
-                    }
-                    SwitchRow {
-                        label: "Skip choosing apps when the model fits";
-                        hint: "Turn on starts at once when there is room for it";
-                        checked: SettingsData.skip-sweep;
-                        toggled(on) => { SettingsData.skip-sweep-toggled(on); }
-                    }
-                    SwitchRow {
-                        label: "Restart after a crash";
-                        hint: "Once, when the engine stops unexpectedly";
-                        checked: SettingsData.crash-restart;
-                        toggled(on) => { SettingsData.crash-restart-toggled(on); }
-                    }
-                    SwitchRow {
-                        label: "Tell me when a reply finishes";
-                        hint: "For replies over 20 s while the window is hidden";
-                        checked: SettingsData.reply-toast;
-                        toggled(on) => { SettingsData.reply-toast-toggled(on); }
                     }
                     Divider { }
                     Group {
@@ -667,9 +715,9 @@ export component SettingsView inherits Rectangle {
                     }
                 }
 
-                // ---- protected apps
-                if SettingsData.page == 2: VerticalLayout {
-                    PageHead { title: "Protected apps"; }
+                // ---- protected apps (opened from Turning on)
+                if SettingsData.page == 6: VerticalLayout {
+                    PageHead { title: "Protected apps"; back: 1; }
                     Text {
                         text: "Never offered for closing to make room for the engine.";
                         color: Theme.muted;
@@ -785,7 +833,13 @@ export component SettingsView inherits Rectangle {
                         placeholder: "-m model.gguf --port 9931";
                         save(t) => { SettingsData.save-args(t); }
                     }
+                }
+
+                // ---- Hermes: its default model, its context breakdown, its alias
+                if SettingsData.page == 4: VerticalLayout {
+                    PageHead { title: "Hermes"; }
                     SwitchRow {
+                        line: false;
                         label: "Keep Hermes' default model in step";
                         hint: "Hermes asks for the model that is running (only while it uses this PC's server)";
                         checked: SettingsData.hermes-default;
@@ -806,7 +860,7 @@ export component SettingsView inherits Rectangle {
                 }
 
                 // ---- updates and about
-                if SettingsData.page == 4: VerticalLayout {
+                if SettingsData.page == 5: VerticalLayout {
                     PageHead { title: "Updates and about"; }
                     SwitchRow {
                         line: false;

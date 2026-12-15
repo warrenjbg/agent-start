@@ -198,16 +198,50 @@ pub fn behaviour_rows(b: &Behaviour) -> Vec<(&'static str, &'static str, Vec<Str
     let resume: Vec<String> = RESUME_ACTIONS.iter().map(|a| resume_label(a, &b.engine)).collect();
     let pos = |list: &[&str], a: &str| list.iter().position(|x| *x == a).unwrap_or(0);
     vec![
-        ("games", "A game starts", game.clone(), pos(&GAME_ACTIONS, b.game_action)),
-        ("memory", "Memory runs low", game, pos(&GAME_ACTIONS, b.memory_action)),
-        ("resume", "That app closes", resume, pos(&RESUME_ACTIONS, b.resume_action)),
+        ("games", "When a game starts", game.clone(), pos(&GAME_ACTIONS, b.game_action)),
+        ("memory", "When memory runs low", game, pos(&GAME_ACTIONS, b.memory_action)),
+        ("resume", "When that app closes", resume, pos(&RESUME_ACTIONS, b.resume_action)),
         (
             "idle",
-            "Idle with no requests",
+            "When idle with no requests",
             idle_watch::labels(),
             idle_watch::CHOICES_MIN.iter().position(|m| *m == b.idle_minutes).unwrap_or(0),
         ),
     ]
+}
+
+/// The start page's summary of Turning on: when it asks which apps to close (state.json skip_sweep_when_fits).
+pub fn turning_on_summary(skip_when_fits: bool) -> &'static str {
+    if skip_when_fits { "Asks which apps to close if it may not fit" } else { "Always asks which apps to close" }
+}
+
+/// The Protected apps row's summary.
+pub fn protected_summary(n: usize) -> String {
+    match n {
+        0 => "None yet".to_string(),
+        1 => "1 app never closed".to_string(),
+        n => format!("{n} apps never closed"),
+    }
+}
+
+/// The start page's summary of Hermes: what is kept in step or shown (the alias only where the engine has one).
+pub fn hermes_summary(default_model: bool, context: bool, alias: Option<bool>) -> String {
+    let mut on: Vec<&str> = Vec::new();
+    if default_model {
+        on.push("default model");
+    }
+    if context {
+        on.push("context breakdown");
+    }
+    if alias == Some(true) {
+        on.push("alias");
+    }
+    if on.is_empty() {
+        return "All off".to_string();
+    }
+    let text = on.join(" · ");
+    let mut c = text.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// The value engine_ctl.set_choice takes for row `key`'s entry `i`.
@@ -587,6 +621,18 @@ mod tests {
     }
 
     #[test]
+    fn start_page_summaries() {
+        assert_eq!(turning_on_summary(true), "Asks which apps to close if it may not fit");
+        assert_eq!(turning_on_summary(false), "Always asks which apps to close");
+        assert_eq!(protected_summary(0), "None yet");
+        assert_eq!(protected_summary(1), "1 app never closed");
+        assert_eq!(protected_summary(3), "3 apps never closed");
+        assert_eq!(hermes_summary(true, true, None), "Default model · context breakdown");
+        assert_eq!(hermes_summary(false, true, Some(true)), "Context breakdown · alias");
+        assert_eq!(hermes_summary(false, false, Some(false)), "All off");
+    }
+
+    #[test]
     fn behaviour_rows_and_values() {
         let b = Behaviour {
             game_action: "ask",
@@ -601,6 +647,9 @@ mod tests {
         };
         let rows = behaviour_rows(&b);
         assert_eq!(rows.iter().map(|r| r.3).collect::<Vec<_>>(), vec![1, 2, 1, 2]);
+        let labels: Vec<&str> = rows.iter().map(|r| r.1).collect();
+        assert_eq!(labels, ["When a game starts", "When memory runs low", "When that app closes",
+            "When idle with no requests"]);
         assert_eq!(choice_value("idle", 2).as_deref(), Some("30"));
         assert_eq!(choice_value("games", 2).as_deref(), Some("none"));
         assert_eq!(choice_value("resume", 9), None);

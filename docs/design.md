@@ -123,11 +123,13 @@ Requests, Served); the bar chart (newest bar in the accent, the hovered day ligh
 page: requests, tokens in, speed, time served, GPU energy, tokens per Wh, its models as rows, and the "kept on this
 PC / GPU energy is the whole card" note at the bottom of that page only.
 
-**Settings** is a start page plus sub-pages, as Windows Settings: "General" with the two everyday switches (Start
-with Windows, Keep running in the tray), then "More settings": four rows, each with a muted one-line summary and a
-chevron - When other apps need the PC (the four choices, reopen closed apps, and the programs that are not games),
-Protected apps (a list with a remove × per row, "Add an app", "Add a running app"), Engine (paths, models folder,
-port, arguments, the Hermes alias; inline validation), Updates and about. Sub-page rows are short: label left, a
+**Settings** is a start page plus sub-pages, as Windows Settings: "General" with the everyday things (Start
+with Windows, Keep running in the tray, Tell me when a reply finishes), then "More settings": five rows, each
+with a muted one-line summary and a chevron - Turning on (ask which apps to close, Protected apps as a page of its
+own with a remove × per row, "Add an app", "Add a running app", reopen closed apps, restart after a crash),
+Automatic actions (when a game starts, memory runs low, that app closes, idle; the programs that are not games),
+Engine (paths, models folder, port, arguments; inline validation), Hermes (default model, context breakdown, the
+alias), Updates and about. Sub-page rows are short: label left, a
 plain-text selector (the value and a chevron; its choices open as a list under the row) or a switch right; a
 switch's description is a muted second line under its label. Everything saves on change with a small "Saved" line;
 a refusal shows under its field. Destructive actions ask in place.

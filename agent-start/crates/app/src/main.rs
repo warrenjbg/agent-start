@@ -1044,12 +1044,14 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
         behaviour.iter().find(|r| r.0 == key).and_then(|r| r.2.get(r.3)).map(|c| c.to_lowercase()).unwrap_or_default()
     };
     w.set_sum_behaviour(format!("Games: {} · memory: {}", pick("games"), pick("memory")).into());
-    w.set_sum_protected(
-        match c.protected.len() {
-            0 => "None yet".to_string(),
-            1 => "1 app never closed".to_string(),
-            n => format!("{n} apps never closed"),
-        }
+    w.set_sum_turning_on(settings_ctl::turning_on_summary(ctl.skip_sweep_fits).into());
+    w.set_sum_protected(settings_ctl::protected_summary(c.protected.len()).into());
+    w.set_sum_hermes(
+        settings_ctl::hermes_summary(
+            ctl.hermes_default.pref,
+            hooks.hermes.borrow().on,
+            b.alias_supported.then_some(b.alias),
+        )
         .into(),
     );
     let file = |p: &str| std::path::Path::new(p).file_name().map(|f| f.to_string_lossy().into_owned());

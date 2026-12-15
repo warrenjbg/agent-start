@@ -241,10 +241,10 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         };
     let act = ["Turn llama.cpp off", "Ask", "Do nothing"];
     w.set_choices(ModelRc::new(VecModel::from(vec![
-        row("A game starts", &act, 0),
-        row("Memory runs low", &act, 1),
-        row("That app closes", &["Ask", "Turn llama.cpp on", "Do nothing"], 0),
-        row("Idle with no requests", &["Keep running", "15 min", "30 min", "1 hour", "2 hours"], 2),
+        row("When a game starts", &act, 0),
+        row("When memory runs low", &act, 1),
+        row("When that app closes", &["Ask", "Turn llama.cpp on", "Do nothing"], 0),
+        row("When idle with no requests", &["Keep running", "15 min", "30 min", "1 hour", "2 hours"], 2),
     ])));
     w.set_reopen_after(true);
     w.set_skip_sweep(true);
@@ -271,14 +271,17 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     w.set_update_text("Up to date · v1.9.0".into());
     w.set_api_url("http://127.0.0.1:9931/v1".into());
     w.set_data_folder(r"C:\…\Roaming\AgentStart".into());
+    w.set_sum_turning_on("Asks which apps to close if it may not fit".into());
     w.set_sum_behaviour("Games: turn llama.cpp off · memory: ask".into());
+    w.set_sum_hermes("Default model · context breakdown · alias".into());
     w.set_sum_protected("2 apps never closed".into());
     w.set_sum_engine("llama.cpp · llama-server.exe".into());
     w.set_sum_about("v1.9.0 · Up to date".into());
     w.set_saved_flash(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("settings-{t}.bmp")));
     w.set_saved_flash(false);
-    for page in 1..=4 {
+    // 1 turning on, 2 automatic actions, 3 engine, 4 Hermes, 5 updates and about, 6 protected apps
+    for page in 1..=6 {
         w.set_page(page);
         shoot(win, &ui, 330, 900, &dir.join(format!("settings-p{page}-{t}.bmp")));
     }
@@ -291,13 +294,13 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     // protected apps, "Add a running app" open
     w.set_message("".into());
     w.set_message_error(false);
-    w.set_page(2);
+    w.set_page(6);
     w.set_running_open(true);
     w.set_running(strs(&["chrome.exe", "Code.exe", "Spotify.exe"]));
     shoot(win, &ui, 330, 900, &dir.join(format!("settings-running-{t}.bmp")));
     // updates: a newer release was refused as unsigned; its page can be opened
     w.set_running_open(false);
-    w.set_page(4);
+    w.set_page(5);
     w.set_update_text("v1.10.0 is not signed · not installed".into());
     w.set_unsigned_page(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("settings-unsigned-{t}.bmp")));
@@ -377,7 +380,7 @@ fn scaled(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.set_pin_decode(true);
     shoot(win, &ui, 495, 1300, &dir.join("scaled150-overview-dark.bmp"));
     ui.set_view(3);
-    ui.global::<SettingsData>().set_page(1);
+    ui.global::<SettingsData>().set_page(2);
     shoot(win, &ui, 495, 1300, &dir.join("scaled150-settings-dark.bmp"));
     win.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
     ui.set_view(0);
