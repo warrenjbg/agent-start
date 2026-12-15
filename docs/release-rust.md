@@ -20,8 +20,7 @@ Still open (a user would notice; nothing breaks):
 
 1. **`autostart::refresh`** exists but is not called at start. The installer keeps the exe name `AgentStart.exe`, so
    the Run value the Python app wrote stays valid; refresh only matters if the folder ever moves.
-2. **No version resource or icon in the exe.** Shortcuts, Apps and the protocol use `app.ico` installed next to it.
-3. **Try once by hand:** an in-app update from an installed Rust build to a newer signed one. The tests use a fake
+2. **Try once by hand:** an in-app update from an installed Rust build to a newer signed one. The tests use a fake
    server and never start a real installer.
 
 ## Build
@@ -35,6 +34,10 @@ into the Rust app are `update_sig.PUBLIC_KEYS`), `tools\sync_version.py` (versio
 `update_sig` tests, `cargo build --release --locked` with the VC++ runtime linked in, and Inno Setup on
 `installer\AgentStartRust.iss`. Output: `dist\rust\AgentStart-Setup-<version>.exe` (in `dist\rust`, so it never
 overwrites the Python installer of the same version in `dist`). `build.bat` still builds the Python app.
+
+The exe carries `assets\app.ico` and a version resource (version from `version.py`): `crates\app\build.rs` compiles
+them with the Windows SDK's `rc.exe` (the newest under `Windows Kits\10\bin`, or `AGENT_START_RC`). Without `rc.exe`
+the build still succeeds, with a cargo warning, and the exe has no icon of its own.
 
 Build only from a clean, committed tree (`git status` empty): the build takes whatever is in the working folder.
 
