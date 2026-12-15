@@ -17,7 +17,7 @@ pub fn allowed(path: &Path, data_dir: &Path) -> Option<PathBuf> {
 /// backslashes), else nothing happens.
 pub fn open_page(url: &str, prefix: &str) -> bool {
     let plain = url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/:?#[]@!$&'()*+,;=%".contains(&b))
-        && !url.contains('\'') && !url.contains("..");
+        && !url.contains('\'') && !url.contains("..") && !url.to_ascii_lowercase().contains("%2e");
     if !prefix.starts_with("https://") || !url.starts_with(prefix) || !plain {
         return false;
     }
@@ -27,7 +27,10 @@ pub fn open_page(url: &str, prefix: &str) -> bool {
 /// Opens the log (ShellExecuteW "open"); false when it is not one of this app's logs or Windows refused.
 pub fn open(path: &Path, data_dir: &Path) -> bool {
     let Some(file) = allowed(path, data_dir) else { return false };
-    shell_open(&file)
+    // the Shell does not take the \\?\ form canonicalize gives: the checked path, written plainly
+    let plain = file.to_string_lossy();
+    let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+    shell_open(Path::new(plain))
 }
 
 #[cfg(windows)]
@@ -76,5 +79,6 @@ mod tests {
         assert!(!open_page("https://github.com/warrenjbg/agent-start/a b", p));
         assert!(!open_page("https://github.com/warrenjbg/agent-start/\"&calc", p));
         assert!(!open_page("file:///C:/x", "file:///"), "https only");
+        assert!(!open_page("https://github.com/warrenjbg/agent-start/%2e%2e/%2E%2E/x", p), "no encoded dots");
     }
 }

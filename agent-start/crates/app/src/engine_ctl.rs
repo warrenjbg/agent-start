@@ -202,7 +202,7 @@ pub enum Ev {
     /// the ticked apps were closed (or not): then the engine starts
     Swept(agent_start_system::sweep::CloseResult),
     /// after Turn off (or the Reopen offer): what was opened again, for the note, and the games it left (offered)
-    Reopened(String, Vec<LaunchRecord>),
+    Reopened(String, Vec<LaunchRecord>, u64),
     /// "Reopening apps 2/3 · Discord started"
     ReopenProgress(String),
     /// the read-only preview while off: what Turn on would offer to close, and what the engine needs (MB)
@@ -252,7 +252,7 @@ impl SweepChoice {
 }
 
 /// A preview scan while off runs at most this often (the window on screen only).
-const PREVIEW_S: f64 = 15.0;
+const PREVIEW_S: f64 = 30.0;
 
 /// app_workers.format_preview: "2 apps to close · 4.1 GB · Chrome, Discord" (the apps the RAM plan would tick, else
 /// all that could close), the names cut to one line with "+2 more".
@@ -350,14 +350,16 @@ pub struct EngineCtl {
     exit_pending: bool,
     pub exit_ask: bool,
     pub quit_req: bool,
-    /// how many reopen workers run (an exit waits for them)
+    /// how many reopen workers run (an exit waits for them), and the running ones' stop (set by a new start)
     reopening: u32,
+    reopen_stop: Arc<AtomicBool>,
     /// the running stop is the idle auto-off's: refused as busy, it gives up quietly (main._on_stopped's idle_stop)
     idle_stop: bool,
     /// the load progress and the engine log's verdict (main._log_reader), when this start was launched, whether the
     /// reading still runs, and the usual cold-load time (state.json last_cold_load_s)
     load: crate::load_watch::LoadWatch,
     launched_at: Option<Instant>,
+    launched_wall: Option<std::time::SystemTime>,
     load_reading: bool,
     expected_s: f64,
     /// the last start failed: why, and the run's own log (main.show_error's "Open <file>.log")
@@ -540,9 +542,11 @@ impl EngineCtl {
             exit_ask: false,
             quit_req: false,
             reopening: 0,
+            reopen_stop: Arc::new(AtomicBool::new(false)),
             idle_stop: false,
             load: Default::default(),
             launched_at: None,
+            launched_wall: None,
             load_reading: false,
             failed: None,
             applies_next: None,
@@ -676,6 +680,7 @@ impl EngineCtl {
             self.ui = Ui::Starting(Instant::now());
             // the progress: the run's log, and the engine log from where it ends now (this run's verdict only)
             self.launched_at = Some(Instant::now());
+            self.launched_wall = Some(std::time::SystemTime::now());
             self.load.start(crate::load_watch::strata_engine_log(&self.cfg), true);
             self.load_reading = true;
         } else {
@@ -749,6 +754,7 @@ impl EngineCtl {
     /// on a worker says what Turn on would offer to close and what the engine needs. Nothing is closed or started.
     pub fn request_preview(&mut self) {
         if self.ui != Ui::Idle || self.preview_busy || self.mgr.is_none() || self.setup_action().is_some()
+            || self.failed.is_some()
             || self.preview_at.is_some_and(|t| t.elapsed().as_secs_f64() < PREVIEW_S)
         {
             return;
@@ -772,12 +778,17 @@ impl EngineCtl {
         if self.ui != Ui::Idle || self.reopening > 0 || self.records.is_empty() || self.exit_pending {
             return None;
         }
-        Some(match self.records.as_slice() {
-            [one] => {
+        // the apps a reopen would skip (elevated, system, gone) are not offered (Python leaves them out too)
+        let host = self.pc.host();
+        let (auto, manual, _) = classify(&self.records, host.as_ref());
+        let first = auto.first().or(manual.first())?;
+        Some(match auto.len() + manual.len() {
+            1 => {
+                let one = first;
                 let name = one.name.strip_suffix(".exe").unwrap_or(&one.name);
                 format!("Reopen {}", agent_start_core::text_util::short(name, 26))
             }
-            all => format!("Reopen {} closed apps", all.len()),
+            n => format!("Reopen {n} closed apps"),
         })
     }
 
@@ -796,7 +807,8 @@ impl EngineCtl {
     /// back as the offer). "Reopening apps 2/3" as it goes; an app the user opened again already is skipped.
     fn spawn_reopen(&mut self, records: Vec<LaunchRecord>, all: bool) {
         self.reopening += 1;
-        let me = self.worker_view();
+        self.reopen_stop = Arc::new(AtomicBool::new(false)); // this worker's own stop
+        let (me, stop, token) = (self.worker_view(), self.reopen_stop.clone(), self.start_token);
         std::thread::spawn(move || {
             let host = me.pc.host();
             let (auto, manual, skipped) = classify(&records, host.as_ref());
@@ -815,6 +827,9 @@ impl EngineCtl {
                 }
                 if k > 0 {
                     std::thread::sleep(Duration::from_secs(1));
+                }
+                if stop.load(Ordering::SeqCst) {
+                    break; // a new start: the rest are not started over the engine
                 }
                 match launch_plan(r, host.as_ref()).and_then(|p| me.pc.launch(&p)) {
                     Ok(id) => {
@@ -838,7 +853,7 @@ impl EngineCtl {
             for (r, why) in skipped {
                 lines.push(format!("{}: {why}", r.name));
             }
-            let _ = me.tx.send(Ev::Reopened(lines.join(" · "), left));
+            let _ = me.tx.send(Ev::Reopened(lines.join(" · "), left, token));
         });
     }
 
@@ -1392,12 +1407,13 @@ impl EngineCtl {
                         self.note = Some(parts.join(" · "));
                     }
                 }
-                Ev::Reopened(text, left) => {
+                Ev::Reopened(text, left, token) => {
                     self.reopening = self.reopening.saturating_sub(1);
-                    if !text.is_empty() {
+                    if !text.is_empty() && self.ui == Ui::Idle {
                         self.note = Some(text);
                     }
-                    if self.ui == Ui::Idle && !self.exit_pending {
+                    // the games it left are offered, unless a start came in between (that run's offer is void)
+                    if self.ui == Ui::Idle && !self.exit_pending && token == self.start_token {
                         self.records.extend(left); // the games: one click away (started meanwhile: dropped)
                     }
                 }
@@ -1554,8 +1570,14 @@ impl EngineCtl {
                 Ev::Status { status, engine_mb } => {
                     // the workers' own results win while a start or a stop runs; a start's own log is read for its
                     // progress once the supervisor names it
+                    // (not the last run's log, which the status may still name until the new one exists)
                     if matches!(self.ui, Ui::Starting(_)) && status.state == Phase::Starting {
-                        self.load.set_run_log(status.log_path.as_deref());
+                        let at = self.launched_wall.map(|t| t - Duration::from_secs(2));
+                        let fresh = |p: &&String| {
+                            let m = std::fs::metadata(p.as_str()).and_then(|m| m.modified()).ok();
+                            at.is_none_or(|at| m.is_some_and(|m| m >= at))
+                        };
+                        self.load.set_run_log(status.log_path.as_ref().filter(fresh).map(String::as_str));
                     }
                     if matches!(self.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing) {
                         continue;
@@ -1748,8 +1770,10 @@ impl EngineCtl {
         self.watch_reset = true;
         self.game_stop = None;
         self.loaded = None; // the last run's "loaded" says nothing about this one
-        // a start discards the apps kept closed by a game / idle stop (Python: the Reopen offer goes)
+        // a start discards the apps kept closed by a game / idle stop (Python: the Reopen offer goes), and a reopen
+        // still running stops: the apps it has not started yet would take the memory back from the engine
         self.records.clear();
+        self.reopen_stop.store(true, Ordering::SeqCst);
     }
 
     /// A stop that did not release the model leaves no toast wording behind for the user's own next Turn off.
@@ -1913,7 +1937,8 @@ impl WatchHost for EngineCtl {
 
     /// The apps the last sweep closed were kept (a game / idle stop): a start without the user would lose them.
     fn reopen_waiting(&self) -> bool {
-        self.ui == Ui::Idle && !self.records.is_empty() && self.reopen_after
+        // with "Reopen closed apps" off the kept apps are the one-click offer, which a start would drop too
+        self.ui == Ui::Idle && !self.records.is_empty()
     }
 
     /// The safe Turn off for that game / app: the current reply finishes first, no dialog (the user is in the
@@ -2215,7 +2240,8 @@ fn memory_need_gib(cfg: &serde_json::Value) -> Option<f64> {
 pub fn check_config(home: &Path) -> Option<String> {
     use config_store::ConfigError;
     let path = home.join("config.json");
-    if !path.exists() {
+    // only a file that is known not to be there is seeded (a file held by another program a moment is left alone)
+    if let Ok(false) = path.try_exists() {
         let _ = std::fs::create_dir_all(home);
         return config_store::save_config(&config_store::defaults(), &path)
             .err()
@@ -2224,7 +2250,13 @@ pub fn check_config(home: &Path) -> Option<String> {
     match config_store::load_config(&path) {
         Ok(_) | Err(ConfigError::Io(_)) => None,
         Err(first) => {
-            let bad = home.join("config.bad.json");
+            // an earlier backup is kept: the next free name
+            let mut bad = home.join("config.bad.json");
+            let mut n = 1;
+            while bad.try_exists().unwrap_or(true) && n < 100 {
+                bad = home.join(format!("config.bad-{n}.json"));
+                n += 1;
+            }
             if let Err(e) = std::fs::rename(&path, &bad) {
                 return Some(format!("Your settings file cannot be read ({first:?}) and could not be moved aside: {e}"));
             }

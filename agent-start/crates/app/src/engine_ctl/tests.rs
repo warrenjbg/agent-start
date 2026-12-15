@@ -679,18 +679,22 @@ fn unticked_apps_are_not_closed_and_skip_starts_without_closing() {
 
 #[test]
 fn a_failed_start_goes_back_to_off_with_its_reason_and_its_log() {
-    let (mut c, pc, _h) = ctl(None);
+    let (mut c, pc, h) = ctl(None);
     c.toggle();
     pump(&mut c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
     // the supervisor names the run's own log while it starts
+    std::fs::create_dir_all(h.join("logs")).unwrap();
+    let log = h.join("logs").join("llama-1.log");
+    std::fs::write(&log, "x").unwrap(); // made by this start's launch (a file older than the launch is ignored)
+    let log = log.to_string_lossy().into_owned();
     let status = Status { state: Phase::Starting, pid: None, model_id: None, adopted: false,
-                          log_path: Some(r"C:\data\logs\llama-1.log".into()), loaded: None };
+                          log_path: Some(log.clone()), loaded: None };
     c.tx.send(Ev::Status { status, engine_mb: None }).unwrap();
     pc.sup().fire_failed("llama-server.exe ended (exit code 1)");
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
-    let (why, log) = c.failed.clone().expect("the failure is shown");
+    let (why, log_shown) = c.failed.clone().expect("the failure is shown");
     assert_eq!(why, "llama-server.exe ended (exit code 1)");
-    assert_eq!(log.as_deref(), Some(r"C:\data\logs\llama-1.log"), "its log can be opened");
+    assert_eq!(log_shown.as_deref(), Some(log.as_str()), "its log can be opened");
     c.toggle();
     assert!(c.failed.is_none(), "a new start clears it");
 }
@@ -1313,7 +1317,7 @@ fn exit_while_apps_are_reopened_waits_for_them() {
     c.reopening = 1;
     c.request_exit();
     assert!(!c.quit_req && c.exit_pending, "waits for the reopen worker");
-    c.tx.send(Ev::Reopened(String::new(), Vec::new())).unwrap();
+    c.tx.send(Ev::Reopened(String::new(), Vec::new(), c.start_token)).unwrap();
     c.drain();
     assert!(c.quit_req);
 }
@@ -1448,4 +1452,34 @@ fn the_preview_while_off_says_what_turn_on_would_close_and_closes_nothing() {
     let many: Vec<App> = (0..6).map(|i| app(200 + i, &format!("Some App {i}"), r"C:\x.exe")).collect();
     assert!(super::format_preview(&many, None).ends_with("more"), "{}", super::format_preview(&many, None));
     assert_eq!(super::format_preview(&[], None), "Nothing to close");
+}
+
+#[test]
+fn the_offer_leaves_out_what_a_reopen_would_skip_and_a_second_reset_keeps_the_first_backup() {
+    let (mut c, _pc, _h) = ctl(None);
+    c.records = vec![record("chat.exe", r"C:\Apps\chat.exe", None), record("gone.exe", r"C:\Apps\gone.exe", None)];
+    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen chat"), "the missing program is not offered");
+    let h = home(None);
+    std::fs::write(h.join("config.json"), b"not json").unwrap();
+    super::check_config(&h).unwrap();
+    std::fs::write(h.join("config.json"), b"broken again").unwrap();
+    let note = super::check_config(&h).unwrap();
+    assert!(note.contains("config.bad-1.json"), "{note}");
+    assert_eq!(std::fs::read(h.join("config.bad.json")).unwrap(), b"not json", "the first backup is kept");
+}
+
+#[test]
+fn turn_on_stops_a_reopen_that_is_still_starting_apps() {
+    let (mut c, pc, _h) = ctl(None);
+    c.records = vec![record("Editor", r"C:\Apps\editor.exe", None), record("chat.exe", r"C:\Apps\chat.exe", None)];
+    c.reopen_now();
+    pump(&mut c, "the first is back", |_| pc.launched.lock().unwrap().len() == 1);
+    c.toggle(); // Turn on, a second before the next app would start
+    let until = Instant::now() + Duration::from_secs(3);
+    while c.reopening > 0 && Instant::now() < until {
+        c.drain();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(c.reopening, 0, "the worker ended");
+    assert_eq!(pc.launched.lock().unwrap().len(), 1, "the rest are not started over the engine");
 }
