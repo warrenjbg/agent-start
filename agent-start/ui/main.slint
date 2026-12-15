@@ -1,7 +1,7 @@
 // Agent Start's window (docs/design.md). Drawn by Slint's software renderer (CPU, double-buffered): no VRAM, no flash
 // on resize. Overview: the raised, centered engine block with the one full-width on/off button; under it, on the
-// window background and separated by 1 px lines, the stats (Memory, Video memory, Context, Speeds), each pinnable,
-// the unpinned ones folded into "More stats". A bottom bar switches between Overview, Models, History and Settings.
+// window background and separated by 1 px lines, the stats (Memory, Video memory, Context, Speeds), always all of
+// them: a pinned one open, an unpinned one as its header row with a dropdown chevron. A bottom bar switches between Overview, Models, History and Settings.
 // All behaviour lives in Rust (main.rs, engine_ctl and the *_ctl controllers); this file only draws and forwards.
 
 // one app the start may close (the sweep list): its tick, name, RAM (the number column) and VRAM when it has some
@@ -38,7 +38,7 @@ component FadeIn inherits Rectangle {
     animate opacity { duration: Theme.fold; easing: Motion.ease; }
 }
 
-// One stat's slot on Overview: fades in when it opens under More stats (200 ms; none with Windows' animations off).
+// One stat on Overview: fades in when its chevron opens it (200 ms; none with Windows' animations off).
 // At full opacity it draws no layer.
 component SlotFade inherits Rectangle {
     in property <bool> fade;
@@ -164,6 +164,81 @@ component Section inherits VerticalLayout {
     }
 }
 
+// An unpinned stat's dropdown chevron, at the right of its header row: opens or closes that one stat.
+component FoldButton inherits Rectangle {
+    in property <bool> open;
+    in property <string> what;
+    callback clicked();
+    width: Theme.hit;
+    height: Theme.hit;
+    border-radius: 6px;
+    background: ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; easing: Motion.ease; }
+    accessible-role: button;
+    accessible-label: (root.open ? "Close " : "Open ") + root.what;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.open ? Theme.i-chevron-up : Theme.i-chevron-down;
+        font-family: Theme.icon-font;
+        font-size: 10px;
+        color: ta.has-hover ? Theme.text-2 : Theme.muted;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// An unpinned stat while closed: its header row alone (label, number, pin, a dropdown chevron); a click anywhere on
+// the row opens it. A muted "—" stands in for a number the engine has not given.
+component CollapsedRow inherits Section {
+    in property <string> label;
+    in property <string> number;
+    in property <bool> warn;
+    in property <bool> pinned;
+    callback toggle-pin();
+    callback open();
+    property <bool> none: root.number == "" || root.number == "—";
+    Rectangle {
+        height: Theme.hit;
+        accessible-role: button;
+        accessible-label: "Open " + root.label;
+        accessible-expanded: false;
+        accessible-action-default => { root.open(); }
+        row-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: root.label;
+                color: row-ta.has-hover ? Theme.text-2 : Theme.muted;
+                font-size: Theme.fs-label;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.none ? "—" : root.number;
+                color: root.none ? Theme.muted : root.warn ? Theme.warn : Theme.text;
+                font-size: Theme.fs-number;
+                vertical-alignment: center;
+            }
+            Pin {
+                pinned: root.pinned;
+                what: root.label;
+                clicked => { root.toggle-pin(); }
+            }
+            FoldButton {
+                open: false;
+                what: root.label;
+                clicked => { root.open(); }
+            }
+        }
+    }
+}
+
 component MemorySection inherits Section {
     in property <string> number;
     in property <float> engine;
@@ -185,6 +260,9 @@ component MemorySection inherits Section {
     in-out property <bool> ram-open;
     in property <bool> pinned;
     callback toggle-pin();
+    // unpinned and opened: its chevron closes it
+    in property <bool> fold;
+    callback fold-clicked();
     HorizontalLayout {
         spacing: 4px;
         height: Theme.hit;
@@ -204,6 +282,13 @@ component MemorySection inherits Section {
             what: "Memory";
             clicked => { root.toggle-pin(); }
         }
+        if root.fold: FoldButton {
+            open: true;
+            what: "Memory";
+            clicked => { root.fold-clicked(); }
+        }
+        // pinned: the chevron's place kept, so every pin and number lines up
+        if !root.fold: Rectangle { width: Theme.hit; }
     }
     Rectangle { height: 6px; }
     Rectangle {
@@ -264,6 +349,9 @@ component VramSection inherits Section {
     in-out property <bool> open;
     in property <bool> pinned;
     callback toggle-pin();
+    // unpinned and opened: its chevron closes it
+    in property <bool> fold;
+    callback fold-clicked();
     property <bool> full: root.frac > 0.9;
     HorizontalLayout {
         spacing: 4px;
@@ -284,6 +372,13 @@ component VramSection inherits Section {
             what: "Video memory";
             clicked => { root.toggle-pin(); }
         }
+        if root.fold: FoldButton {
+            open: true;
+            what: "Video memory";
+            clicked => { root.fold-clicked(); }
+        }
+        // pinned: the chevron's place kept, so every pin and number lines up
+        if !root.fold: Rectangle { width: Theme.hit; }
     }
     Rectangle { height: 6px; }
     if root.segs.length > 0: SegBar { segs: root.open ? root.segs-open : root.segs; }
@@ -323,14 +418,27 @@ component ContextSection inherits Section {
     in property <[CtxFile]> files;   // the files Hermes loads (empty: no fold-out)
     in-out property <bool> open;
     in-out property <bool> files-open;
+    // off, loading, or no context figure from the engine: a muted "—" and an empty bar
+    in property <bool> idle;
     in property <bool> pinned;
     callback toggle-pin();
+    // unpinned and opened: its chevron closes it
+    in property <bool> fold;
+    callback fold-clicked();
     HorizontalLayout {
         spacing: 4px;
         height: Theme.hit;
-        FoldLabel {
+        // off or loading: the label alone (nothing to open)
+        if !root.idle: FoldLabel {
             label: "Context";
             open <=> root.open;
+        }
+        if root.idle: Text {
+            text: "Context";
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
         }
         if root.note != "": Text {
             text: root.note;
@@ -339,8 +447,8 @@ component ContextSection inherits Section {
             vertical-alignment: center;
         }
         Text {
-            text: root.number;
-            color: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn : Theme.text;
+            text: root.idle ? "—" : root.number;
+            color: root.idle ? Theme.muted : root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn : Theme.text;
             font-size: Theme.fs-number;
             vertical-alignment: center;
             animate color { duration: Theme.fast; easing: Motion.ease; }
@@ -350,10 +458,22 @@ component ContextSection inherits Section {
             what: "Context";
             clicked => { root.toggle-pin(); }
         }
+        if root.fold: FoldButton {
+            open: true;
+            what: "Context";
+            clicked => { root.fold-clicked(); }
+        }
+        // pinned: the chevron's place kept, so every pin and number lines up
+        if !root.fold: Rectangle { width: Theme.hit; }
     }
     Rectangle { height: 6px; }
-    SegBar { segs: root.open ? root.segs-open : root.segs; }
-    if !root.open: VerticalLayout {
+    if root.idle: Rectangle {
+        height: Theme.bar-height;
+        border-radius: Theme.radius-bar;
+        background: Theme.track;
+    }
+    if !root.idle: SegBar { segs: root.open ? root.segs-open : root.segs; }
+    if !root.idle && !root.open: VerticalLayout {
         padding-top: Theme.legend-gap;
         HorizontalLayout {
             spacing: 12px;
@@ -361,7 +481,7 @@ component ContextSection inherits Section {
             for r in root.legend: Swatch { color: Theme.seg(r.tone); label: r.name + " " + r.value; }
         }
     }
-    if root.open: VerticalLayout {
+    if !root.idle && root.open: VerticalLayout {
         padding-top: 10px;
         spacing: 0px;
         HorizontalLayout {
@@ -430,6 +550,9 @@ component SpeedRow inherits HorizontalLayout {
     in property <string> number;
     in property <bool> pinned;
     callback toggle-pin();
+    // unpinned and opened: its chevron closes it
+    in property <bool> fold;
+    callback fold-clicked();
     spacing: 8px;
     height: Theme.hit;
     Text {
@@ -452,9 +575,9 @@ component SpeedRow inherits HorizontalLayout {
         }
     }
     Text {
-        text: root.number;
+        text: root.number == "" ? "—" : root.number;
         width: 76px;
-        color: Theme.text;
+        color: root.number == "" || root.number == "—" ? Theme.muted : Theme.text;
         font-size: Theme.fs-number;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -464,6 +587,12 @@ component SpeedRow inherits HorizontalLayout {
         what: root.label;
         clicked => { root.toggle-pin(); }
     }
+    if root.fold: FoldButton {
+        open: true;
+        what: root.label;
+        clicked => { root.fold-clicked(); }
+    }
+    if !root.fold: Rectangle { width: Theme.hit; }
 }
 
 // One button of the bottom bar: icon over its label.
@@ -640,77 +769,66 @@ export component AppWindow inherits Window {
     in property <[float]> prompt;
     in property <string> prompt-value;
 
-    // ---- the stats' slots (panels.rs): 0 Memory, 1 Video memory, 2 Context, 3 Generating, 4 Reading prompt and
-    // 5 the "More stats" row, in the user's order; the ones above the row are pinned (state.json "pinned"), the
-    // others fold under it
-    in property <[int]> stat-slots: [0, 5, 1, 2, 3, 4];
-    in property <int> stat-more-at: 1;
-    in-out property <bool> expanded;     // "More stats" open (state.json "stats_expanded")
+    // ---- the stats' slots (panels.rs): 0 Memory, 1 Video memory, 2 Context, 3 Generating, 4 Reading prompt, in the
+    // user's order (state.json stat_order). Every stat is always shown: a pinned one open (state.json "pinned"), an
+    // unpinned one as its header row with a chevron, opened on its own (state.json "stats_open"). Flags by kind.
+    in property <[int]> stat-slots: [0, 1, 2, 3, 4];
+    in property <[bool]> stat-pinned: [true, false, false, false, false];
+    in property <[bool]> stat-open: [false, false, false, false, false];
     callback toggle-pin(string);
-    callback expanded-toggled(bool);
+    // an unpinned stat's chevron: (its key, open)
+    callback stat-fold(string, bool);
     // the slot at the first index goes to the gap before the second (0..=length); main.rs saves the new order
     callback stat-move(int, int);
-    property <bool> all-pinned: root.stat-more-at >= root.stat-slots.length - 1;
     // a drag: the slot being dragged (-1 none), the pointer's window y, and the gap it would drop into
     property <int> drag-from: -1;
     property <length> drag-y;
     property <int> drop-at: -1;
     // after a key move, the slot that takes the focus
     property <int> focus-slot: -1;
-    // the line that stands in for context and speeds while the model is not serving
-    property <string> waiting-line: root.busy ? "Speeds appear once the model is loaded."
-        : "Context and speeds show here once the model is serving.";
+    // the speed rows while off or loading: no history drawn
+    property <[float]> no-bars: [];
 
-    function set-expanded(on: bool) {
-        root.expanded = on;
-        root.expanded-toggled(on);
-    }
-    // a drop or a key move: nothing when the gap is the slot's own; a stat moved under a closed More stats row opens it
-    // (from the keys, the focus follows the stat to its new slot)
+    // a drop or a key move: nothing when the gap is the slot's own (from the keys, the focus follows the stat)
     function move-stat(from: int, to: int, keys: bool) {
         if to < 0 || to == from || to == from + 1 { return; }
-        if to > root.stat-more-at && !root.expanded { root.set-expanded(true); }
         if keys { root.focus-slot = to > from ? to - 1 : to; }
         root.stat-move(from, to);
     }
-    // Up: above the shown slot before it; Down: below the shown slot after it (the More row counts: crossing it
-    // pins or unpins)
+    // Up: above the shown slot before it; Down: below the shown slot after it
     function key-move(p: int, up: bool) {
         if up && root.prev-any(p) >= 0 { root.move-stat(p, root.prev-any(p), true); }
         if !up && root.next-any(p) >= 0 { root.move-stat(p, root.next-any(p) + 1, true); }
     }
+    pure function key-of(kind: int) -> string {
+        return kind == 0 ? "memory" : kind == 1 ? "vram" : kind == 2 ? "context" : kind == 3 ? "decode" : "prompt";
+    }
+    pure function pinned-kind(kind: int) -> bool {
+        return kind >= 0 && kind < root.stat-pinned.length && root.stat-pinned[kind];
+    }
+    // drawn open: pinned, or opened by its chevron
+    pure function open-kind(kind: int) -> bool {
+        return root.pinned-kind(kind) || (kind >= 0 && kind < root.stat-open.length && root.stat-open[kind]);
+    }
 
-    // which slots are drawn, from the order and the engine's state (5 slots and the row: no loops needed)
+    // which slots are drawn, from the order and the engine's state (5 slots: no loops needed)
     pure function kind-at(j: int) -> int {
         return j >= 0 && j < root.stat-slots.length ? root.stat-slots[j] : -1;
     }
-    // the pinned slots and the More row are one group, the unpinned ones another
-    pure function group(j: int) -> int { return j <= root.stat-more-at ? 0 : 1; }
-    pure function late-at(j: int, p: int) -> bool {
-        return j >= 0 && root.group(j) == root.group(p) && root.kind-at(j) >= 2 && root.kind-at(j) <= 4;
-    }
-    pure function speed-at(j: int, p: int) -> bool {
-        return j >= 0 && root.group(j) == root.group(p) && (root.kind-at(j) == 3 || root.kind-at(j) == 4);
+    pure function speed-at(j: int) -> bool {
+        return j >= 0 && (root.kind-at(j) == 3 || root.kind-at(j) == 4);
     }
     pure function slot-shown(p: int) -> bool {
         if p < 0 || p >= root.stat-slots.length { return false; }
-        if root.kind-at(p) == 5 { return !root.all-pinned || root.drag-from >= 0; }
-        if p > root.stat-more-at && !root.expanded { return false; }
-        if root.kind-at(p) < 2 { return true; }
-        // off or loading: the first of context and the speeds in its group carries the waiting line
-        if !root.serving {
-            return !root.late-at(p - 1, p) && !root.late-at(p - 2, p) && !root.late-at(p - 3, p)
-                && !root.late-at(p - 4, p) && !root.late-at(p - 5, p);
-        }
-        if root.kind-at(p) == 2 { return root.ctx-shown; }
+        if root.kind-at(p) < 3 || !root.serving { return true; }
         // the polls fail: one notice in the first speed's slot
-        return !root.metrics-down || (!root.speed-at(p - 1, p) && !root.speed-at(p - 2, p)
-            && !root.speed-at(p - 3, p) && !root.speed-at(p - 4, p) && !root.speed-at(p - 5, p));
+        return !root.metrics-down || (!root.speed-at(p - 1) && !root.speed-at(p - 2)
+            && !root.speed-at(p - 3) && !root.speed-at(p - 4));
     }
     pure function shown-in-group(j: int, p: int) -> bool {
-        return j >= 0 && j < root.stat-slots.length && root.group(j) == root.group(p) && root.slot-shown(j);
+        return j >= 0 && j < root.stat-slots.length && root.slot-shown(j);
     }
-    // the kind of the nearest shown slot before / after p in its group (-1 none): the divider and the speed rows'
+    // the kind of the nearest shown slot before / after p (-1 none): the divider and the speed rows'
     // spacing follow from it
     pure function prev-shown-kind(p: int) -> int {
         if root.shown-in-group(p - 1, p) { return root.kind-at(p - 1); }
@@ -770,7 +888,8 @@ export component AppWindow inherits Window {
 
     // the window grew (or may have): main.rs keeps it on the screen
     callback layout-changed();
-    changed expanded => { root.layout-changed(); }
+    changed stat-pinned => { root.layout-changed(); }
+    changed stat-open => { root.layout-changed(); }
     changed ram-open => { root.layout-changed(); root.ram-open-toggled(root.ram-open); }
     changed vram-open => { root.layout-changed(); }
     changed ctx-open => { root.layout-changed(); }
@@ -1165,23 +1284,24 @@ export component AppWindow inherits Window {
             }
 
 
-            // ---- the stats in the user's order (state.json stat_order): the pinned ones, the "More stats" row, then
-            // the unpinned ones while it is open. Press anywhere on a stat and move: it lifts and drags to another
-            // slot (past the More stats row it is unpinned, above it pinned); a press that does not move stays a
-            // click on what is under it (the label's fold, the pin). Tab to a stat and Up / Down move it.
-            // A slot hidden by the engine's state (Context while off) keeps its place in the list.
+            // ---- every stat, in the user's order (state.json stat_order): a pinned one open, an unpinned one as its
+            // header row until its chevron opens it. Press anywhere on a stat and move: it lifts and drags to another
+            // slot; a press that does not move stays a click on what is under it (the label's fold, the pin, the
+            // chevron). Tab to a stat and Up / Down move it.
             for kind[p] in root.stat-slots: slot := FocusScope {
                 height: col.preferred-height;
                 property <bool> shown: root.slot-shown(p);
-                property <bool> pinned: p < root.stat-more-at;
+                property <bool> pinned: root.pinned-kind(kind);
+                // drawn open (pinned, or opened by its chevron); else its header row alone
+                property <bool> open: root.open-kind(kind);
+                property <string> key: root.key-of(kind);
                 // a speed row next to another speed row: no line and no padding between them, as one section
                 property <bool> speed: kind == 3 || kind == 4;
                 property <int> before: root.prev-shown-kind(p);
                 property <bool> tight-top: speed && (before == 3 || before == 4);
                 property <bool> tight-bottom: speed && (root.next-shown-kind(p) == 3 || root.next-shown-kind(p) == 4);
-                property <bool> line: (before != -1 && !tight-top) || (kind == 5 && root.sweep-open);
-                // a stat (not the More row, not the line that stands in for context and speeds while off)
-                property <bool> movable: kind < 5 && (kind < 2 || root.serving);
+                property <bool> line: (before != -1 && !tight-top) || (before == -1 && root.sweep-open);
+                property <bool> movable: true;
                 property <string> what: kind == 0 ? "Memory" : kind == 1 ? "Video memory" : kind == 2 ? "Context"
                     : kind == 3 ? "Generating" : "Reading prompt";
                 // while a drag runs: the pointer over this slot, in its lower half (the gap after it)
@@ -1195,8 +1315,8 @@ export component AppWindow inherits Window {
                 focus-on-click: false;
                 focus-on-tab-navigation: slot.shown && slot.movable;
                 accessible-role: list-item;
-                accessible-label: slot.what + (slot.pinned ? ", pinned" : ", under More stats");
-                accessible-description: "Up and down arrow keys move it; past More stats it is unpinned";
+                accessible-label: slot.what + (slot.pinned ? ", pinned" : slot.open ? ", open" : ", closed");
+                accessible-description: "Up and down arrow keys move it";
                 accessible-action-decrement => { root.key-move(p, true); }
                 accessible-action-increment => { root.key-move(p, false); }
                 key-pressed(e) => {
@@ -1252,8 +1372,24 @@ export component AppWindow inherits Window {
                     cancelled => { root.drag-from = -1; }
 
                     col := VerticalLayout {
-                        if slot.shown: SlotFade {
-                            fade: p > root.stat-more-at;
+                        // closed (unpinned): the header row alone; a click opens it
+                        if slot.shown && !slot.open: CollapsedRow {
+                            line: slot.line;
+                            pad-top: slot.tight-top ? 0px : slot.line ? 8px : 4px;
+                            pad-bottom: slot.tight-bottom ? 0px : 8px;
+                            label: slot.what;
+                            number: kind == 0 ? root.mem-number : kind == 1 ? root.vram-number
+                                : kind == 2 ? (root.serving && root.ctx-shown ? root.ctx-number : "")
+                                : !root.serving || root.metrics-down ? "" : kind == 3 ? root.decode-value
+                                : root.prompt-value;
+                            warn: kind == 1 && root.vram-frac > 0.9;
+                            pinned: slot.pinned;
+                            toggle-pin => { root.toggle-pin(slot.key); }
+                            open => { root.stat-fold(slot.key, true); }
+                        }
+                        // open: the whole stat (it fades in when opened by its chevron)
+                        if slot.shown && slot.open: SlotFade {
+                            fade: !slot.pinned;
                             VerticalLayout {
                                 if kind == 0: MemorySection {
                                     line: slot.line;
@@ -1264,8 +1400,9 @@ export component AppWindow inherits Window {
                                     segs: root.ram-segs; segs-open: root.ram-segs-open;
                                     ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                                     ram-open <=> root.ram-open;
-                                    pinned: slot.pinned;
-                                    toggle-pin => { root.toggle-pin("memory"); }
+                                    pinned: slot.pinned; fold: !slot.pinned;
+                                    toggle-pin => { root.toggle-pin(slot.key); }
+                                    fold-clicked => { root.stat-fold(slot.key, false); }
                                 }
                                 if kind == 1: VramSection {
                                     line: slot.line;
@@ -1274,78 +1411,40 @@ export component AppWindow inherits Window {
                                     legend-engine: root.vram-legend-engine; legend-other: root.vram-legend-other;
                                     legend-free: root.vram-legend-free; rows: root.vram-rows;
                                     caption: root.vram-caption; open <=> root.vram-open;
-                                    pinned: slot.pinned;
-                                    toggle-pin => { root.toggle-pin("vram"); }
+                                    pinned: slot.pinned; fold: !slot.pinned;
+                                    toggle-pin => { root.toggle-pin(slot.key); }
+                                    fold-clicked => { root.stat-fold(slot.key, false); }
                                 }
-                                if kind == 2 && root.serving: ContextSection {
+                                // off, loading, or no figure from the engine: its header with a muted "—", an empty bar
+                                if kind == 2: ContextSection {
                                     line: slot.line;
+                                    idle: !root.serving || !root.ctx-shown;
                                     number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone;
                                     segs: root.ctx-segs; segs-open: root.ctx-segs-open;
                                     legend: root.ctx-legend;
                                     rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source;
                                     files: root.ctx-files;
                                     open <=> root.ctx-open; files-open <=> root.ctx-files-open;
-                                    pinned: slot.pinned;
-                                    toggle-pin => { root.toggle-pin("context"); }
+                                    pinned: slot.pinned; fold: !slot.pinned;
+                                    toggle-pin => { root.toggle-pin(slot.key); }
+                                    fold-clicked => { root.stat-fold(slot.key, false); }
                                 }
-                                if slot.speed && root.serving: Section {
+                                if slot.speed: Section {
                                     line: slot.line;
                                     pad-top: slot.tight-top ? 0px : slot.line ? Theme.section-pad : 4px;
                                     pad-bottom: slot.tight-bottom ? 0px : Theme.section-pad;
-                                    if root.metrics-down: Notice {
+                                    if root.serving && root.metrics-down: Notice {
                                         head: "Metrics unavailable";
                                         body: "The engine does not answer its polls.";
                                     }
-                                    if !root.metrics-down: SpeedRow {
+                                    // off or loading: the label and a muted "—", no history yet
+                                    if !root.serving || !root.metrics-down: SpeedRow {
                                         label: slot.what;
-                                        bars: kind == 3 ? root.decode : root.prompt;
-                                        number: kind == 3 ? root.decode-value : root.prompt-value;
-                                        pinned: slot.pinned;
-                                        toggle-pin => { root.toggle-pin(kind == 3 ? "decode" : "prompt"); }
-                                    }
-                                }
-                                // context and speeds while the model is not serving: one line in their first slot
-                                if kind >= 2 && kind <= 4 && !root.serving: Section {
-                                    line: slot.line;
-                                    Text {
-                                        text: root.waiting-line;
-                                        color: Theme.muted;
-                                        font-size: Theme.fs-label;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                                // the More stats row: opens and closes the unpinned stats in place
-                                if kind == 5: VerticalLayout {
-                                    spacing: 0px;
-                                    if slot.line: Divider { }
-                                    Rectangle {
-                                        height: 36px;
-                                        accessible-role: button;
-                                        accessible-label: root.expanded ? "Fewer stats" : "More stats";
-                                        accessible-action-default => { root.set-expanded(!root.expanded); }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            Text {
-                                                text: root.expanded ? "Fewer stats" : "More stats";
-                                                color: more.has-hover ? Theme.text-2 : Theme.muted;
-                                                font-size: Theme.fs-label;
-                                                vertical-alignment: center;
-                                                horizontal-stretch: 1;
-                                            }
-                                            Text {
-                                                text: root.expanded ? Theme.i-chevron-up : Theme.i-chevron-down;
-                                                font-family: Theme.icon-font;
-                                                font-size: 10px;
-                                                color: Theme.muted;
-                                                vertical-alignment: center;
-                                                width: Theme.hit;
-                                                horizontal-alignment: center;
-                                            }
-                                        }
-                                        more := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { root.set-expanded(!root.expanded); }
-                                        }
+                                        bars: !root.serving ? root.no-bars : kind == 3 ? root.decode : root.prompt;
+                                        number: !root.serving ? "" : kind == 3 ? root.decode-value : root.prompt-value;
+                                        pinned: slot.pinned; fold: !slot.pinned;
+                                        toggle-pin => { root.toggle-pin(slot.key); }
+                                        fold-clicked => { root.stat-fold(slot.key, false); }
                                     }
                                 }
                             }

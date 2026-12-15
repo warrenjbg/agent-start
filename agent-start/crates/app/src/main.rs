@@ -1909,8 +1909,12 @@ pub(crate) fn show_stat_slots(ui: &AppWindow, slots: &[i32]) {
         }
         _ => ui.set_stat_slots(ModelRc::new(VecModel::from(slots.to_vec()))),
     }
-    let more = slots.iter().position(|s| *s == panels::MORE).unwrap_or(slots.len());
-    ui.set_stat_more_at(more as i32);
+}
+
+/// The stats' pins and the unpinned ones opened, one flag per kind (panels::DEFAULT_ORDER's index).
+pub(crate) fn show_stat_flags(ui: &AppWindow, pinned: &[String], open: &[String]) {
+    ui.set_stat_pinned(ModelRc::new(VecModel::from(panels::flags(pinned))));
+    ui.set_stat_open(ModelRc::new(VecModel::from(panels::flags(open))));
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -1964,47 +1968,55 @@ fn main() -> Result<(), slint::PlatformError> {
     if theme != 0 {
         ui.global::<Theme>().invoke_set_mode(theme as i32);
     }
-    let slots = Rc::new(RefCell::new(panels::slots(&panels::order_of(&saved), &panels::pinned_of(&saved))));
+    let slots = Rc::new(RefCell::new(panels::slots(&panels::order_of(&saved))));
     show_stat_slots(&ui, &slots.borrow());
-    ui.set_expanded(flag("--expanded") || panels::expanded_of(&saved));
-    // a new order (a pin, a drag, a key move): shown, then saved with the pins it implies
-    let put_slots = {
+    // pinned (main.py's key) and the unpinned stats the user opened (stats_open)
+    let flags = Rc::new(RefCell::new((panels::pinned_of(&saved), panels::open_of(&saved))));
+    show_stat_flags(&ui, &flags.borrow().0, &flags.borrow().1);
+    // a drag or a key move: shown, then saved
+    ui.on_stat_move({
         let (weak, slots, path) = (ui.as_weak(), slots.clone(), state_path.clone());
-        move |now: Vec<i32>| {
+        move |from, to| {
             let Some(ui) = weak.upgrade() else { return };
+            let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else { return };
+            let (now, _) = panels::move_slot(&slots.borrow(), from, to);
             show_stat_slots(&ui, &now);
-            keep_on_screen_soon(); // a pin or a move can open the fold or move a panel into the always-shown part
-            let (order, pinned) = panels::from_slots(&now);
+            let order = panels::to_state(&panels::order_from(&now));
+            let _ = agent_start_core::config_store::save_state(&path, &[("stat_order", order)]);
+            *slots.borrow_mut() = now;
+        }
+    });
+    // a pin (pinned: shown open) or an unpinned stat's chevron (opened or closed on its own); unpinning closes it
+    let put_flags = {
+        let (weak, flags, path) = (ui.as_weak(), flags.clone(), state_path.clone());
+        move |key: &str, pin: Option<bool>, open: Option<bool>| {
+            let Some(ui) = weak.upgrade() else { return };
+            let (mut pinned, mut opened) = flags.borrow().clone();
+            if let Some(on) = pin {
+                pinned = panels::set(&pinned, key, on);
+                opened = panels::set(&opened, key, false);
+            }
+            if let Some(on) = open {
+                opened = panels::set(&opened, key, on);
+            }
+            show_stat_flags(&ui, &pinned, &opened);
+            keep_on_screen_soon(); // an opened stat makes the window taller
             let _ = agent_start_core::config_store::save_state(
                 &path,
-                &[("stat_order", panels::to_state(&order)), ("pinned", panels::to_state(&pinned))],
+                &[("pinned", panels::to_state(&pinned)), ("stats_open", panels::to_state(&opened))],
             );
-            *slots.borrow_mut() = now;
+            *flags.borrow_mut() = (pinned, opened);
         }
     };
     ui.on_toggle_pin({
-        let (slots, put) = (slots.clone(), put_slots.clone());
+        let (flags, put) = (flags.clone(), put_flags.clone());
         move |key| {
-            let now = panels::toggle(&slots.borrow(), key.as_str());
-            put(now);
+            let on = !flags.borrow().0.iter().any(|p| p == key.as_str());
+            put(key.as_str(), Some(on), None);
         }
     });
-    ui.on_stat_move({
-        let slots = slots.clone();
-        move |from, to| {
-            let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else { return };
-            let (now, _) = panels::move_slot(&slots.borrow(), from, to);
-            put_slots(now);
-        }
-    });
+    ui.on_stat_fold(move |key, open| put_flags(key.as_str(), None, Some(open)));
     ui.on_layout_changed(keep_on_screen_soon);
-    ui.on_expanded_toggled({
-        let path = state_path.clone();
-        move |on| {
-            let v = agent_start_core::pyjson::PyValue::Bool(on);
-            let _ = agent_start_core::config_store::save_state(&path, &[("stats_expanded", v)]);
-        }
-    });
     // the per-app RAM list open or not, as saved (state.json ram_list_open, the Python app's key)
     ui.set_ram_open(flag("--ram-open") || saved.get("ram_list_open") == Some(&agent_start_core::pyjson::PyValue::Bool(true)));
     ui.on_ram_open_toggled({
