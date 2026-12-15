@@ -118,8 +118,9 @@ component MemorySection inherits Section {
     in property <string> legend-engine;     // empty: the engine is off (no segment, no entry)
     in property <string> legend-apps;
     in property <string> legend-free;
-    // off: what the model needs (the engine log's arena), as a tick on the bar where the RAM in use would reach
-    // (0..1; below 0 none) and a line under the legend, amber when it falls short of what is free
+    // off: what the model needs (the engine log's arena), as a mark on the bar where the RAM in use would reach
+    // (0..1; below 0 none) and the legend's last entry with the same mark ("Needs ~10 GB"); the verdict (fits or
+    // short) is the engine block's line alone
     in property <float> need-tick: -1;
     in property <string> need-line;
     in property <bool> need-short;
@@ -167,7 +168,7 @@ component MemorySection inherits Section {
             width: 2px;
             height: parent.height + 6px;
             border-radius: 1px;
-            background: root.need-short ? Theme.warn : Theme.text;
+            background: Theme.text-2;
         }
     }
     Rectangle { height: Theme.legend-gap; }
@@ -184,23 +185,19 @@ component MemorySection inherits Section {
         }
         if root.segs.length == 0: Swatch { color: Theme.apps; label: root.legend-apps; }
         Swatch { outlined: true; label: root.legend-free; }
-    }
-    if root.need-line != "": HorizontalLayout {
-        padding-top: Theme.legend-gap;
-        spacing: 5px;
-        alignment: start;
-        Text {
-            text: root.need-line;
-            color: root.need-short ? Theme.warn : Theme.text-2;
-            font-size: Theme.fs-label;
-            vertical-alignment: center;
-        }
-        if !root.need-short: Text {
-            text: Theme.i-check;
-            font-family: Theme.icon-font;
-            font-size: 10px;
-            color: Theme.ok;
-            vertical-alignment: center;
+        // the need: the bar's mark, then its figure
+        if root.need-line != "": HorizontalLayout {
+            spacing: 5px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 2px; height: 10px; border-radius: 1px; background: Theme.text-2; }
+            }
+            Text {
+                text: root.need-line;
+                color: Theme.muted;
+                font-size: Theme.fs-label;
+                vertical-alignment: center;
+            }
         }
     }
     if root.ram-open: SegList { caption: root.ram-caption; total: root.ram-total; rows: root.ram-rows; }

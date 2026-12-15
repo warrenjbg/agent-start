@@ -653,15 +653,18 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_apps_close_names("Steam, Spotify".into());
     ui.set_apps_close_gb("1.7 GB".into());
     ui.set_need_tick(0.66);
-    ui.set_need_line("Model needs ~10 GB".into());
+    ui.set_need_line("Needs ~10 GB".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
     ui.set_need_tick(1.0);
     ui.set_need_short(true);
-    ui.set_need_line("Model needs ~46 GB · ~3 GB short".into());
+    ui.set_need_line("Needs ~46 GB".into());
+    ui.set_fit_badge("Needs ~14.0 GB more (close apps)".into()); // the one verdict, in the block
+    ui.set_fit_tone(1);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-short-{t}.bmp")));
+    ui.set_fit_badge("".into());
     ui.set_need_short(false);
     ui.set_need_tick(0.66);
-    ui.set_need_line("Model needs ~10 GB".into());
+    ui.set_need_line("Needs ~10 GB".into());
     // the fit badge under the name while off, in its four words
     for (k, (label, tone)) in [("fits", ("Fits in RAM", 0)), ("short", ("Needs ~4.0 GB more (close apps)", 1)),
                                ("ssd", ("Will read from SSD", 1)), ("unknown", ("Size unknown until first start", 2)),

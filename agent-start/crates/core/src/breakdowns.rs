@@ -228,9 +228,9 @@ pub fn ram(total_mb: f64, avail_mb: f64, engine: Option<f64>, engine_name: &str,
 }
 
 /// What the model needs against the RAM, for the Memory section while off: where the tick goes on the bar (the
-/// RAM in use plus the need, as a fraction of the total, at most 1), the line under the bar and whether it falls
-/// short. "Model needs ~46 GB" when it fits in what is free now, "Model needs ~46 GB · ~3 GB short" when not
-/// (the shortfall rounded up to a whole GB). None when the need or the RAM is unknown.
+/// RAM in use plus the need, as a fraction of the total, at most 1), the legend's entry ("Needs ~46 GB") and whether
+/// it falls short of what is free now (by a whole GB or more, rounded up). The verdict itself is the engine block's
+/// one line: the legend only says the figure. None when the need or the RAM is unknown.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Need {
     pub tick: f64,
@@ -246,13 +246,9 @@ pub fn need(need_mb: Option<f64>, total_mb: f64, avail_mb: f64) -> Option<Need> 
     }
     let free = pos(avail_mb).min(total);
     let tick = ((total - free + need) / total).min(1.0);
-    let words = format!("Model needs ~{:.0} GB", need / 1024.0);
-    let short_gb = ((need - free) / 1024.0).ceil();
-    Some(if need <= free || short_gb < 1.0 {
-        Need { tick, line: words, short: false }
-    } else {
-        Need { tick, line: format!("{words} · ~{short_gb:.0} GB short"), short: true }
-    })
+    let line = format!("Needs ~{:.0} GB", need / 1024.0);
+    let short = need > free && ((need - free) / 1024.0).ceil() >= 1.0;
+    Some(Need { tick, line, short })
 }
 
 /// The section's headline figure: what is in use of the whole, "50.2 of 64 GB" (RAM: `whole_total`, the total in

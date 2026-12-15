@@ -334,13 +334,13 @@ fn engine_fallback() {
 fn what_the_model_needs() {
     // 64 GB, 20 GB in use: 46 GB fits in the 44 GB free? no: 2 GB short
     let n = need(Some(46.0 * 1024.0), 65536.0, 44.0 * 1024.0).unwrap();
-    assert_eq!(n.line, "Model needs ~46 GB · ~2 GB short");
+    assert_eq!(n.line, "Needs ~46 GB", "the figure only: the block's line says the verdict");
     assert!(n.short);
     assert_eq!(n.tick, 1.0, "past the end of the bar: at its end");
     let n = need(Some(30.0 * 1024.0), 65536.0, 44.0 * 1024.0).unwrap();
-    assert_eq!(n, Need { tick: (20.0 + 30.0) / 64.0, line: "Model needs ~30 GB".into(), short: false });
+    assert_eq!(n, Need { tick: (20.0 + 30.0) / 64.0, line: "Needs ~30 GB".into(), short: false });
     // a sliver short (under a GB, rounded up to 1): short; exactly fits: fine
-    assert!(need(Some(44.0 * 1024.0 + 10.0), 65536.0, 44.0 * 1024.0).unwrap().line.ends_with("~1 GB short"));
+    assert!(need(Some(44.0 * 1024.0 + 10.0), 65536.0, 44.0 * 1024.0).unwrap().short);
     assert!(!need(Some(44.0 * 1024.0), 65536.0, 44.0 * 1024.0).unwrap().short);
     // unknown: no tick, no line
     assert_eq!(need(None, 65536.0, 1.0), None);
