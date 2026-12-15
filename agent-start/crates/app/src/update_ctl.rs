@@ -436,9 +436,9 @@ impl UpdateCtl {
 
     /// "Install" on the question: the download starts (install()), for the version asked about only.
     pub fn confirm(&mut self, engine_busy: bool, engine: &str) {
-        let Some((v, _)) = self.asking.take() else { return };
+        let Some((v, at)) = self.asking.take() else { return };
         self.install_text.clear();
-        if self.sched.offer.as_ref().is_some_and(|o| o.version == v) {
+        if at.elapsed().as_secs() < ASK_FOR_S && self.sched.offer.as_ref().is_some_and(|o| o.version == v) {
             self.install(engine_busy, engine);
         }
     }

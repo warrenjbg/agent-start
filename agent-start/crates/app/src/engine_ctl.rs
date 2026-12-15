@@ -340,6 +340,8 @@ pub struct EngineCtl {
     served_epoch: u64,
     /// the watcher threads' resume watch: handed to the next set when the supervisor is rebuilt
     resume_handle: Option<crate::watchers::ResumeHandle>,
+    /// the running watchers' not-a-game list (set when it is saved; they read it each pass)
+    live_exclude: Option<crate::watchers::LiveExclude>,
     /// when a refused reload was last retried (Settings changed config.json while the old engine still held on)
     reload_retry_at: Option<Instant>,
 }
@@ -390,11 +392,13 @@ impl EngineCtl {
         let mut watch = WatchController::new(&saved);
         watch.cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         let (mut mgr, mut watch_rx, mut resume_handle) = (None, None, None);
+        let mut live_exclude = None;
         if let Some(cfg) = &cfg {
             let (wtx, wrx) = channel();
             let (m, w) = pc.build(&home, cfg, wtx, t0);
             mgr = Some(m);
             resume_handle = Some(w.resume_handle());
+            live_exclude = Some(w.exclude_handle());
             watch.watchers = Some(Box::new(w));
             watch_rx = Some(wrx);
         }
@@ -445,6 +449,7 @@ impl EngineCtl {
             keep_records: false,
             reload_when_idle: false,
             resume_handle,
+            live_exclude,
             reload_retry_at: None,
             usage: Some(agent_start_system::usage_file::UsageFile::open(
                 home.join(agent_start_core::usage_history::FILE_NAME),
@@ -519,6 +524,7 @@ impl EngineCtl {
     }
 
     fn launch_engine(&mut self) {
+        self.fit_pending = None; // a pre-check left from another start never stands for this one
         let Some(m) = self.mgr.clone() else { return };
         let (t1, t2) = (self.tx.clone(), self.tx.clone());
         let ready = Box::new(move || {
@@ -777,6 +783,7 @@ impl EngineCtl {
                 handle.put(r); // same target, same start time (one clock): expiry and cancel carry over
             }
             self.resume_handle = Some(handle);
+            self.live_exclude = Some(w.exclude_handle());
             self.watch.watchers = Some(Box::new(w));
             self.watch_rx = Some(wrx);
         }
@@ -980,7 +987,9 @@ impl EngineCtl {
             Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
             _ => Vec::new(),
         };
-        crate::watchers::set_game_exclude(list);
+        if let Some(l) = &self.live_exclude {
+            l.set(list);
+        }
     }
 
     /// Where a second start's request goes (core::protocol: the same handling as a click on this run's toasts).
@@ -1185,7 +1194,9 @@ impl EngineCtl {
                     self.fit_pending = None;
                     self.gpu_fit_pre = fits == Some(false);
                     if self.update_installing.get() {
-                        self.ui = Ui::Idle; // the installer runs now: nothing starts
+                        // the installer runs now: nothing starts (the app exits in a moment; the apps closed for this
+                        // start are not reopened, as with any start the installer cuts short)
+                        self.ui = Ui::Idle;
                         continue;
                     }
                     self.launch_engine();
@@ -1622,6 +1633,17 @@ impl WatchHost for EngineCtl {
         let Some(m) = self.mgr.clone() else { return false };
         if !matches!(self.ui, Ui::Starting(_)) {
             return false;
+        }
+        if self.fit_pending.take().is_some() {
+            // still in the GPU-fit pre-check: nothing was launched, and its answer now launches nothing (Python's
+            // cancel_start bumps the start token). It ends as a cancelled start does (the next drain): the turn-on
+            // is offered once the game closes, and the closed apps are not started again over the game.
+            self.ui = Ui::Stopping;
+            self.skip_reopen_once = true;
+            let r = StopResult { ok: true, released: false, port_released: true, killed_pids: Vec::new(),
+                                 ram_freed_mb: 0.0, unload: "skipped".into(), error: None, cancelled_start: true };
+            let _ = self.tx.send(Ev::Stopped(r));
+            return true;
         }
         let tx = self.tx.clone();
         let started = m.stop_endpoint(

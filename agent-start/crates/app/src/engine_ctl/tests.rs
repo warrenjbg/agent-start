@@ -1001,3 +1001,20 @@ fn the_gpu_fit_precheck_runs_before_the_launch_and_its_verdict_shows() {
     assert_eq!(pc.fit_asked.load(Ordering::SeqCst), 0);
     assert!(!c.gpu_fit_slow());
 }
+
+#[test]
+fn a_game_during_the_gpu_fit_precheck_launches_nothing() {
+    let (mut c, pc, _h) = ctl(None);
+    c.fit_precheck_on = true;
+    *pc.fit.lock().unwrap() = Some(true);
+    c.start_engine();
+    assert!(c.fit_pending.is_some());
+    use agent_start_core::watch_controller::WatchHost;
+    assert!(WatchHost::cancel_start(&mut c), "the start is cancelled (it never launched)");
+    pump(&mut c, "the cancelled start", |c| c.ui == Ui::Idle);
+    std::thread::sleep(Duration::from_millis(100));
+    c.drain();
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "the pre-check's answer launches nothing");
+    assert_eq!(pc.sup().stop_count(), 0, "nothing to stop");
+    assert_eq!(c.ui, Ui::Idle);
+}

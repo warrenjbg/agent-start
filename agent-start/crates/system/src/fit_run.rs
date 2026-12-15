@@ -110,7 +110,9 @@ pub const FIT_PRECHECK_WAIT_S: f64 = 6.0;
 pub fn precheck(cfg: &PyValue) -> Option<bool> {
     let prog = llama_models::configured_program(cfg)?;
     let mut chk = llama_fit::fit_check(cfg, &WinFitFs)?;
-    chk.timeout_s = chk.timeout_s.min(FIT_PRECHECK_WAIT_S - 1.0);
+    // as Python: `min(timeout or WAIT, WAIT - 1)` (0, NaN or junk get the full wait)
+    let t = if chk.timeout_s.is_finite() && chk.timeout_s > 0.0 { chk.timeout_s } else { FIT_PRECHECK_WAIT_S };
+    chk.timeout_s = t.min(FIT_PRECHECK_WAIT_S - 1.0);
     let cfg = cfg.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()

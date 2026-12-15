@@ -43,6 +43,7 @@ pub struct Watchers {
     game: Arc<(Mutex<GameCore>, Condvar)>,
     resume: Arc<(Mutex<ResumeCore>, Condvar)>,
     t0: Instant,
+    exclude: LiveExclude,
 }
 
 fn strs(cfg: &serde_json::Value, key: &str) -> Vec<String> {
@@ -54,21 +55,24 @@ fn strs(cfg: &serde_json::Value, key: &str) -> Vec<String> {
     }
 }
 
-/// The not-a-game list as the app has it now. Python's watchers read the live config's game_exclude on every pass,
-/// so a toast's "Not a game" or a Settings change applies at once; here the app sets it when the list is saved
-/// (EngineCtl) and both watch threads read it each pass. None: the list the threads were started with.
-static LIVE_EXCLUDE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// The not-a-game list as the app has it now, one per set of watchers. Python's watchers read the live config's
+/// game_exclude on every pass, so a toast's "Not a game" or a Settings change applies at once; here the app sets it
+/// when the list is saved (EngineCtl) and both watch threads read it each pass. None: the list they started with.
+#[derive(Clone, Default)]
+pub struct LiveExclude(Arc<Mutex<Option<Vec<String>>>>);
 
-/// The not-a-game list changed (written to config.json): the running watchers use it from their next pass.
-pub fn set_game_exclude(list: Vec<String>) {
-    if let Ok(mut l) = LIVE_EXCLUDE.lock() {
-        *l = Some(list);
+impl LiveExclude {
+    /// The not-a-game list changed (written to config.json): the running watchers use it from their next pass.
+    pub fn set(&self, list: Vec<String>) {
+        if let Ok(mut l) = self.0.lock() {
+            *l = Some(list);
+        }
     }
-}
 
-/// The list a pass uses: the live one, else the config the threads were started with.
-fn game_exclude(cfg: &serde_json::Value) -> Vec<String> {
-    LIVE_EXCLUDE.lock().ok().and_then(|l| l.clone()).unwrap_or_else(|| strs(cfg, "game_exclude"))
+    /// The list a pass uses: the live one, else the config the threads were started with.
+    fn get(&self, cfg: &serde_json::Value) -> Vec<String> {
+        self.0.lock().ok().and_then(|l| l.clone()).unwrap_or_else(|| strs(cfg, "game_exclude"))
+    }
 }
 
 /// pid -> session from one snapshot: only processes in this app's session count.
@@ -90,22 +94,23 @@ impl Watchers {
             Arc::new((Mutex::new(ResumeCore { resume: ResumeWatcher::default(), stop: false }), Condvar::new()));
         let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         let system_root = std::env::var("SystemRoot").or_else(|_| std::env::var("windir")).unwrap_or_default();
+        let exclude = LiveExclude::default();
         {
-            let (game, cfg, tx) = (game.clone(), cfg.clone(), tx.clone());
+            let (game, cfg, tx, ex) = (game.clone(), cfg.clone(), tx.clone(), exclude.clone());
             let (cwd, system_root) = (cwd.clone(), system_root.clone());
             std::thread::Builder::new()
                 .name("game-watch".into())
-                .spawn(move || game_thread(&game, &cfg, &mgr, &tx, t0, &cwd, &system_root))
+                .spawn(move || game_thread(&game, &cfg, &ex, &mgr, &tx, t0, &cwd, &system_root))
                 .expect("game-watch thread");
         }
         {
-            let resume = resume.clone();
+            let (resume, ex) = (resume.clone(), exclude.clone());
             std::thread::Builder::new()
                 .name("resume-watch".into())
-                .spawn(move || resume_thread(&resume, &cfg, &tx, t0, &cwd, &system_root))
+                .spawn(move || resume_thread(&resume, &cfg, &ex, &tx, t0, &cwd, &system_root))
                 .expect("resume-watch thread");
         }
-        Self { game, resume, t0 }
+        Self { game, resume, t0, exclude }
     }
 
     fn mono(&self) -> f64 {
@@ -122,7 +127,7 @@ impl Watchers {
         ));
         let resume =
             Arc::new((Mutex::new(ResumeCore { resume: ResumeWatcher::default(), stop: false }), Condvar::new()));
-        Self { game, resume, t0 }
+        Self { game, resume, t0, exclude: LiveExclude::default() }
     }
 
     #[cfg(test)]
@@ -176,6 +181,11 @@ impl ResumeHandle {
 }
 
 impl Watchers {
+    /// Where the app hands these watchers a newly saved not-a-game list.
+    pub fn exclude_handle(&self) -> LiveExclude {
+        self.exclude.clone()
+    }
+
     pub fn resume_handle(&self) -> ResumeHandle {
         ResumeHandle(self.resume.clone())
     }
@@ -240,9 +250,11 @@ impl WatcherPort for Watchers {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn game_thread(
     core: &(Mutex<GameCore>, Condvar),
     cfg: &serde_json::Value,
+    exclude: &LiveExclude,
     mgr: &EndpointManager,
     tx: &Sender<WatchEv>,
     t0: Instant,
@@ -270,7 +282,7 @@ fn game_thread(
             c.games.generation()
         };
         let procs = snap.take();
-        let excl = game_exclude(cfg); // read each pass: "Not a game" applies at once
+        let excl = exclude.get(cfg); // read each pass: "Not a game" applies at once
         let mono = t0.elapsed().as_secs_f64();
         let session_ok = session_filter(procs.as_deref().unwrap_or(&[]));
         let env = MemEnv {
@@ -309,6 +321,7 @@ fn game_thread(
 fn resume_thread(
     core: &(Mutex<ResumeCore>, Condvar),
     cfg: &serde_json::Value,
+    exclude: &LiveExclude,
     tx: &Sender<WatchEv>,
     t0: Instant,
     cwd: &str,
@@ -329,7 +342,7 @@ fn resume_thread(
             (c.resume.generation(), c.resume.wants_parents(system_root))
         };
         let procs = snap.take();
-        let excl = game_exclude(cfg);
+        let excl = exclude.get(cfg);
         let session_ok = session_filter(procs.as_deref().unwrap_or(&[]));
         let parents = parents_wanted.then(|| resume_watch::parents_of(procs.as_deref().unwrap_or(&[])));
         let me = std::process::id();
@@ -365,10 +378,10 @@ mod live_exclude_tests {
     #[test]
     fn the_watchers_read_the_saved_not_a_game_list_each_pass() {
         let cfg = serde_json::json!({"game_exclude": ["old.exe"]});
-        let before = LIVE_EXCLUDE.lock().unwrap().take();
-        assert_eq!(game_exclude(&cfg), ["old.exe"], "nothing saved yet: the list they started with");
-        set_game_exclude(vec!["old.exe".into(), "Launcher.exe".into()]);
-        assert_eq!(game_exclude(&cfg), ["old.exe", "Launcher.exe"]);
-        *LIVE_EXCLUDE.lock().unwrap() = before;
+        let w = Watchers::inert(Instant::now());
+        let live = w.exclude_handle();
+        assert_eq!(live.get(&cfg), ["old.exe"], "nothing saved yet: the list they started with");
+        w.exclude_handle().set(vec!["old.exe".into(), "Launcher.exe".into()]);
+        assert_eq!(live.get(&cfg), ["old.exe", "Launcher.exe"], "the threads' handle sees the saved list");
     }
 }
