@@ -38,14 +38,13 @@ component FadeIn inherits Rectangle {
     animate opacity { duration: Theme.fold; easing: Motion.ease; }
 }
 
-// One stat's slot on Overview: fades in when it opens under More stats (200 ms; none with Windows' animations off),
-// and stays dimmed while it is being dragged. At full opacity it draws no layer.
+// One stat's slot on Overview: fades in when it opens under More stats (200 ms; none with Windows' animations off).
+// At full opacity it draws no layer.
 component SlotFade inherits Rectangle {
     in property <bool> fade;
-    in property <bool> dim;
     property <float> shown: root.fade ? 0 : 1;
     init => { self.shown = 1; }
-    opacity: root.shown * (root.dim ? 0.4 : 1);
+    opacity: root.shown;
     animate opacity { duration: Theme.fold; easing: Motion.ease; }
 }
 
@@ -656,7 +655,7 @@ export component AppWindow inherits Window {
     property <int> drag-from: -1;
     property <length> drag-y;
     property <int> drop-at: -1;
-    // after a key move, the slot whose grip takes the focus
+    // after a key move, the slot that takes the focus
     property <int> focus-slot: -1;
     // the line that stands in for context and speeds while the model is not serving
     property <string> waiting-line: root.busy ? "Speeds appear once the model is loaded."
@@ -1165,11 +1164,11 @@ export component AppWindow inherits Window {
 
 
             // ---- the stats in the user's order (state.json stat_order): the pinned ones, the "More stats" row, then
-            // the unpinned ones while it is open. A stat's grip (its left edge, shown on hover or focus) drags it to
-            // another slot: past the More stats row it is unpinned, above it pinned. Up / Down move it from the keys.
+            // the unpinned ones while it is open. Press anywhere on a stat and move: it lifts and drags to another
+            // slot (past the More stats row it is unpinned, above it pinned); a press that does not move stays a
+            // click on what is under it (the label's fold, the pin). Tab to a stat and Up / Down move it.
             // A slot hidden by the engine's state (Context while off) keeps its place in the list.
-            for kind[p] in root.stat-slots: slot := TouchArea {
-                // the parent of the stat's own buttons: it keeps its hover while the pointer is over them
+            for kind[p] in root.stat-slots: slot := FocusScope {
                 height: col.preferred-height;
                 property <bool> shown: root.slot-shown(p);
                 property <bool> pinned: p < root.stat-more-at;
@@ -1191,101 +1190,160 @@ export component AppWindow inherits Window {
                 changed hot => { if hot { root.drop-at = lower ? p + 1 : p; } }
                 changed lower => { if hot { root.drop-at = lower ? p + 1 : p; } }
 
-                col := VerticalLayout {
-                    if slot.shown: SlotFade {
-                        fade: p > root.stat-more-at;
-                        dim: root.drag-from == p;
-                        VerticalLayout {
-                            if kind == 0: MemorySection {
-                                line: slot.line;
-                                number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
-                                legend-engine: root.legend-engine; legend-apps: root.legend-apps;
-                                legend-free: root.legend-free;
-                                need-tick: root.need-tick; need-line: root.need-line; need-short: root.need-short;
-                                segs: root.ram-segs; segs-open: root.ram-segs-open;
-                                ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
-                                ram-open <=> root.ram-open;
-                                pinned: slot.pinned;
-                                toggle-pin => { root.toggle-pin("memory"); }
-                            }
-                            if kind == 1: VramSection {
-                                line: slot.line;
-                                number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs;
-                                segs-open: root.vram-segs-open;
-                                legend-engine: root.vram-legend-engine; legend-other: root.vram-legend-other;
-                                legend-free: root.vram-legend-free; rows: root.vram-rows;
-                                caption: root.vram-caption; open <=> root.vram-open;
-                                pinned: slot.pinned;
-                                toggle-pin => { root.toggle-pin("vram"); }
-                            }
-                            if kind == 2 && root.serving: ContextSection {
-                                line: slot.line;
-                                number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone;
-                                segs: root.ctx-segs; segs-open: root.ctx-segs-open;
-                                legend: root.ctx-legend;
-                                rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source;
-                                files: root.ctx-files;
-                                open <=> root.ctx-open; files-open <=> root.ctx-files-open;
-                                pinned: slot.pinned;
-                                toggle-pin => { root.toggle-pin("context"); }
-                            }
-                            if slot.speed && root.serving: Section {
-                                line: slot.line;
-                                pad-top: slot.tight-top ? 0px : slot.line ? Theme.section-pad : 4px;
-                                pad-bottom: slot.tight-bottom ? 0px : Theme.section-pad;
-                                if root.metrics-down: Notice {
-                                    head: "Metrics unavailable";
-                                    body: "The engine does not answer its polls.";
-                                }
-                                if !root.metrics-down: SpeedRow {
-                                    label: slot.what;
-                                    bars: kind == 3 ? root.decode : root.prompt;
-                                    number: kind == 3 ? root.decode-value : root.prompt-value;
+                focus-on-click: false;
+                focus-on-tab-navigation: slot.shown && slot.movable;
+                accessible-role: list-item;
+                accessible-label: slot.what + (slot.pinned ? ", pinned" : ", under More stats");
+                accessible-description: "Up and down arrow keys move it; past More stats it is unpinned";
+                accessible-action-decrement => { root.key-move(p, true); }
+                accessible-action-increment => { root.key-move(p, false); }
+                key-pressed(e) => {
+                    if !slot.movable { return reject; }
+                    if e.text == Key.UpArrow { root.key-move(p, true); return accept; }
+                    if e.text == Key.DownArrow { root.key-move(p, false); return accept; }
+                    return reject;
+                }
+                // a key move: the focus follows the stat to its new slot
+                property <bool> want: root.focus-slot == p;
+                init => { if self.want { self.focus(); root.focus-slot = -1; } }
+                changed want => { if self.want { self.focus(); root.focus-slot = -1; } }
+
+                // lifted while it is dragged: the raised surface behind it, a little wider than its text (a fill and a
+                // border, no shadow)
+                if root.drag-from == p: Rectangle {
+                    x: -8px;
+                    width: parent.width + 16px;
+                    background: Theme.surface;
+                    border-radius: Theme.radius-button;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                }
+                // the keyboard's focus: a ring around the whole stat
+                if slot.has-focus && root.drag-from != p: Rectangle {
+                    x: -6px;
+                    width: parent.width + 12px;
+                    border-radius: Theme.radius-button;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                }
+                // the whole stat is the handle: past the threshold (8 px up or down) the press becomes a drag and its
+                // buttons get no click; before that, the press and release go to what is under the pointer
+                SwipeGestureHandler {
+                    width: parent.width;
+                    height: parent.height;
+                    enabled: slot.shown && slot.movable;
+                    handle-swipe-up: true;
+                    handle-swipe-down: true;
+                    moved => {
+                        if self.swiping && root.drag-from != p {
+                            root.drop-at = p;
+                            root.drag-from = p;
+                        }
+                        if root.drag-from == p {
+                            root.drag-y = self.absolute-position.y + self.current-position.y;
+                        }
+                    }
+                    swiped => {
+                        if root.drag-from == p { root.move-stat(p, root.drop-at, false); }
+                        root.drag-from = -1;
+                    }
+                    cancelled => { root.drag-from = -1; }
+
+                    col := VerticalLayout {
+                        if slot.shown: SlotFade {
+                            fade: p > root.stat-more-at;
+                            VerticalLayout {
+                                if kind == 0: MemorySection {
+                                    line: slot.line;
+                                    number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
+                                    legend-engine: root.legend-engine; legend-apps: root.legend-apps;
+                                    legend-free: root.legend-free;
+                                    need-tick: root.need-tick; need-line: root.need-line; need-short: root.need-short;
+                                    segs: root.ram-segs; segs-open: root.ram-segs-open;
+                                    ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
+                                    ram-open <=> root.ram-open;
                                     pinned: slot.pinned;
-                                    toggle-pin => { root.toggle-pin(kind == 3 ? "decode" : "prompt"); }
+                                    toggle-pin => { root.toggle-pin("memory"); }
                                 }
-                            }
-                            // context and speeds while the model is not serving: one line in their first slot
-                            if kind >= 2 && kind <= 4 && !root.serving: Section {
-                                line: slot.line;
-                                Text {
-                                    text: root.waiting-line;
-                                    color: Theme.muted;
-                                    font-size: Theme.fs-label;
-                                    wrap: word-wrap;
+                                if kind == 1: VramSection {
+                                    line: slot.line;
+                                    number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs;
+                                    segs-open: root.vram-segs-open;
+                                    legend-engine: root.vram-legend-engine; legend-other: root.vram-legend-other;
+                                    legend-free: root.vram-legend-free; rows: root.vram-rows;
+                                    caption: root.vram-caption; open <=> root.vram-open;
+                                    pinned: slot.pinned;
+                                    toggle-pin => { root.toggle-pin("vram"); }
                                 }
-                            }
-                            // the More stats row: opens and closes the unpinned stats in place
-                            if kind == 5: VerticalLayout {
-                                spacing: 0px;
-                                if slot.line: Divider { }
-                                Rectangle {
-                                    height: 36px;
-                                    accessible-role: button;
-                                    accessible-label: root.expanded ? "Fewer stats" : "More stats";
-                                    accessible-action-default => { root.set-expanded(!root.expanded); }
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        Text {
-                                            text: root.expanded ? "Fewer stats" : "More stats";
-                                            color: more.has-hover ? Theme.text-2 : Theme.muted;
-                                            font-size: Theme.fs-label;
-                                            vertical-alignment: center;
-                                            horizontal-stretch: 1;
-                                        }
-                                        Text {
-                                            text: root.expanded ? Theme.i-chevron-up : Theme.i-chevron-down;
-                                            font-family: Theme.icon-font;
-                                            font-size: 10px;
-                                            color: Theme.muted;
-                                            vertical-alignment: center;
-                                            width: Theme.hit;
-                                            horizontal-alignment: center;
-                                        }
+                                if kind == 2 && root.serving: ContextSection {
+                                    line: slot.line;
+                                    number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone;
+                                    segs: root.ctx-segs; segs-open: root.ctx-segs-open;
+                                    legend: root.ctx-legend;
+                                    rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source;
+                                    files: root.ctx-files;
+                                    open <=> root.ctx-open; files-open <=> root.ctx-files-open;
+                                    pinned: slot.pinned;
+                                    toggle-pin => { root.toggle-pin("context"); }
+                                }
+                                if slot.speed && root.serving: Section {
+                                    line: slot.line;
+                                    pad-top: slot.tight-top ? 0px : slot.line ? Theme.section-pad : 4px;
+                                    pad-bottom: slot.tight-bottom ? 0px : Theme.section-pad;
+                                    if root.metrics-down: Notice {
+                                        head: "Metrics unavailable";
+                                        body: "The engine does not answer its polls.";
                                     }
-                                    more := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.set-expanded(!root.expanded); }
+                                    if !root.metrics-down: SpeedRow {
+                                        label: slot.what;
+                                        bars: kind == 3 ? root.decode : root.prompt;
+                                        number: kind == 3 ? root.decode-value : root.prompt-value;
+                                        pinned: slot.pinned;
+                                        toggle-pin => { root.toggle-pin(kind == 3 ? "decode" : "prompt"); }
+                                    }
+                                }
+                                // context and speeds while the model is not serving: one line in their first slot
+                                if kind >= 2 && kind <= 4 && !root.serving: Section {
+                                    line: slot.line;
+                                    Text {
+                                        text: root.waiting-line;
+                                        color: Theme.muted;
+                                        font-size: Theme.fs-label;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                // the More stats row: opens and closes the unpinned stats in place
+                                if kind == 5: VerticalLayout {
+                                    spacing: 0px;
+                                    if slot.line: Divider { }
+                                    Rectangle {
+                                        height: 36px;
+                                        accessible-role: button;
+                                        accessible-label: root.expanded ? "Fewer stats" : "More stats";
+                                        accessible-action-default => { root.set-expanded(!root.expanded); }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: root.expanded ? "Fewer stats" : "More stats";
+                                                color: more.has-hover ? Theme.text-2 : Theme.muted;
+                                                font-size: Theme.fs-label;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
+                                            Text {
+                                                text: root.expanded ? Theme.i-chevron-up : Theme.i-chevron-down;
+                                                font-family: Theme.icon-font;
+                                                font-size: 10px;
+                                                color: Theme.muted;
+                                                vertical-alignment: center;
+                                                width: Theme.hit;
+                                                horizontal-alignment: center;
+                                            }
+                                        }
+                                        more := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.set-expanded(!root.expanded); }
+                                        }
                                     }
                                 }
                             }
@@ -1300,72 +1358,6 @@ export component AppWindow inherits Window {
                     height: 2px;
                     border-radius: 1px;
                     background: Theme.accent;
-                }
-
-                // the grip: in the window's left margin, at the label row; drag it, or Tab to it and press Up / Down
-                if slot.shown && slot.movable: grip := FocusScope {
-                    x: -16px;
-                    y: (Theme.hit - self.height) / 2 + (slot.line ? Theme.section-pad + 1px : slot.tight-top ? 0px
-                        : 4px);
-                    width: 14px;
-                    height: Theme.hit;
-                    focus-on-click: false;
-                    focus-on-tab-navigation: true;
-                    accessible-role: button;
-                    accessible-label: "Move " + slot.what + (slot.pinned ? ", pinned" : ", under More stats");
-                    accessible-description: "Up and down arrow keys move it; past More stats it is unpinned";
-                    accessible-action-decrement => { root.key-move(p, true); }
-                    accessible-action-increment => { root.key-move(p, false); }
-                    key-pressed(e) => {
-                        if e.text == Key.UpArrow { root.key-move(p, true); return accept; }
-                        if e.text == Key.DownArrow { root.key-move(p, false); return accept; }
-                        return reject;
-                    }
-                    // a key move: the focus follows the stat to its new slot
-                    property <bool> want: root.focus-slot == p;
-                    init => { if self.want { self.focus(); root.focus-slot = -1; } }
-                    changed want => { if self.want { self.focus(); root.focus-slot = -1; } }
-                    property <bool> on: grip-ta.has-hover || grip-ta.pressed || self.has-focus || root.drag-from == p
-                        || (slot.has-hover && root.drag-from < 0);
-                    Rectangle {
-                        border-radius: 4px;
-                        border-width: grip.has-focus ? 1px : 0px;
-                        border-color: Theme.accent;
-                        background: grip-ta.pressed || root.drag-from == p ? Theme.press
-                            : grip-ta.has-hover ? Theme.hover : transparent;
-                        animate background { duration: Theme.fast; easing: Motion.ease; }
-                        // six dots, two columns of three
-                        for d in 6: Rectangle {
-                            x: parent.width / 2 - 3px + mod(d, 2) * 4px;
-                            y: parent.height / 2 - 5px + floor(d / 2) * 4px;
-                            width: 2px;
-                            height: 2px;
-                            border-radius: 1px;
-                            background: grip.on ? Theme.muted : transparent;
-                            animate background { duration: Theme.fast; easing: Motion.ease; }
-                        }
-                    }
-                    grip-ta := TouchArea {
-                        mouse-cursor: root.drag-from == p ? MouseCursor.grabbing : MouseCursor.grab;
-                        // moved comes only while pressed: past 4 px it is a drag
-                        moved => {
-                            if root.drag-from != p && abs(self.mouse-y - self.pressed-y) > 4px {
-                                root.drop-at = p;
-                                root.drag-from = p;
-                            }
-                            if root.drag-from == p {
-                                root.drag-y = self.absolute-position.y + self.mouse-y;
-                            }
-                        }
-                        pointer-event(e) => {
-                            if e.kind == PointerEventKind.up && root.drag-from == p {
-                                root.move-stat(p, root.drop-at, false);
-                            }
-                            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
-                                root.drag-from = -1;
-                            }
-                        }
-                    }
                 }
             }
         }

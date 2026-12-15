@@ -1896,7 +1896,7 @@ fn tray_model_pick(ctl: &Rc<RefCell<EngineCtl>>, now: &tray_models::TrayModels, 
 }
 
 /// The stats' slots on Overview (panels::slots). The model is changed in place when it keeps its length, so the
-/// window keeps its slots (and the grip that has the keyboard focus) instead of building them again.
+/// window keeps its slots (and the stat that has the keyboard focus) instead of building them again.
 pub(crate) fn show_stat_slots(ui: &AppWindow, slots: &[i32]) {
     let model = ui.get_stat_slots();
     match model.as_any().downcast_ref::<VecModel<i32>>() {

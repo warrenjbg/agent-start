@@ -593,8 +593,8 @@ fn frame(win: &Rc<MinimalSoftwareWindow>, w: u32, h: u32, path: &std::path::Path
     std::fs::write(path, bmp(&buf, w, h)).unwrap();
 }
 
-/// Overview's stats dragged with the pointer, as the user does it: the grip on hover, mid-drag (the stat dimmed, the
-/// drop line in the gap), and the order after the drop (Video memory moved under More stats, between Generating
+/// Overview's stats dragged with the pointer, as the user does it: a still press is a click on the
+/// label, then a press anywhere on the stat that moves: mid-drag (the stat lifted, the drop line in the gap), and the order after the drop (Video memory moved under More stats, between Generating
 /// and Reading prompt). The window's callback does what main.rs does.
 fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     use slint::platform::{PointerEventButton, WindowEvent};
@@ -616,23 +616,35 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     win.set_size(slint::PhysicalSize::new(w, h));
     ui.show().unwrap();
     let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
-    // the pointer over Video memory's label: its grip shows in the margin
+    // a press on Video memory's label that does not move is a click: it opens the label's list, nothing moves
+    let click = |x: f32, y: f32| {
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
+        win.dispatch_event(WindowEvent::PointerPressed { position: at(x, y), button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(x + 2.0, y + 3.0) });
+        win.dispatch_event(WindowEvent::PointerReleased { position: at(x + 2.0, y + 3.0), button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    };
+    click(40.0, VRAM_LABEL_Y);
+    assert!(ui.get_vram_open(), "a still press on the label is the label's click");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 5, 2, 3, 4], "a click moves nothing");
+    click(40.0, VRAM_LABEL_Y);
+    assert!(!ui.get_vram_open());
+    // pressed on the label (anywhere on the stat would do) and moved down to the lower half of Generating
     win.dispatch_event(WindowEvent::PointerMoved { position: at(60.0, VRAM_LABEL_Y) });
-    frame(win, w, h, &dir.join(format!("stats-grip-{t}.bmp")));
-    // pressed on the grip and moved down to the lower half of Generating
-    win.dispatch_event(WindowEvent::PointerMoved { position: at(8.0, VRAM_LABEL_Y) });
-    win.dispatch_event(WindowEvent::PointerPressed { position: at(8.0, VRAM_LABEL_Y), button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerPressed { position: at(60.0, VRAM_LABEL_Y), button: PointerEventButton::Left });
     for y in [VRAM_LABEL_Y + 10.0, VRAM_LABEL_Y + 60.0, DROP_Y - 20.0, DROP_Y] {
-        win.dispatch_event(WindowEvent::PointerMoved { position: at(8.0, y) });
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(60.0, y) });
         slint::platform::update_timers_and_animations();
     }
     frame(win, w, h, &dir.join(format!("stats-drag-{t}.bmp")));
-    win.dispatch_event(WindowEvent::PointerReleased { position: at(8.0, DROP_Y), button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerReleased { position: at(60.0, DROP_Y), button: PointerEventButton::Left });
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
     assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "vram dropped after Generating");
+    assert!(!ui.get_vram_open(), "the drag was no click");
     frame(win, w, h, &dir.join(format!("stats-reordered-{t}.bmp")));
-    // from the keys: Tab reaches Memory's grip; Down moves it past More stats (unpinned), and the focus follows it
+    // from the keys: Tab reaches Memory (a ring around it); Down moves it past More stats (unpinned), and the focus
+    // follows it
     let key = |k: slint::platform::Key| {
         win.dispatch_event(WindowEvent::KeyPressed { text: k.into() });
         win.dispatch_event(WindowEvent::KeyReleased { text: k.into() });
@@ -648,7 +660,7 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
 }
 
 /// Where stats_drag points (logical px, from the picture overview-fold with Video memory pinned): Video memory's
-/// label row, and the lower half of the Generating row under More stats.
+/// label row (its first 60 px: the label and its fold chevron), and the lower half of the Generating row under More stats.
 const VRAM_LABEL_Y: f32 = 244.0;
 const DROP_Y: f32 = 458.0;
 
