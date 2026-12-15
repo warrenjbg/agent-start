@@ -193,9 +193,12 @@ fn sweep_gb(mb: Option<f64>) -> String {
 /// The close-apps list's display names by exe path (core::app_names on the exe's version strings). Filled by a
 /// short-lived worker the first time a list asks for an exe; until then (and when the read fails) the process
 /// name, raised, stands in. Display text only.
+/// An exe's (product name, file description), as read.
+type VersionStrings = (Option<String>, Option<String>);
+
 #[derive(Default)]
 struct AppNames {
-    known: Arc<Mutex<std::collections::HashMap<String, (Option<String>, Option<String>)>>>,
+    known: Arc<Mutex<std::collections::HashMap<String, VersionStrings>>>,
     asked: std::collections::HashSet<String>,
 }
 
@@ -633,7 +636,9 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
                 label: name.trim().into(),
                 detail: detail.trim().into(),
                 current,
-                fit: fit.as_ref().map(|f| f.label()).unwrap_or_default().into(),
+                // the rows name problems only ("needs ~3 GB more", "will read from SSD"): a fine or unknown fit
+                // says nothing here (the engine block's status line still does)
+                fit: fit.as_ref().filter(|f| f.tone() == 1).map(|f| f.label()).unwrap_or_default().into(),
                 fit_tone: fit.as_ref().map_or(2, |f| f.tone()),
             }
         })
@@ -647,7 +652,8 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     w.set_vision_on(v.vision_on);
     w.set_vision_label(v.vision_label.into());
     let mut msg = v.message;
-    if !ctl.is_idle() && msg.is_empty() && v.can_apply {
+    let starting = matches!(ctl.ui, Ui::Starting(_) | Ui::Preparing);
+    if ctl.ui == Ui::Serving && msg.is_empty() && v.can_apply {
         msg = format!("{} is on: switching turns it off and starts the new model", ctl.name);
     }
     let ask = c.engine_ask.and_then(|i| picker_ctl::ENGINES.get(i)).filter(|_| ctl.ui == Ui::Serving);
@@ -657,11 +663,17 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     }
     w.set_message(msg.into());
     w.set_can_apply(v.can_apply || ask.is_some());
-    // starting or stopping: the strip and the greyed button say so; the chosen row stays chosen for later
+    // starting: one block at the top says so and why, and the button queues the pick ("Switch when ready");
+    // stopping: the block, and the button waits
     w.set_busy(picker_busy(ctl).into());
+    w.set_busy_starting(starting);
     w.set_current_same(v.current_same && ask.is_none());
     w.set_apply_label(
-        if ask.is_some() {
+        if starting {
+            "Switch when ready"
+        } else if ctl.ui == Ui::Stopping {
+            "Wait until it has stopped"
+        } else if ask.is_some() {
             "Turn off and switch"
         } else if v.current_changed && ctl.ui == Ui::Serving {
             "Restart with these settings"
@@ -681,15 +693,16 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     w.set_build_index(v.build_index);
 }
 
-/// "Strata is starting… 0:12" / "Strata is stopping…" while the engine is busy (the picker's strip and button);
-/// empty when it is off or serving.
+/// "Strata is starting Qwen3-30B · 0:12" / "Strata is stopping…" while the engine is busy (the picker's block at
+/// the top); empty when it is off or serving.
 fn picker_busy(ctl: &EngineCtl) -> String {
+    let model = ctl.model.as_deref().map(|m| format!(" {}", short(&model_title(m), 28))).unwrap_or_default();
     match ctl.ui {
         Ui::Starting(t0) => {
             let s = t0.elapsed().as_secs();
-            format!("{} is starting… {}:{:02}", ctl.name, s / 60, s % 60)
+            format!("{} is starting{model} · {}:{:02}", ctl.name, s / 60, s % 60)
         }
-        Ui::Preparing => format!("{} is starting…", ctl.name),
+        Ui::Preparing => format!("{} is starting{model}", ctl.name),
         Ui::Stopping => format!("{} is stopping…", ctl.name),
         Ui::Idle | Ui::Serving => String::new(),
     }
@@ -818,6 +831,16 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
                     Ok(()) => *cc.borrow_mut() = picker_ctl::PickerCtl::load(&path),
                     Err(e) => cc.borrow_mut().message = e,
                 }
+            }
+            rd();
+        });
+    }
+    {
+        // the busy block's "Cancel the start": the main button's Cancel (the start stops; nothing else changes)
+        let (ctl, rd) = (ctl.clone(), redraw.clone());
+        w.on_cancel_start(move || {
+            if matches!(ctl.borrow().ui, Ui::Starting(_) | Ui::Preparing) {
+                ctl.borrow_mut().toggle();
             }
             rd();
         });
@@ -1998,7 +2021,15 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.on_pending_cancel({
         let ctl = ctl.clone();
-        move || ctl.borrow_mut().cancel_pending_stop()
+        move || {
+            let mut c = ctl.borrow_mut();
+            // the line's Cancel: the waiting stop's, else the switch waiting for the start
+            if c.queued_line().is_some() && c.pending_texts().is_none() {
+                c.cancel_queued_switch();
+            } else {
+                c.cancel_pending_stop();
+            }
+        }
     });
 
     // the views: Models, History and Settings fill the same window (made on first open, kept), the model switcher
@@ -2412,7 +2443,9 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_metrics_down(c.ui == Ui::Serving && c.metrics_fails >= METRICS_FAILS_SHOWN);
             // a stop waiting for the reply: its line, and the button stops now
             let pending = c.pending_texts();
-            ui.set_pending_line(pending.as_ref().map(|p| p.0.clone()).unwrap_or_default().into());
+            // or a model picked while it starts: "Switching to X when ready · Cancel" (the start goes on)
+            let line = pending.as_ref().map(|p| p.0.clone()).or_else(|| c.queued_line());
+            ui.set_pending_line(line.unwrap_or_default().into());
             let restart = c.crashed.as_ref().filter(|_| c.ui == Ui::Idle).map(|_| "Restart");
             ui.set_main_label(pending.map(|p| p.1).or(c.setup_action()).or(restart).unwrap_or_default().into());
             // the busy question, in place (busy_dialog.py)

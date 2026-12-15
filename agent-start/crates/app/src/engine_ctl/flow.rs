@@ -390,6 +390,54 @@ impl EngineCtl {
     }
 }
 
+impl EngineCtl {
+    /// "Switch when ready": a model picked while the engine starts is kept (a second pick replaces it) and the
+    /// engine block says "Switching to <label> when ready". Nothing is written and nothing stops now: the start
+    /// that runs is left alone.
+    pub(super) fn queue_switch(&mut self, write: ConfigWrite, label: String) {
+        self.queued_switch = Some((write, label));
+    }
+
+    /// The engine block's line while a switch waits for the start: "Switching to <label> when ready".
+    pub fn queued_line(&self) -> Option<String> {
+        let name = |l: &str| agent_start_core::text_util::short(l.split(" · ").next().unwrap_or(l).trim(), 18);
+        self.queued_switch.as_ref().map(|(_, l)| format!("Switching to {} when ready", name(l)))
+    }
+
+    /// The line's Cancel: the start goes on, the switch is forgotten.
+    pub fn cancel_queued_switch(&mut self) {
+        if let Some((_, l)) = self.queued_switch.take() {
+            self.note = Some(format!("Not switching to {l}"));
+        }
+    }
+
+    /// After every drain: the start reached Serving: the normal switch now (a running reply asks first, as any
+    /// switch does); the start is over without serving (failed, cancelled, stopping, an exit): the switch is
+    /// dropped and the reason said. While it still starts: kept.
+    pub(super) fn settle_queued_switch(&mut self) {
+        if self.queued_switch.is_none() || matches!(self.ui, Ui::Starting(_) | Ui::Preparing) {
+            return;
+        }
+        let Some((write, label)) = self.queued_switch.take() else { return };
+        match self.ui {
+            Ui::Serving => {
+                if let Err(e) = self.apply_config(write, label) {
+                    self.note = Some(e);
+                }
+            }
+            _ => {
+                let why = if self.failed.is_some() { "the start failed" } else { "the start was cancelled" };
+                let words = format!("Not switched to {label}: {why}");
+                match self.failed.as_mut() {
+                    // the failure's own message is what the window shows: the dropped switch goes under it
+                    Some((e, _)) => *e = format!("{e}\n{words}"),
+                    None => self.note = Some(words),
+                }
+            }
+        }
+    }
+}
+
 /// The engine block's load line while a start runs: the phase, how far, what it says, and whether it warns.
 pub struct LoadView {
     pub label: String,

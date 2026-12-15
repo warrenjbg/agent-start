@@ -29,8 +29,10 @@ export global PickerData {
     in-out property <string> message;
     in-out property <bool> can-apply;
     in-out property <string> apply-label: "Use this model";
-    // the engine starts or stops: the strip under the tabs and the greyed button say so ("Strata is starting… 0:12")
+    // the engine starts or stops: one block at the top says so ("Strata is starting Qwen3-30B · 0:42"); while it
+    // starts, why a model can't change now, "Cancel the start", and the button queues the pick (Switch when ready)
     in-out property <string> busy;
+    in-out property <bool> busy-starting;
     // the chosen row is the model in use, settings unchanged: the button is a status ("Current model · in use")
     in-out property <bool> current-same;
     in-out property <bool> can-search;             // "Search this PC" for launchers, builds and .gguf models
@@ -44,6 +46,7 @@ export global PickerData {
     callback context-chosen(int);
     callback vision-toggled(bool);
     callback apply();
+    callback cancel-start();
     callback close-window();
 }
 
@@ -87,6 +90,51 @@ export component PickerPanel inherits Rectangle {
                 }
             }
         }
+        // starting or stopping: one block that says what runs and what a pick does now
+        if PickerData.busy != "": Rectangle {
+            border-radius: Theme.radius-button;
+            background: Theme.neutral-fill;
+            VerticalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        background: Theme.warn;
+                    }
+                    Text {
+                        text: PickerData.busy;
+                        color: Theme.text;
+                        font-size: Theme.fs-label;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                }
+                if PickerData.busy-starting: Text {
+                    text: "A model can't change while it loads. Pick one below and it switches as soon as this "
+                        + "start finishes.";
+                    color: Theme.text-2;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                }
+                if PickerData.busy-starting: HorizontalLayout {
+                    alignment: start;
+                    Link {
+                        text: "Cancel the start";
+                        font-weight: 600;
+                        color: Theme.text;
+                        clicked => { PickerData.cancel-start(); }
+                    }
+                }
+            }
+        }
         SegmentBar {
             for e[i] in PickerData.engines: Segment {
                 horizontal-stretch: 1;
@@ -94,32 +142,6 @@ export component PickerPanel inherits Rectangle {
                 on: i == PickerData.engine-index;
                 enabled: PickerData.engine-enabled;
                 clicked => { PickerData.pick-engine(i); }
-            }
-        }
-        // the engine is starting or stopping: impossible to miss, in the warn colour
-        if PickerData.busy != "": Rectangle {
-            border-radius: Theme.radius-button;
-            background: Theme.warn.with-alpha(0.14);
-            border-width: 1px;
-            border-color: Theme.warn.with-alpha(0.45);
-            HorizontalLayout {
-                padding: 8px;
-                padding-left: 10px;
-                spacing: 8px;
-                Rectangle {
-                    width: 6px;
-                    height: 6px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 3px;
-                    background: Theme.warn;
-                }
-                Text {
-                    text: PickerData.busy;
-                    color: Theme.text;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
             }
         }
         HorizontalLayout {
@@ -266,11 +288,12 @@ export component PickerPanel inherits Rectangle {
                 }
             }
         }
+        // while it starts the button queues the pick (Switch when ready); while it stops it waits
         if !PickerData.current-same || PickerData.busy != "": Button {
             kind: 0;
             h: 36px;
-            label: PickerData.busy != "" ? PickerData.busy : PickerData.apply-label;
-            enabled: PickerData.can-apply && PickerData.busy == "";
+            label: PickerData.apply-label;
+            enabled: PickerData.can-apply && (PickerData.busy == "" || PickerData.busy-starting);
             clicked => { PickerData.apply(); }
         }
     }

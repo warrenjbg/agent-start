@@ -55,7 +55,7 @@ mod win {
         let cp = u16::from_le_bytes([trans[2], trans[3]]);
         let text = |key: &str| {
             let raw = query(&block, &format!("\\StringFileInfo\\{lang:04x}{cp:04x}\\{key}"))?;
-            let wide: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let wide: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
             let s = String::from_utf16_lossy(&wide[..end]).trim().to_string();
             (!s.is_empty()).then_some(s)

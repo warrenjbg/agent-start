@@ -77,11 +77,11 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_engines(strs(&["Strata", "llama.cpp"]));
     w.set_engine_index(1);
     w.set_source(r"Models in C:\Users\me\Downloads\llama-models".into());
-    // each row's fit badge: fits / needs more (close apps) / the SSD / never ran here
-    let rows = [("Qwen3-30B-A3B-Q4_K_M", "17.3 GB", true, "Fits in RAM", 0),
+    // each row's fit badge, problems only: needs more (close apps) / the SSD; a fine or unknown fit says nothing
+    let rows = [("Qwen3-30B-A3B-Q4_K_M", "17.3 GB", true, "", 0),
                 ("gemma-3-12b-it-Q4_K_M", "6.8 GB", false, "Needs ~4.0 GB more (close apps)", 1),
                 ("Qwen3-30B-A3B-Q4_K_M", "17.3 GB · Other", false, "Will read from SSD", 1),
-                ("Llama-3.3-70B-Q4_K_M", "42.5 GB", false, "Size unknown until first start", 2)];
+                ("Llama-3.3-70B-Q4_K_M", "42.5 GB", false, "", 2)];
     w.set_rows(ModelRc::new(VecModel::from(
         rows.iter()
             .map(|(l, d, c, f, ft)| PickRow { label: (*l).into(), detail: (*d).into(), current: *c, fit: (*f).into(),
@@ -100,13 +100,34 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_can_search(true);
     ui.set_picker_open(true);
     shoot(win, &ui, 330, 600, &dir.join(format!("picker-{t}.bmp")));
-    // starting or stopping: the amber strip and the greyed button say so; the chosen row stays chosen
+    // starting: one block at the top (what starts, why a pick waits, Cancel the start) and the button queues the
+    // pick; stopping: the block alone and the button waits
     w.set_message("".into());
-    w.set_busy("Strata is starting… 0:12".into());
-    shoot(win, &ui, 330, 600, &dir.join(format!("picker-busy-starting-{t}.bmp")));
+    w.set_busy("Strata is starting Qwen3-30B-A3B-Q4_K_M · 0:42".into());
+    w.set_busy_starting(true);
+    w.set_apply_label("Switch when ready".into());
+    shoot(win, &ui, 330, 640, &dir.join(format!("picker-busy-starting-{t}.bmp")));
     w.set_busy("Strata is stopping…".into());
-    shoot(win, &ui, 330, 600, &dir.join(format!("picker-busy-stopping-{t}.bmp")));
+    w.set_busy_starting(false);
+    w.set_apply_label("Wait until it has stopped".into());
+    shoot(win, &ui, 330, 640, &dir.join(format!("picker-busy-stopping-{t}.bmp")));
     w.set_busy("".into());
+    w.set_apply_label("Switch (restarts it)".into());
+    // the engine block while a pick waits for the start
+    ui.set_picker_open(false);
+    ui.set_serving(false);
+    ui.set_busy(true);
+    ui.set_state_title("Loading".into());
+    ui.set_state_tone(2);
+    ui.set_status_detail("· Loading experts into RAM · 0:42".into());
+    ui.set_load_frac(0.55);
+    ui.set_load_line("about 45 GB · usually 1:05".into());
+    ui.set_pending_line("Switching to gemma-3-12b-it-Q… when ready".into());
+    shoot(win, &ui, 330, 600, &dir.join(format!("overview-queued-switch-{t}.bmp")));
+    ui.set_pending_line("".into());
+    ui.set_load_frac(-1.0);
+    serving(&ui);
+    ui.set_picker_open(true);
     // the model in use, unchanged: a status; then its context changed: Restart with these settings
     w.set_chosen(0);
     w.set_current_same(true);

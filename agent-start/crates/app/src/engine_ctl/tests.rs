@@ -913,12 +913,15 @@ fn a_switch_refused_by_a_running_reply_keeps_the_old_model() {
 }
 
 #[test]
-fn switches_are_refused_while_starting_or_while_a_game_stop_waits() {
+fn engine_switches_wait_while_starting_and_model_switches_wait_for_a_game_stop() {
     let (mut c, pc, _h) = ctl(None);
     c.toggle();
     pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
-    let err = c.apply_config(model_write(MODEL_B), "b".into()).unwrap_err();
-    assert!(err.contains("starting or stopping"), "{err}");
+    // a model pick while it starts is kept for when it serves (Switch when ready; its own tests below); dropped
+    // here so this test's start just serves
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    assert!(c.queued_line().is_some());
+    c.cancel_queued_switch();
     let err = c.switch_engine(model_write(MODEL_B), "llama.cpp").unwrap_err();
     assert!(err.contains("Wait until"), "not while it starts: {err}");
     pc.sup().fire_ready();
@@ -1785,4 +1788,83 @@ fn the_apps_section_rows_while_off() {
     c.reopen_now();
     pump(&mut c, "reopened", |c| c.reopening == 0);
     assert_eq!(c.closed_row(), None, "nothing left closed: the row goes");
+}
+
+// ---------------------------------------------------------------- Switch when ready
+
+/// Turn on, until the engine's start runs (not yet ready).
+fn starting(c: &mut EngineCtl, pc: &FakePc) {
+    let starts = pc.sup().starts.load(Ordering::SeqCst);
+    c.toggle();
+    pump(c, "the start", |_| pc.sup().starts.load(Ordering::SeqCst) > starts);
+    assert!(matches!(c.ui, Ui::Starting(_)), "{:?}", c.ui);
+}
+
+#[test]
+fn a_model_picked_while_starting_is_switched_to_once_it_serves() {
+    let (mut c, pc, h) = ctl(None);
+    starting(&mut c, &pc);
+    // the pick is kept, nothing stops or is written; a second pick replaces the first
+    c.apply_config(model_write(MODEL_A), "a".into()).unwrap();
+    assert_eq!(c.queued_line().as_deref(), Some("Switching to a when ready"));
+    c.apply_config(model_write(MODEL_B), "b · 6.8 GB".into()).unwrap();
+    c.drain();
+    assert_eq!(c.queued_line().as_deref(), Some("Switching to b when ready"));
+    assert_eq!(pc.sup().stop_count(), 0, "the start that runs is left alone");
+    assert_eq!(saved_model(&h), MODEL_A, "nothing written yet");
+    // ready: the normal switch (the safe stop, then the new model)
+    pc.sup().fire_ready();
+    pump(&mut c, "the switch's stop", |c| c.ui == Ui::Stopping);
+    assert!(c.queued_line().is_none());
+    assert_eq!(pc.sup().stop_count(), 1);
+    pc.sup().fire_stopped(released(5000.0));
+    pump(&mut c, "the new supervisor", |_| pc.builds() == 2);
+    assert_eq!(saved_model(&h), MODEL_B, "the last pick, not the first");
+}
+
+#[test]
+fn a_queued_switch_is_dropped_when_the_start_fails_or_is_cancelled_and_says_so() {
+    // the start fails: the failure's message says the switch did not happen; nothing written
+    let (mut c, pc, h) = ctl(None);
+    starting(&mut c, &pc);
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    pc.sup().fire_failed("port in use");
+    pump(&mut c, "failed", |c| c.ui == Ui::Idle);
+    assert!(c.queued_line().is_none());
+    let (why, _) = c.failed.clone().expect("the failure");
+    assert!(why.starts_with("port in use") && why.ends_with("Not switched to b: the start failed"), "{why}");
+    assert_eq!(saved_model(&h), MODEL_A);
+    // the start is cancelled (the main button): dropped, said in the note
+    let (mut c, pc, h) = ctl(None);
+    starting(&mut c, &pc);
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    c.toggle();
+    c.drain();
+    assert_eq!(c.ui, Ui::Stopping);
+    assert!(c.queued_line().is_none());
+    assert_eq!(c.note.as_deref(), Some("Not switched to b: the start was cancelled"));
+    pc.sup().fire_stopped(StopResult { cancelled_start: true, ..released(0.0) });
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_eq!(saved_model(&h), MODEL_A);
+    assert_eq!(pc.builds(), 1, "no switch ran");
+}
+
+#[test]
+fn a_queued_switch_can_be_cancelled_and_stopping_still_refuses() {
+    let (mut c, pc, h) = ctl(None);
+    starting(&mut c, &pc);
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    c.cancel_queued_switch();
+    assert!(c.queued_line().is_none());
+    assert_eq!(c.note.as_deref(), Some("Not switching to b"));
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+    assert_eq!(pc.sup().stop_count(), 0, "the start goes on, nothing stops");
+    assert_eq!(saved_model(&h), MODEL_A);
+    // stopping: a pick is refused (not queued)
+    c.toggle();
+    pump(&mut c, "stopping", |c| c.ui == Ui::Stopping);
+    let err = c.apply_config(model_write(MODEL_B), "b".into()).unwrap_err();
+    assert!(err.contains("stopping"), "{err}");
+    assert!(c.queued_line().is_none());
 }

@@ -521,6 +521,9 @@ pub struct EngineCtl {
     generation: Arc<AtomicU64>,
     /// a model switch asked for while serving: written to config.json once the engine stopped, then started again
     pending_switch: Option<(ConfigWrite, String)>,
+    /// a model picked while the engine starts ("Switch when ready"): switched to, the normal way, once the start
+    /// reaches Serving; dropped (and said so) when the start fails or is cancelled. A second pick replaces it.
+    pub(crate) queued_switch: Option<(ConfigWrite, String)>,
     /// an engine switch waiting for the running engine's safe stop (main.set_backend): (the change, the new name)
     pending_engine: Option<(ConfigWrite, String)>,
     /// the start after a switch adds to the apps closed for the old model (they stay closed, as in Python)
@@ -700,6 +703,7 @@ impl EngineCtl {
             hermes_missing_told: false,
             generation: Arc::new(AtomicU64::new(0)),
             pending_switch: None,
+            queued_switch: None,
             pending_engine: None,
             keep_records: false,
             reload_when_idle: false,
@@ -1211,7 +1215,9 @@ impl EngineCtl {
     }
 
     /// The model picker's choice. Off: saved now. Serving: the engine is turned off (the normal, safe stop), then
-    /// the choice is saved and the new model started; a running reply keeps the old model. Busy states: refused.
+    /// the choice is saved and the new model started; a running reply keeps the old model. Starting (or choosing
+    /// apps to close for a start): kept for when it serves ("Switch when ready", flow::queue_switch). Stopping:
+    /// refused.
     pub fn apply_config(&mut self, write: ConfigWrite, label: String) -> Result<(), String> {
         if self.update_installing.get() {
             return Err(INSTALLING_NOTE.into());
@@ -1237,7 +1243,11 @@ impl EngineCtl {
                 self.exit_pending = false;
                 self.request_stop(StopAct::Switch(write, label))
             }
-            _ => Err(format!("{} is starting or stopping · try again in a moment", self.name)),
+            Ui::Starting(_) | Ui::Preparing => {
+                self.queue_switch(write, label);
+                Ok(())
+            }
+            Ui::Stopping => Err(format!("{} is stopping · try again in a moment", self.name)),
         }
     }
 
@@ -1837,6 +1847,8 @@ impl EngineCtl {
             self.reload_retry_at = Some(Instant::now());
             self.reload();
         }
+        // a model picked while it started: switched to now that it serves, or dropped now that the start is over
+        self.settle_queued_switch();
         // a crash with "Restart automatically once" on: the one try, now that the run's state is cleared (after a
         // Settings change that waited for the engine to be off)
         if self.auto_restart_due && self.ui == Ui::Idle {
