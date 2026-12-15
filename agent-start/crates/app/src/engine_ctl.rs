@@ -276,6 +276,12 @@ pub struct EngineCtl {
     pub quit_req: bool,
     /// the reopen worker runs (an exit waits for it)
     reopening: bool,
+    /// the load progress and the engine log's verdict (main._log_reader), when this start was launched, whether the
+    /// reading still runs, and the usual cold-load time (state.json last_cold_load_s)
+    load: crate::load_watch::LoadWatch,
+    launched_at: Option<Instant>,
+    load_reading: bool,
+    expected_s: f64,
     tx: Sender<Ev>,
     rx: Receiver<Ev>,
     /// clicks on this run's toasts (their buttons, or the toast itself), from Windows' threads
@@ -440,6 +446,10 @@ impl EngineCtl {
             exit_ask: false,
             quit_req: false,
             reopening: false,
+            load: Default::default(),
+            launched_at: None,
+            load_reading: false,
+            expected_s: saved.get("last_cold_load_s").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
             tx,
             rx,
             toast_tx,
@@ -562,6 +572,10 @@ impl EngineCtl {
         });
         if m.start_endpoint(ready, failed) {
             self.ui = Ui::Starting(Instant::now());
+            // the progress: the run's log, and the engine log from where it ends now (this run's verdict only)
+            self.launched_at = Some(Instant::now());
+            self.load.start(crate::load_watch::strata_engine_log(&self.cfg), true);
+            self.load_reading = true;
         } else {
             self.ui = Ui::Idle;
         }
@@ -1110,6 +1124,12 @@ impl EngineCtl {
                 Ev::Ready => {
                     self.ui = Ui::Serving;
                     self.new_run();
+                    // the usual load time learns from this cold load (main._on_ready)
+                    let elapsed = self.launched_at.take().map_or(0.0, |t| t.elapsed().as_secs_f64());
+                    if let Some(e) = crate::load_watch::learn_expected(self.expected_s, elapsed) {
+                        self.expected_s = e;
+                        self.save_state("last_cold_load_s", serde_json::json!((e * 10.0).round() / 10.0));
+                    }
                 }
                 Ev::Scanned { apps, seen, plan } => {
                     if self.ui != Ui::Preparing {
@@ -1327,7 +1347,11 @@ impl EngineCtl {
                     }
                 }
                 Ev::Status { status, engine_mb } => {
-                    // the workers' own results win while a start or a stop runs
+                    // the workers' own results win while a start or a stop runs; a start's own log is read for its
+                    // progress once the supervisor names it
+                    if matches!(self.ui, Ui::Starting(_)) && status.state == Phase::Starting {
+                        self.load.set_run_log(status.log_path.as_deref());
+                    }
                     if matches!(self.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing) {
                         continue;
                     }
@@ -1337,6 +1361,9 @@ impl EngineCtl {
                                 self.new_run(); // found running (adopted): a run of its own
                                 self.new_start();
                                 self.gpu_fit_pre = false; // not this app's start: its pre-check says nothing
+                                // how it loaded: the engine log's latest run
+                                self.load.start(crate::load_watch::strata_engine_log(&self.cfg), false);
+                                self.load_reading = true;
                             }
                             self.ui = Ui::Serving;
                             self.model = status.model_id;
@@ -1369,6 +1396,19 @@ impl EngineCtl {
         }
         self.drain_watch();
         self.drain_toasts();
+        // the load reading ends a little after the model is ready, or with the run
+        let reading_over = match self.ui {
+            Ui::Starting(_) | Ui::Preparing => false,
+            Ui::Serving => crate::load_watch::reading_done(self.ready_at),
+            Ui::Idle | Ui::Stopping => true,
+        };
+        if self.load_reading && reading_over {
+            self.load_reading = false;
+            self.load.stop();
+        }
+        if self.ui == Ui::Idle {
+            self.load.report = None; // a verdict belongs to its run
+        }
         // an exit waiting for the engine: it is off, and the apps closed for it were started again
         if self.exit_pending && self.ui == Ui::Idle && !self.reopening {
             self.quit_req = true;

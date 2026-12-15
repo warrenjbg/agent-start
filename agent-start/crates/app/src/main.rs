@@ -7,6 +7,7 @@
 
 mod engine_ctl;
 mod fit_probe;
+mod load_watch;
 mod models_ctl;
 mod panels;
 mod picker_ctl;
@@ -1995,9 +1996,25 @@ fn main() -> Result<(), slint::PlatformError> {
             .unwrap_or_else(|| name.clone());
             ui.set_model_name(short(&model, 40).into());
             let mut warning = String::new();
+            let load = c.load_view();
+            match &load {
+                Some(l) => {
+                    ui.set_load_frac(l.frac);
+                    ui.set_load_line(l.line.clone().into());
+                    ui.set_load_warn(l.warn);
+                }
+                None => ui.set_load_frac(-1.0),
+            }
             let (title, tone, mut detail) = match c.ui {
                 Ui::Idle => ("Off", 0, format!("· {name}")),
+                // the phase and the time so far ("· Loading experts into RAM · 0:42")
+                Ui::Starting(_) if load.is_some() => {
+                    let l = load.as_ref().expect("matched");
+                    ("Loading", 2, format!("· {} · {}", l.label, l.elapsed))
+                }
                 Ui::Starting(t0) => ("Loading", 2, format!("· {name} · {} s", t0.elapsed().as_secs())),
+                // adopted mid-load, or unloaded: the supervisor says no model is loaded yet
+                Ui::Serving if c.still_loading() => ("Loading", 2, "· Still loading the model".to_string()),
                 Ui::Serving => match c.metrics.activity() {
                     Some(act) => {
                         let (s, _d, _frac) = activity_texts(&act, &short(&model, 28));
@@ -2008,6 +2025,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         };
                         (t, if act.kind == "queued" { 2 } else { 1 }, format!("· {s}"))
                     }
+                    // Strata's slower Low-RAM mode: an amber dot, its name, and the warning line says why
+                    None if c.low_ram_line().is_some() => ("Serving", 2, "· Low-RAM mode".to_string()),
                     None => {
                         let up = c.ready_at.map(|t| format!(" · {}", uptime(t.elapsed().as_secs() / 60)));
                         ("Serving", 1, format!("· {name}{}", up.unwrap_or_default()))
@@ -2022,6 +2041,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if c.gpu_fit_loading() {
                 // the GPU-fit pre-check: this start will not fully fit on the graphics card
                 warning = fit_probe::GPU_FIT_LOADING.to_string();
+            }
+            if let Some(l) = c.low_ram_line() {
+                warning = l; // "Reading from SSD (slower) · ~3.2 GB short"
             }
             if c.gpu_fit_slow() {
                 // the live GPU-fit check: generating with the card full and the engine busy on the CPU

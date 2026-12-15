@@ -1216,3 +1216,49 @@ fn an_exit_whose_stop_failed_does_not_quit_later() {
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
     assert!(!c.quit_req, "the failed exit's stop is not carried into this one");
 }
+
+// ---------------------------------------------------------------- load progress, Low-RAM serving (main._progress_tick)
+
+#[test]
+fn the_load_progress_shows_while_loading_and_the_usual_time_learns_from_a_cold_load() {
+    let (mut c, pc, h) = ctl(None);
+    assert!(c.load_view().is_none(), "off: no bar");
+    c.toggle();
+    pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
+    let v = c.load_view().expect("loading: a bar");
+    assert_eq!(v.label, "Starting llama-server");
+    assert!(v.line.is_empty(), "no usual time yet: {}", v.line);
+    c.launched_at = Some(Instant::now() - Duration::from_secs(40));
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+    assert!(c.load_view().is_none());
+    let state: Value = serde_json::from_slice(&std::fs::read(h.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["last_cold_load_s"].as_f64().map(f64::round), Some(40.0));
+    // the next start says how long it usually takes
+    c.toggle();
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    c.toggle();
+    pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
+    assert_eq!(c.load_view().map(|v| v.line), Some("usually 0:40".to_string()));
+}
+
+#[test]
+fn low_ram_mode_and_still_loading_show_while_serving() {
+    use agent_start_core::engine_log::{EngineLoad, Mode};
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    assert!(c.low_ram_line().is_none() && !c.still_loading());
+    c.load.report = Some(EngineLoad { mode: Mode::LowRam, short_gib: Some(3.24), ..Default::default() });
+    assert_eq!(c.low_ram_line().as_deref(), Some("Reading from SSD (slower) · ~3.2 GB short"));
+    let status = Status { state: Phase::Active, pid: Some(4242), model_id: None, adopted: false, log_path: None,
+                          loaded: Some(false) };
+    c.tx.send(Ev::Status { status, engine_mb: None }).unwrap();
+    c.drain();
+    assert!(c.still_loading());
+    assert!(c.low_ram_line().is_none(), "not loaded: the load comes first");
+    c.toggle();
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert!(c.load.report().is_none(), "the verdict belongs to its run");
+}

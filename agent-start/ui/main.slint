@@ -409,6 +409,11 @@ export component AppWindow inherits Window {
     // stopping it reads a greyed "Stopping…" and does nothing
     in property <string> main-label;
     in property <bool> stopping;
+    // while the engine loads: how far (0..1; below 0 no bar) and the line under the bar ("about 45 GB · usually
+    // 1:05"), in the warn colour when the engine log says it loads the slow way
+    in property <float> load-frac: -1;
+    in property <string> load-line;
+    in property <bool> load-warn;
 
     // ---- the stats
     in property <string> mem-number;
@@ -567,6 +572,23 @@ export component AppWindow inherits Window {
                                 overflow: elide;
                                 max-width: 200px;
                             }
+                        }
+                    }
+                    // the load progress: a thin bar and one line under it
+                    if root.load-frac >= 0: VerticalLayout {
+                        spacing: 6px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Bar {
+                            a: root.load-frac;
+                            a-color: root.load-warn ? Theme.warn : Theme.accent;
+                        }
+                        if root.load-line != "": Text {
+                            text: root.load-line;
+                            color: root.load-warn ? Theme.warn : Theme.muted;
+                            font-size: Theme.fs-label;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
                     }
                     // the one main action: Turn on (accent) / Turn off (neutral, red power icon) / Cancel (neutral)

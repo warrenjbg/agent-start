@@ -390,8 +390,27 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_busy(true);
     ui.set_state_title("Loading".into());
     ui.set_state_tone(2);
-    ui.set_status_detail("· Strata · 12 s".into());
+    ui.set_status_detail("· Loading experts into RAM · 0:42".into());
+    ui.set_load_frac(0.55);
+    ui.set_load_line("about 45 GB · usually 1:05".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-loading-{t}.bmp")));
+    // the engine log says it loads the slow way
+    ui.set_status_detail("· Low-RAM mode · 0:51".into());
+    ui.set_load_line("reading experts from SSD · slower".into());
+    ui.set_load_warn(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-loading-lowram-{t}.bmp")));
+    ui.set_load_frac(-1.0);
+    ui.set_load_warn(false);
+    // serving in Low-RAM mode: amber dot, the warning line
+    ui.set_busy(false);
+    ui.set_serving(true);
+    ui.set_state_title("Serving".into());
+    ui.set_status_detail("· Low-RAM mode".into());
+    ui.set_warning("Reading from SSD (slower) · ~3.2 GB short".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-{t}.bmp")));
+    ui.set_warning("".into());
+    ui.set_serving(false);
+    ui.set_busy(true);
     // off: Turn on, no engine segment
     ui.set_busy(false);
     ui.set_state_title("Off".into());

@@ -331,3 +331,73 @@ impl EngineCtl {
         self.ui == Ui::Serving
     }
 }
+
+/// The engine block's load line while a start runs: the phase, how far, what it says, and whether it warns.
+pub struct LoadView {
+    pub label: String,
+    pub frac: f32,
+    pub elapsed: String,
+    pub line: String,
+    pub warn: bool,
+}
+
+impl EngineCtl {
+    /// The load progress (main._progress_tick): the run log's phase and a bar that never goes back; the engine
+    /// log's verdict wins (waiting for RAM, Low-RAM mode); the usual load time beside it. None: not loading (or the
+    /// GPU-fit pre-check still runs: nothing was launched).
+    pub fn load_view(&mut self) -> Option<LoadView> {
+        let Ui::Starting(_) = self.ui else { return None };
+        let at = self.launched_at.filter(|_| self.fit_pending.is_none())?;
+        let elapsed = at.elapsed().as_secs_f64();
+        let expected = (self.expected_s > 0.0).then_some(self.expected_s);
+        let id = self.mgr.as_ref().map_or("", |m| m.engine().id());
+        let p = self.load.progress(id, elapsed, expected);
+        let (mut label, mut detail, mut warn) = (p.label, p.detail, false);
+        let report = self.load.report();
+        match report.as_ref().map(|r| r.mode) {
+            Some(agent_start_core::engine_log::Mode::WaitingForRam) => {
+                label = "Waiting for RAM".into();
+                warn = true;
+                if let (Some(need), Some(free)) = (report.as_ref().and_then(|r| r.arena_gib),
+                                                   report.as_ref().and_then(|r| r.available_gib))
+                {
+                    detail = Some(format!("needs {need:.0} GB, {free:.0} GB free"));
+                }
+            }
+            Some(agent_start_core::engine_log::Mode::LowRam) => {
+                label = "Low-RAM mode".into();
+                detail = Some("reading experts from SSD · slower".into());
+                warn = true;
+            }
+            _ => {}
+        }
+        let usual = crate::load_watch::usually(expected);
+        let line = [detail.unwrap_or_default(), if warn { String::new() } else { usual }]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        Some(LoadView {
+            label,
+            frac: p.frac as f32,
+            elapsed: agent_start_core::load_progress::fmt_elapsed(elapsed),
+            line,
+            warn,
+        })
+    }
+
+    /// Serving in Strata's slower Low-RAM mode (the engine log said so): "Reading from SSD (slower) · ~3.2 GB short".
+    pub fn low_ram_line(&self) -> Option<String> {
+        if self.ui != Ui::Serving || self.loaded == Some(false) {
+            return None;
+        }
+        let r = self.load.report().filter(|r| r.mode == agent_start_core::engine_log::Mode::LowRam)?;
+        let short = r.short_gib.filter(|s| *s > 0.0).map(|s| format!(" · ~{s:.1} GB short")).unwrap_or_default();
+        Some(format!("Reading from SSD (slower){short}"))
+    }
+
+    /// Serving, but the supervisor says the model is not loaded yet (adopted mid-load, or unloaded).
+    pub fn still_loading(&self) -> bool {
+        self.ui == Ui::Serving && self.loaded == Some(false)
+    }
+}
