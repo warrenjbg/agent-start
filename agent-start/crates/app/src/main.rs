@@ -2036,6 +2036,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     // Strata's slower Low-RAM mode: an amber dot, its name, and the warning line says why
                     None if c.low_ram_line().is_some() => ("Serving", 2, "· Low-RAM mode".to_string()),
+                    // the model is idle, but the agent runs a tool and comes back with its result
+                    None if c.tool_running().is_some() => {
+                        ("Serving", 1, format!("· Agent running {}", short(c.tool_running().unwrap_or_default(), 20)))
+                    }
                     None => {
                         let up = c.ready_at.map(|t| format!(" · {}", uptime(t.elapsed().as_secs() / 60)));
                         ("Serving", 1, format!("· {name}{}", up.unwrap_or_default()))

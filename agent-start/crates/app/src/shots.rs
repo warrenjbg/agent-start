@@ -408,7 +408,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_status_detail("· Low-RAM mode".into());
     ui.set_warning("Reading from SSD (slower) · ~3.2 GB short".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-{t}.bmp")));
+    // an agent between two requests: its tool runs
     ui.set_warning("".into());
+    ui.set_state_tone(1);
+    ui.set_status_detail("· Agent running web_search".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-tool-{t}.bmp")));
+    ui.set_state_tone(2);
     ui.set_serving(false);
     ui.set_busy(true);
     // off: Turn on, no engine segment
