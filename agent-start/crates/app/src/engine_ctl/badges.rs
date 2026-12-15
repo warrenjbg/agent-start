@@ -34,4 +34,13 @@ impl EngineCtl {
         }
         self.load.report().map(|r| engine_log::slow_reason(&r)).unwrap_or((None, None))
     }
+
+    /// The VRAM bar's figures from the engine log, while it serves: the expert cache (GiB) and the reserve it keeps
+    /// free (MiB). Read only; (None, None) when off or when the log has not said.
+    pub fn vram_parts(&self) -> (Option<f64>, Option<f64>) {
+        if self.ui != Ui::Serving {
+            return (None, None);
+        }
+        self.load.report().map_or((None, None), |r| (r.gpu_cache_gib, r.vram_reserve_mib))
+    }
 }

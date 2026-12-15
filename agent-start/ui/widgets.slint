@@ -147,6 +147,88 @@ export component Bar inherits Rectangle {
     }
 }
 
+// One slice of a breakdown bar: where it starts and how wide it is (fractions of the bar) and its tone (Theme.seg).
+export struct Seg {
+    start: float,
+    width: float,
+    tone: int,
+}
+
+// One line of a breakdown's legend: the colour dot, the name, a count ("×9"), the size and its share.
+export struct SegRow {
+    name: string,
+    count: string,
+    value: string,
+    pct: string,
+    tone: int,
+}
+
+// The thin bar split into coloured slices (the Bar's look: 6 px, radius 2, 2 px apart). Free is the track; the
+// engine's reserve an outline on the track.
+export component SegBar inherits Rectangle {
+    in property <[Seg]> segs;
+    height: Theme.bar-height;
+    for s[i] in root.segs: Rectangle {
+        x: root.width * s.start;
+        // 2 px apart; a sliver still shows (2 px)
+        width: s.width <= 0 ? 0px
+            : max(2px, root.width * s.width - (i == root.segs.length - 1 ? 0px : Theme.bar-gap));
+        height: root.height;
+        border-radius: Theme.radius-bar;
+        background: Theme.seg(s.tone);
+        border-width: s.tone == 14 ? 1px : 0px;
+        border-color: Theme.second;
+    }
+}
+
+// A breakdown's legend line: dot, name, count, size, share.
+export component SegLine inherits HorizontalLayout {
+    in property <SegRow> item;
+    height: 22px;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+            background: Theme.seg(root.item.tone);
+            border-width: root.item.tone >= 14 ? 1px : 0px;
+            border-color: Theme.second;
+        }
+    }
+    Text {
+        text: root.item.name;
+        color: Theme.text-2;
+        font-size: Theme.fs-label;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    Text {
+        text: root.item.count;
+        color: Theme.muted;
+        font-size: Theme.fs-label;
+        vertical-alignment: center;
+    }
+    Text {
+        width: 56px;
+        text: root.item.value;
+        color: Theme.text;
+        font-size: Theme.fs-label;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    Text {
+        width: 34px;
+        text: root.item.pct;
+        color: Theme.muted;
+        font-size: Theme.fs-label;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
 // One legend entry: a small swatch (filled, or outlined for "free") and its words.
 export component Swatch inherits HorizontalLayout {
     in property <color> color;

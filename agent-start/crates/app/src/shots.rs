@@ -4,11 +4,14 @@
 //! One test draws every window in turn (Slint takes one platform per process).
 
 use crate::{
-    AppWindow, ChoiceRow, FileRow, HistDay, HistFact, HistModel, HistoryData, ModelsData, PickRow, PickerData, RamRow, SettingsData, SweepRow,
+    AppWindow, ChoiceRow, FileRow, HistDay, HistFact, HistModel, HistoryData, ModelsData, PickRow, PickerData, SettingsData, SweepRow,
     Theme,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
+use crate::breakdown_view;
+use agent_start_core::breakdowns::{self, VramInputs};
+use agent_start_core::ram_breakdown::{AppRam, RamScan};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
@@ -385,17 +388,114 @@ fn overview_figures(ui: &AppWindow) {
     ui.set_legend_free("Free 11.0".into());
     ui.set_vram_number("12.4 of 16.0 GB".into());
     ui.set_vram_frac(0.775);
+    breakdown_view::show_ram(ui, Some((32768.0, 11264.0)), 9830.4, "Strata", Some(&many_apps()));
+    breakdown_view::show_vram(ui, Some(&strata_vram(Some(9216.0))));
     ui.set_decode(floats(&[0.62, 0.8, 0.71, 0.9, 0.55, 0.84, 1.0]));
     ui.set_decode_value("41 tok/s".into());
     ui.set_prompt(floats(&[0.4, 0.75, 1.0, 0.6, 0.82, 0.5, 0.7]));
     ui.set_prompt_value("880 tok/s".into());
     ui.set_ctx_number("96K of 128K".into());
-    ui.set_ctx_a(0.62);
-    ui.set_ctx_b(0.14);
-    ui.set_ctx_split(true);
-    ui.set_ctx_legend_a("Prompt 79K".into());
-    ui.set_ctx_legend_b("Replies 17K".into());
+    engine_context(ui, true);
     ui.set_ctx_shown(true);
+}
+
+/// The process table grouped by private memory: many apps (the top five, Other apps) or a quiet PC.
+fn many_apps() -> RamScan {
+    let g = [("Google Chrome", 3900.0, 24), ("Code", 1850.0, 9), ("Discord", 820.0, 5), ("explorer", 410.0, 1),
+             ("Slack", 380.0, 6), ("Spotify", 300.0, 4), ("OneDrive", 120.0, 1), ("notepad", 40.0, 1)];
+    RamScan {
+        groups: g.iter().map(|(n, mb, c)| AppRam { name: (*n).into(), mb: *mb, count: *c }).collect(),
+        engine_mb: 0.0,
+        engine_count: 0,
+    }
+}
+
+fn few_apps() -> RamScan {
+    RamScan { groups: vec![AppRam { name: "explorer".into(), mb: 380.0, count: 1 }], engine_mb: 0.0, engine_count: 0 }
+}
+
+/// Strata on a 16 GB card: its processes' counters (None: not read), the cache and the reserve from its log.
+fn strata_vram(engine_mb: Option<f64>) -> VramInputs {
+    VramInputs {
+        total_mb: 16384.0,
+        used_mb: 12697.6,
+        engine_mb,
+        cache_gib: Some(7.59),
+        reserve_mib: Some(1280.0),
+        engine_on: true,
+        engine_name: "Strata".into(),
+    }
+}
+
+/// The engine's own split (no Hermes): prompt and replies, or one figure.
+fn engine_context(ui: &AppWindow, split: bool) {
+    let parts = split.then_some((80_896.0, 17_408.0));
+    breakdown_view::show_context(ui, &breakdowns::context_from_engine(98_304.0, 131_072.0, parts, ""));
+}
+
+/// Hermes' answer, from the recorded fixture core's tests read.
+fn hermes_context(ui: &AppWindow) {
+    let h = breakdowns::parse_hermes(include_str!("../../core/tests/hermes/live.json")).unwrap();
+    breakdown_view::show_context(ui, &breakdowns::context_from_hermes(&h));
+    ui.set_ctx_number("235K of 1M".into());
+}
+
+/// The three breakdowns open and closed: the context (Hermes' categories, their files, the engine's fallback), the
+/// RAM bar with many and few apps, the VRAM bar with Strata's parts and with the engine off.
+fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
+    let t = if light { "light" } else { "dark" };
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, light);
+    overview_figures(&ui);
+    serving(&ui);
+    ui.set_pin_context(true);
+    ui.set_pin_vram(false);
+    hermes_context(&ui);
+    shoot(win, &ui, 330, 900, &dir.join(format!("ctx-hermes-collapsed-{t}.bmp")));
+    ui.set_ctx_open(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("ctx-hermes-open-{t}.bmp")));
+    ui.set_ctx_files_open(true);
+    shoot(win, &ui, 330, 1000, &dir.join(format!("ctx-hermes-files-{t}.bmp")));
+    ui.set_ctx_files_open(false);
+    ui.set_ctx_number("96K of 128K".into());
+    engine_context(&ui, true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("ctx-engine-open-{t}.bmp")));
+    ui.set_ctx_open(false);
+    shoot(win, &ui, 330, 900, &dir.join(format!("ctx-engine-collapsed-{t}.bmp")));
+    // RAM: many apps, then a quiet PC with the engine off
+    ui.set_pin_context(false);
+    ui.set_ram_open(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("ram-many-{t}.bmp")));
+    ui.set_serving(false);
+    ui.set_state_title("Off".into());
+    ui.set_state_tone(0);
+    ui.set_status_detail("".into());
+    ui.set_legend_engine("".into());
+    ui.set_legend_apps("Apps 3.6".into());
+    ui.set_legend_free("Free 28.4".into());
+    ui.set_mem_number("3.6 of 32 GB".into());
+    breakdown_view::show_ram(&ui, Some((32768.0, 29081.6)), 0.0, "Strata", Some(&few_apps()));
+    shoot(win, &ui, 330, 900, &dir.join(format!("ram-few-{t}.bmp")));
+    ui.set_ram_open(false);
+    // VRAM: Strata's parts while serving, then the engine off (display and other apps only)
+    overview_figures(&ui);
+    serving(&ui);
+    ui.set_pin_vram(true);
+    ui.set_vram_open(true);
+    breakdown_view::show_ram(&ui, Some((32768.0, 11264.0)), 9830.4, "Strata", Some(&many_apps()));
+    shoot(win, &ui, 330, 900, &dir.join(format!("vram-strata-{t}.bmp")));
+    breakdown_view::show_vram(&ui, Some(&strata_vram(None)));
+    shoot(win, &ui, 330, 900, &dir.join(format!("vram-nocounters-{t}.bmp")));
+    ui.set_serving(false);
+    ui.set_state_title("Off".into());
+    ui.set_state_tone(0);
+    ui.set_status_detail("".into());
+    ui.set_vram_number("1.6 of 16.0 GB".into());
+    ui.set_vram_frac(0.1);
+    let mut off = strata_vram(None);
+    (off.engine_on, off.used_mb) = (false, 1638.4);
+    breakdown_view::show_vram(&ui, Some(&off));
+    shoot(win, &ui, 330, 900, &dir.join(format!("vram-off-{t}.bmp")));
 }
 
 fn serving(ui: &AppWindow) {
@@ -607,8 +707,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_update_note("Install v1.14.0 (19 MB)? The app restarts; Strata keeps running".into());
     ui.set_update_action("Install".into());
     ui.set_update_asking(true);
-    ui.set_ctx_split(false);
-    ui.set_ctx_legend_a("Used 96K".into());
+    engine_context(&ui, false);
     ui.set_ctx_tone(1);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-warn-{t}.bmp")));
     // the per-app RAM list open
@@ -617,17 +716,6 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_update_asking(false);
     ui.set_pin_vram(false);
     ui.set_pin_decode(false);
-    ui.set_ram_caption("By app".into());
-    ui.set_ram_total("21.0 GB in use".into());
-    let tint = |hex: u32| slint::Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
-    let ram = [("Strata", "", "9.6 GB", 1.0, 0x6e8fc4), ("Google Chrome", "×24", "3.9 GB", 0.4, 0xc0925a),
-               ("Code", "×9", "1.8 GB", 0.19, 0x9a7bc0), ("System / kernel", "", "2.7 GB", 0.28, 0x36373d)];
-    ui.set_ram_rows(ModelRc::new(VecModel::from(
-        ram.iter()
-            .map(|(n, c, v, f, h)| RamRow { name: (*n).into(), count: (*c).into(), value: (*v).into(), frac: *f,
-                                             tint: tint(*h) })
-            .collect::<Vec<_>>(),
-    )));
     ui.set_ram_open(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-ram-{t}.bmp")));
     ui.set_ram_open(false);
@@ -673,6 +761,7 @@ fn window_pictures() {
     slint::platform::set_platform(Box::new(Offscreen(win.clone()))).unwrap();
     for light in [false, true] {
         overview(&win, &dir, light);
+        breakdown_pictures(&win, &dir, light);
         picker(&win, &dir, light);
         models(&win, &dir, light);
         history(&win, &dir, light);

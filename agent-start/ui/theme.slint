@@ -27,6 +27,18 @@ export global Theme {
     out property <color> ok: dark ? #4fbf8a : #2f9e6b;
     out property <color> warn: dark ? #e0a84a : #c98a1c;
     out property <color> danger: dark ? #ef6b63 : #c63d36;
+    // the breakdown bars' categorical colours (Memory's apps, the context's categories): muted, told apart by hue,
+    // a step deeper in the light set; the engine keeps the mono accent. Neighbours differ in hue.
+    out property <color> cat-0: dark ? #6e8fc4 : #4f74b0;
+    out property <color> cat-1: dark ? #c0925a : #a8772f;
+    out property <color> cat-2: dark ? #4fa3a0 : #2f8783;
+    out property <color> cat-3: dark ? #c27480 : #ad5664;
+    out property <color> cat-4: dark ? #9a7bc0 : #7d5ea8;
+    out property <color> cat-5: dark ? #a6a25e : #858238;
+    out property <color> cat-6: dark ? #c98a6a : #b06d4b;
+    out property <color> cat-7: dark ? #b57aae : #995a92;
+    // "Windows & services": a step quieter than the apps' grey
+    out property <color> system: dark ? #36373d : #cfd1da;
     // hover / press: the fill moves one small step toward the text colour (no extra hue)
     out property <color> hover: dark ? #ffffff.with-alpha(0.05) : #000000.with-alpha(0.04);
     out property <color> press: dark ? #ffffff.with-alpha(0.09) : #000000.with-alpha(0.08);
@@ -76,6 +88,24 @@ export global Theme {
     out property <string> i-close: "\u{E711}";
     out property <string> i-check: "\u{E73E}";
     out property <string> i-select: "\u{E8AB}";
+
+    // a breakdown slice's colour by its tone (core breakdowns::Tone::code): 0-7 the categories, 10 the engine,
+    // 11 the engine's second part, 12 other apps, 13 Windows & services, 14 the engine's reserve, 15 free
+    public pure function seg(tone: int) -> color {
+        if tone == 0 { return cat-0; }
+        if tone == 1 { return cat-1; }
+        if tone == 2 { return cat-2; }
+        if tone == 3 { return cat-3; }
+        if tone == 4 { return cat-4; }
+        if tone == 5 { return cat-5; }
+        if tone == 6 { return cat-6; }
+        if tone == 7 { return cat-7; }
+        if tone == 10 { return accent; }
+        if tone == 11 { return second; }
+        if tone == 12 { return apps; }
+        if tone == 13 { return system; }
+        return track;
+    }
 
     // a picture test's light / dark (the running app follows Windows)
     public function force-scheme(light: bool) {

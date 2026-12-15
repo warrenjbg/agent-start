@@ -13,16 +13,17 @@ export struct SweepRow {
     unsaved: bool,       // ticked and has windows: the force-close line under it
 }
 
-export struct RamRow {
+// one file Hermes loads into the prompt: its name, its estimated tokens, loaded or not
+export struct CtxFile {
     name: string,
-    count: string,
-    value: string,
-    frac: float,       // share of the biggest row, 0..1
-    tint: color,
+    tokens: string,
+    loaded: bool,
 }
 
 import { Theme, Motion } from "theme.slint";
-import { Divider, Button, Tick, Bar, Swatch, Pin, Link, LabelRow, Toggle, SectionName } from "widgets.slint";
+import { Divider, Button, Tick, Bar, Swatch, Pin, Link, LabelRow, Toggle, SectionName, Seg, SegRow, SegBar, SegLine }
+    from "widgets.slint";
+export { Seg, SegRow }
 export { Theme }
 import { ModelsView, ModelsData, FileRow } from "models.slint";
 import { PickerPanel, PickerData, PickRow } from "picker.slint";
@@ -37,73 +38,63 @@ component FadeIn inherits Rectangle {
     animate opacity { duration: Theme.fold; easing: Motion.ease; }
 }
 
-// A stat's label row: label left, its number right, the pin at the far right.
-component StatHead inherits HorizontalLayout {
+// A stat's label that opens / closes its breakdown list: the label and a chevron, lighter under the pointer.
+component FoldLabel inherits Rectangle {
     in property <string> label;
-    in property <string> number;
-    in property <color> number-color: Theme.text;
-    in property <bool> pinned;
-    in property <string> what;
-    callback toggle-pin();
-    spacing: 4px;
-    height: Theme.hit;
-    Text {
-        text: root.label;
-        color: Theme.muted;
-        font-size: Theme.fs-label;
-        vertical-alignment: center;
-        horizontal-stretch: 1;
+    in-out property <bool> open;
+    callback toggled(bool);
+    horizontal-stretch: 1;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.open = !root.open; root.toggled(root.open); }
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+        Text {
+            text: root.label;
+            color: lt.has-hover ? Theme.text-2 : Theme.muted;
+            font-size: Theme.fs-label;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.open ? Theme.i-chevron-up : Theme.i-chevron-down;
+            font-family: Theme.icon-font;
+            font-size: 9px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
     }
-    Text {
-        text: root.number;
-        color: root.number-color;
-        font-size: Theme.fs-number;
-        vertical-alignment: center;
-        animate color { duration: Theme.fast; easing: Motion.ease; }
-    }
-    Pin {
-        pinned: root.pinned;
-        what: root.what;
-        clicked => { root.toggle-pin(); }
+    lt := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open = !root.open; root.toggled(root.open); }
     }
 }
 
-// The per-app memory list, opened from the Memory label (what else uses the RAM)
-component RamLine inherits HorizontalLayout {
-    in property <RamRow> item;
-    height: 22px;
-    spacing: 8px;
-    VerticalLayout {
-        alignment: center;
-        Rectangle {
-            width: 8px;
-            height: 8px;
-            border-radius: 2px;
-            background: root.item.tint;
+// A breakdown's open list: a caption line (left and right) and one line per slice.
+component SegList inherits VerticalLayout {
+    in property <string> caption;
+    in property <string> total;
+    in property <[SegRow]> rows;
+    padding-top: 10px;
+    spacing: 0px;
+    HorizontalLayout {
+        height: 20px;
+        Text {
+            text: root.caption;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.total;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            vertical-alignment: center;
         }
     }
-    Text {
-        text: root.item.name;
-        color: Theme.text-2;
-        font-size: Theme.fs-label;
-        vertical-alignment: center;
-        horizontal-stretch: 1;
-        overflow: elide;
-    }
-    Text {
-        text: root.item.count;
-        color: Theme.muted;
-        font-size: Theme.fs-label;
-        vertical-alignment: center;
-    }
-    Text {
-        width: 64px;
-        text: root.item.value;
-        color: Theme.text;
-        font-size: Theme.fs-label;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-    }
+    for r in root.rows: SegLine { item: r; }
 }
 
 // A section under the engine block: a 1 px line above it (unless it is the first), 13 px above and below.
@@ -174,13 +165,14 @@ component MemorySection inherits Section {
     in property <string> number;
     in property <float> engine;
     in property <float> apps;
+    in property <[Seg]> segs;               // the coloured slices (empty: the engine / apps bar)
     in property <string> legend-engine;     // empty: the engine is off (no segment, no entry)
     in property <string> legend-apps;
     in property <string> legend-free;
     in property <string> legend-need;       // off: "Needs about 9.6" (what the engine's fast mode needs)
     in property <string> ram-caption;
     in property <string> ram-total;
-    in property <[RamRow]> ram-rows;
+    in property <[SegRow]> ram-rows;
     in-out property <bool> ram-open;
     in property <bool> pinned;
     callback toggle-pin();
@@ -188,29 +180,9 @@ component MemorySection inherits Section {
         spacing: 4px;
         height: Theme.hit;
         // the label opens / closes the list of what uses the RAM
-        Rectangle {
-            horizontal-stretch: 1;
-            HorizontalLayout {
-                spacing: 4px;
-                alignment: start;
-                Text {
-                    text: "Memory";
-                    color: lt.has-hover ? Theme.text-2 : Theme.muted;
-                    font-size: Theme.fs-label;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.ram-open ? Theme.i-chevron-up : Theme.i-chevron-down;
-                    font-family: Theme.icon-font;
-                    font-size: 9px;
-                    color: Theme.muted;
-                    vertical-alignment: center;
-                }
-            }
-            lt := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.ram-open = !root.ram-open; }
-            }
+        FoldLabel {
+            label: "Memory";
+            open <=> root.ram-open;
         }
         Text {
             text: root.number;
@@ -225,7 +197,8 @@ component MemorySection inherits Section {
         }
     }
     Rectangle { height: 6px; }
-    Bar {
+    if root.segs.length > 0: SegBar { segs: root.segs; }
+    if root.segs.length == 0: Bar {
         a: root.engine;
         b: root.apps;
         a-color: Theme.accent;
@@ -236,7 +209,14 @@ component MemorySection inherits Section {
         spacing: 12px;
         alignment: start;
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
-        Swatch { color: Theme.apps; label: root.legend-apps; }
+        // the apps are several colours in the bar: their total without a swatch
+        if root.segs.length > 0: Text {
+            text: root.legend-apps;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            vertical-alignment: center;
+        }
+        if root.segs.length == 0: Swatch { color: Theme.apps; label: root.legend-apps; }
         Swatch { outlined: true; label: root.legend-free; }
         if root.legend-need != "": Text {
             text: root.legend-need;
@@ -245,45 +225,42 @@ component MemorySection inherits Section {
             vertical-alignment: center;
         }
     }
-    if root.ram-open: VerticalLayout {
-        padding-top: 10px;
-        spacing: 0px;
-        HorizontalLayout {
-            height: 20px;
-            Text {
-                text: root.ram-caption;
-                color: Theme.muted;
-                font-size: Theme.fs-label;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.ram-total;
-                color: Theme.muted;
-                font-size: Theme.fs-label;
-                vertical-alignment: center;
-            }
-        }
-        for r in root.ram-rows: RamLine { item: r; }
-    }
+    if root.ram-open: SegList { caption: root.ram-caption; total: root.ram-total; rows: root.ram-rows; }
 }
 
 component VramSection inherits Section {
     in property <string> number;
     in property <float> frac;
+    in property <[Seg]> segs;
+    in property <[SegRow]> rows;
+    in property <string> caption;
+    in-out property <bool> open;
     in property <bool> pinned;
     callback toggle-pin();
     property <bool> full: root.frac > 0.9;
-    StatHead {
-        label: "Video memory";
-        what: "Video memory";
-        number: root.number;
-        number-color: root.full ? Theme.warn : Theme.text;
-        pinned: root.pinned;
-        toggle-pin => { root.toggle-pin(); }
+    HorizontalLayout {
+        spacing: 4px;
+        height: Theme.hit;
+        FoldLabel {
+            label: "Video memory";
+            open <=> root.open;
+        }
+        Text {
+            text: root.number;
+            color: root.full ? Theme.warn : Theme.text;
+            font-size: Theme.fs-number;
+            vertical-alignment: center;
+            animate color { duration: Theme.fast; easing: Motion.ease; }
+        }
+        Pin {
+            pinned: root.pinned;
+            what: "Video memory";
+            clicked => { root.toggle-pin(); }
+        }
     }
     Rectangle { height: 6px; }
-    Bar {
+    if root.segs.length > 0: SegBar { segs: root.segs; }
+    if root.segs.length == 0: Bar {
         a: root.frac;
         a-color: root.full ? Theme.warn : Theme.second;
     }
@@ -295,39 +272,111 @@ component VramSection inherits Section {
             font-size: Theme.fs-label;
         }
     }
+    if root.open && root.rows.length > 0: SegList { caption: root.caption; rows: root.rows; }
 }
 
 component ContextSection inherits Section {
     in property <string> number;
     in property <int> tone;          // 0 normal, 1 nearly full (warn), 2 full (danger)
-    in property <bool> split;        // the engine reports prompt vs replies
-    in property <float> a;           // prompt (or everything used)
-    in property <float> b;           // replies
-    in property <string> legend-a;
-    in property <string> legend-b;
+    in property <[Seg]> segs;        // the window by category (Hermes) or prompt / replies (the engine), then free
+    in property <[SegRow]> legend;   // collapsed: the biggest one or two slices as swatches
+    in property <[SegRow]> rows;     // open: every slice with its tokens and share
+    in property <string> header;     // "24% used · 240.8K / 1M"
+    in property <string> source;     // "From Hermes · estimated" / "Engine figures · Hermes not connected"
+    in property <[CtxFile]> files;   // the files Hermes loads (empty: no fold-out)
+    in-out property <bool> open;
+    in-out property <bool> files-open;
     in property <bool> pinned;
     callback toggle-pin();
-    StatHead {
-        label: "Context";
-        what: "Context";
-        number: root.number;
-        number-color: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn : Theme.text;
-        pinned: root.pinned;
-        toggle-pin => { root.toggle-pin(); }
+    HorizontalLayout {
+        spacing: 4px;
+        height: Theme.hit;
+        FoldLabel {
+            label: "Context";
+            open <=> root.open;
+        }
+        Text {
+            text: root.number;
+            color: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn : Theme.text;
+            font-size: Theme.fs-number;
+            vertical-alignment: center;
+            animate color { duration: Theme.fast; easing: Motion.ease; }
+        }
+        Pin {
+            pinned: root.pinned;
+            what: "Context";
+            clicked => { root.toggle-pin(); }
+        }
     }
     Rectangle { height: 6px; }
-    Bar {
-        a: root.a;
-        b: root.split ? root.b : 0;
-        a-color: Theme.accent;
-        b-color: Theme.second;
+    SegBar { segs: root.segs; }
+    if !root.open: VerticalLayout {
+        padding-top: Theme.legend-gap;
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            for r in root.legend: Swatch { color: Theme.seg(r.tone); label: r.name + " " + r.value; }
+        }
     }
-    Rectangle { height: Theme.legend-gap; }
-    HorizontalLayout {
-        spacing: 12px;
-        alignment: start;
-        Swatch { color: Theme.accent; label: root.legend-a; }
-        if root.split: Swatch { color: Theme.second; label: root.legend-b; }
+    if root.open: VerticalLayout {
+        padding-top: 10px;
+        spacing: 0px;
+        HorizontalLayout {
+            height: 20px;
+            spacing: 8px;
+            Text {
+                text: root.header;
+                color: Theme.text;
+                font-size: Theme.fs-label;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.source;
+                color: Theme.muted;
+                font-size: Theme.fs-label;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        for r in root.rows: SegLine { item: r; }
+        if root.files.length > 0: VerticalLayout {
+            padding-top: 4px;
+            FoldLabel {
+                height: 22px;
+                label: "Context files (" + root.files.length + ")";
+                open <=> root.files-open;
+            }
+            if root.files-open: VerticalLayout {
+                for f in root.files: HorizontalLayout {
+                    height: 20px;
+                    spacing: 8px;
+                    padding-left: 16px;
+                    Text {
+                        text: f.name;
+                        color: f.loaded ? Theme.text-2 : Theme.muted;
+                        font-size: Theme.fs-label;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: f.tokens;
+                        color: Theme.text;
+                        font-size: Theme.fs-label;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 70px;
+                        text: f.loaded ? "loaded" : "not loaded";
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -511,18 +560,26 @@ export component AppWindow inherits Window {
     in property <string> legend-need;
     in property <string> ram-caption;
     in property <string> ram-total;
-    in property <[RamRow]> ram-rows;
+    in property <[SegRow]> ram-rows;
+    in property <[Seg]> ram-segs;
     in-out property <bool> ram-open;
     in property <string> vram-number;
     in property <float> vram-frac;
+    in property <[Seg]> vram-segs;
+    in property <[SegRow]> vram-rows;
+    in property <string> vram-caption;
+    in-out property <bool> vram-open;
     in property <bool> ctx-shown;        // the engine reports its context (serving, the last poll answered)
     in property <string> ctx-number;
     in property <int> ctx-tone;
-    in property <bool> ctx-split;
-    in property <float> ctx-a;
-    in property <float> ctx-b;
-    in property <string> ctx-legend-a;
-    in property <string> ctx-legend-b;
+    in property <[Seg]> ctx-segs;
+    in property <[SegRow]> ctx-legend;
+    in property <[SegRow]> ctx-rows;
+    in property <string> ctx-header;
+    in property <string> ctx-source;
+    in property <[CtxFile]> ctx-files;
+    in-out property <bool> ctx-open;
+    in-out property <bool> ctx-files-open;
     in property <[float]> decode;        // the last 7 requests, 0..1, newest last
     in property <string> decode-value;
     in property <[float]> prompt;
@@ -568,6 +625,9 @@ export component AppWindow inherits Window {
     callback layout-changed();
     changed expanded => { root.layout-changed(); }
     changed ram-open => { root.layout-changed(); root.ram-open-toggled(root.ram-open); }
+    changed vram-open => { root.layout-changed(); }
+    changed ctx-open => { root.layout-changed(); }
+    changed ctx-files-open => { root.layout-changed(); }
     changed sweep-open => { root.layout-changed(); }
     changed ask-title => { root.layout-changed(); }
 
@@ -945,7 +1005,7 @@ export component AppWindow inherits Window {
                 line: false;
                 number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                 legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
-                legend-need: root.legend-need;
+                legend-need: root.legend-need; segs: root.ram-segs;
                 ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                 ram-open <=> root.ram-open;
                 pinned: true;
@@ -953,14 +1013,16 @@ export component AppWindow inherits Window {
             }
             if root.pin-vram: VramSection {
                 line: root.pin-memory;
-                number: root.vram-number; frac: root.vram-frac;
+                number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs; rows: root.vram-rows;
+                caption: root.vram-caption; open <=> root.vram-open;
                 pinned: true;
                 toggle-pin => { root.toggle-pin("vram"); }
             }
             if root.serving && root.ctx-shown && root.pin-context: ContextSection {
                 line: root.pin-memory || root.pin-vram;
-                number: root.ctx-number; tone: root.ctx-tone; split: root.ctx-split;
-                a: root.ctx-a; b: root.ctx-b; legend-a: root.ctx-legend-a; legend-b: root.ctx-legend-b;
+                number: root.ctx-number; tone: root.ctx-tone; segs: root.ctx-segs; legend: root.ctx-legend;
+                rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source; files: root.ctx-files;
+                open <=> root.ctx-open; files-open <=> root.ctx-files-open;
                 pinned: true;
                 toggle-pin => { root.toggle-pin("context"); }
             }
@@ -1038,20 +1100,22 @@ export component AppWindow inherits Window {
                         line: false;
                         number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                         legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
-                legend-need: root.legend-need;
+                legend-need: root.legend-need; segs: root.ram-segs;
                         ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                         ram-open <=> root.ram-open;
                         toggle-pin => { root.toggle-pin("memory"); }
                     }
                     if !root.pin-vram: VramSection {
                         line: !root.pin-memory;
-                        number: root.vram-number; frac: root.vram-frac;
+                        number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs; rows: root.vram-rows;
+                caption: root.vram-caption; open <=> root.vram-open;
                         toggle-pin => { root.toggle-pin("vram"); }
                     }
                     if root.serving && root.ctx-shown && !root.pin-context: ContextSection {
                         line: !root.pin-memory || !root.pin-vram;
-                        number: root.ctx-number; tone: root.ctx-tone; split: root.ctx-split;
-                        a: root.ctx-a; b: root.ctx-b; legend-a: root.ctx-legend-a; legend-b: root.ctx-legend-b;
+                        number: root.ctx-number; tone: root.ctx-tone; segs: root.ctx-segs; legend: root.ctx-legend;
+                        rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source; files: root.ctx-files;
+                        open <=> root.ctx-open; files-open <=> root.ctx-files-open;
                         toggle-pin => { root.toggle-pin("context"); }
                     }
                     if root.serving && (!root.pin-decode || !root.pin-prompt): Section {

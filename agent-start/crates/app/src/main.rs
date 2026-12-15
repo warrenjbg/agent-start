@@ -5,6 +5,7 @@
 //! the run's log).
 #![windows_subsystem = "windows"]
 
+mod breakdown_view;
 mod engine_ctl;
 mod fit_probe;
 mod fit_read;
@@ -27,7 +28,8 @@ use std::time::{Duration, Instant};
 
 use engine_ctl::{EngineCtl, Ui};
 
-use agent_start_core::ram_breakdown::{self, Kind, RamScan};
+use agent_start_core::breakdowns::{self, VramInputs};
+use agent_start_core::ram_breakdown::{self, RamScan};
 use agent_start_core::metrics_store::{activity_texts, context_visible};
 use agent_start_core::text_util::{ContextLevel, context_level, fmt_tokens, gb, short};
 use agent_start_core::vram_sampler::{self, VramSampler};
@@ -42,9 +44,6 @@ slint::include_modules!();
 const METRICS_FAILS_SHOWN: u32 = 3;
 /// The speed rows show the last 7 requests.
 const BARS: usize = 7;
-fn rgb(hex: u32) -> Color {
-    Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
 
 /// The VRAM worker: one NVML reading every INTERVAL_S (5 minutes kept), each handed to the window through the event
 /// loop. Without an NVIDIA driver the section says "Unavailable" and NVML is looked for again every RETRY_S.
@@ -149,81 +148,37 @@ fn tray_icon_rgba(tone: i32) -> Vec<u8> {
     rgba
 }
 
-// the memory list's colours (theme.py): a muted categorical ramp by rank, grey for Other, darker grey for System
-const SEGMENT_COLORS: [u32; 8] = [0x6e8fc4, 0xc0925a, 0x9a7bc0, 0x4fa3a0, 0xc27480, 0xa6a25e, 0xb57aae, 0xc98a6a];
-const OTHER_COLOR: u32 = 0x4b4d55;
-const SYSTEM_COLOR: u32 = 0x36373d; // theme.mix(APPS_SEG, SURFACE, 0.55)
-
-/// The list's lines for one scan and the RAM in use now (ram_breakdown.breakdown + main_view._fill_ram_rows).
-/// The engine's own RAM is booked to it (engine_mb). None = no scan yet.
-fn ram_rows(scan: Option<&RamScan>, used_mb: Option<f64>, engine_mb: f64) -> (Vec<RamRow>, String) {
-    let Some(scan) = scan else {
-        let row = RamRow { name: "Collecting…".into(), count: "".into(), value: "".into(), frac: 0.0,
-                           tint: rgb(0x26282d) };
-        return (vec![row], String::new());
-    };
-    let rows = ram_breakdown::breakdown(Some(scan), used_mb, Some(engine_mb), ram_breakdown::TOP_N);
-    let peak = rows.iter().map(|r| r.mb).fold(0.0, f64::max);
-    let peak = if peak > 0.0 { peak } else { 1.0 };
-    let total: f64 = rows.iter().map(|r| r.mb).sum();
-    let out = rows
-        .iter()
-        .map(|r| {
-            let app = r.kind == Kind::App;
-            let tint = match r.kind {
-                Kind::App => SEGMENT_COLORS.get(r.rank as usize).copied().unwrap_or(OTHER_COLOR),
-                Kind::Other => OTHER_COLOR,
-                Kind::System => SYSTEM_COLOR,
-            };
-            RamRow {
-                name: if app { short(&r.label, 26) } else { r.label.clone() }.into(),
-                count: if app && r.count > 1 { format!("×{}", r.count) } else { String::new() }.into(),
-                value: ram_breakdown::fmt_mb(r.mb).into(),
-                frac: (r.mb / peak).clamp(0.0, 1.0) as f32,
-                tint: rgb(tint),
-            }
-        })
-        .collect();
-    let caption = if rows.is_empty() { String::new() } else { format!("{} in use", ram_breakdown::fmt_mb(total)) };
-    (out, caption)
-}
-
-/// Fill the RAM list from the last scan (UI thread).
-fn show_ram_rows(ui: &AppWindow, scan: Option<&RamScan>, mem: &WinMemory, engine_mb: f64) {
-    let used = mem.status().map(|m| (m.total_mb - m.avail_mb).max(0.0));
-    let (rows, total) = ram_rows(scan, used, engine_mb);
-    ui.set_ram_rows(ModelRc::new(VecModel::from(rows)));
-    ui.set_ram_total(total.into());
-}
-
 /// The breakdown worker: waits for a request (the window asks only while it is visible), reads the process table
-/// once, groups it and hands the result to the window through the event loop. Idle (blocked) otherwise.
+/// once and groups it by private working set (the RAM bar's apps), and reads the engine's processes' dedicated GPU
+/// memory from the performance counters (the VRAM bar's engine share; None: not readable, or no engine). The window
+/// reads both on its next tick. Idle (blocked) otherwise.
 fn start_ram_worker(
-    ui: slint::Weak<AppWindow>,
     last: Arc<Mutex<Option<RamScan>>>,
     engine_pids: Arc<Mutex<Vec<u32>>>,
-    engine_mb: Arc<Mutex<f64>>,
+    engine_vram: Arc<Mutex<Option<f64>>>,
 ) -> mpsc::Sender<()> {
     let (tx, rx) = mpsc::channel::<()>();
     std::thread::Builder::new()
         .name("ram-scan".into())
         .spawn(move || {
+            // the counter query is opened at the first scan and kept (one PDH query, read every SCAN_S at most)
+            let mut gpu = agent_start_system::scan::PdhGpu::new();
             while rx.recv().is_ok() {
                 while rx.try_recv().is_ok() {} // several requests queued: one scan answers them all
+                let pids = engine_pids.lock().unwrap().clone();
+                *engine_vram.lock().unwrap() = if pids.is_empty() {
+                    None
+                } else {
+                    gpu.process_used_mb().map(|per| pids.iter().filter_map(|p| per.get(p)).sum())
+                };
                 let Some(table) = WinProcessTable.snapshot() else { continue };
                 // pid 0 (System Idle Process) has no memory of its own; the engine's processes are booked to it
-                let pids = engine_pids.lock().unwrap().clone();
                 let scan = ram_breakdown::scan(
                     &pids,
-                    table.iter().filter(|p| p.pid != 0).map(|p| (p.pid, p.name.as_str(), p.wset as f64)),
+                    table.iter().filter(|p| p.pid != 0).map(|p| (p.pid, p.name.as_str(), p.wset_private as f64)),
                 );
                 drop(table);
                 *last.lock().unwrap() = Some(scan);
-                let last = last.clone();
-                let mb = *engine_mb.lock().unwrap();
-                let _ = ui.upgrade_in_event_loop(move |ui| {
-                    show_ram_rows(&ui, last.lock().unwrap().as_ref(), &WinMemory, mb);
-                });
             }
         })
         .expect("ram-scan thread");
@@ -244,12 +199,8 @@ struct ContextFigures {
     number: String,
     /// 0 normal, 1 nearly full, 2 full
     tone: i32,
-    /// prompt and replies (0..1 of the window) where the engine reports them apart, else all used and 0
-    a: f32,
-    b: f32,
-    split: bool,
-    legend_a: String,
-    legend_b: String,
+    /// the window split as the engine reports it (core::breakdowns::context_from_engine)
+    view: breakdowns::ContextView,
 }
 
 /// The context held (an estimate: the largest recent prompt + reply). Strata reports the prompt and the reply
@@ -262,18 +213,12 @@ fn context_figures(c: &EngineCtl) -> Option<ContextFigures> {
         ContextLevel::Normal => 0,
     };
     let tok = |n: i64| fmt_tokens(Some(n as f64));
-    let frac = |n: i64| (n as f64 / window as f64).clamp(0.0, 1.0) as f32;
     let number = format!("{} of {}", tok(used), tok(window));
-    Some(match c.metrics.context_split() {
-        Some((prompt, replies)) => ContextFigures {
-            number, tone, a: frac(prompt), b: frac(replies), split: true,
-            legend_a: format!("Prompt {}", tok(prompt)), legend_b: format!("Replies {}", tok(replies)),
-        },
-        None => ContextFigures {
-            number, tone, a: frac(used), b: 0.0, split: false,
-            legend_a: format!("Used {}", tok(used)), legend_b: String::new(),
-        },
-    })
+    // Hermes' split by category needs a client this app does not have yet (see breakdowns::parse_hermes): the
+    // engine's own figures, labelled as such
+    let split = c.metrics.context_split().map(|(p, r)| (p as f64, r as f64));
+    let view = breakdowns::context_from_engine(used as f64, window as f64, split, "");
+    Some(ContextFigures { number, tone, view })
 }
 
 /// The model's name for the engine block: the configured model's label (its first part, before " · ").
@@ -1753,7 +1698,6 @@ fn main() -> Result<(), slint::PlatformError> {
     // nothing to act on, as in Python (that alert is gone); the window just opens
     ctl.borrow().start_status_worker();
     ctl.borrow_mut().start_metrics_worker();
-    let engine_mb_shared = Arc::new(Mutex::new(0.0f64));
 
     // screenshot / review flags: open the app in a given look without clicking
     let args: Vec<String> = std::env::args().collect();
@@ -1808,10 +1752,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // the per-app RAM list: a worker scans the process table every SCAN_S while the window is visible
     let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
-    let ram_tx = start_ram_worker(ui.as_weak(), ram_scan.clone(), ctl.borrow().pids.clone(), engine_mb_shared.clone());
-    ui.set_ram_caption("By app".into());
+    let engine_vram: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
+    let ram_tx = start_ram_worker(ram_scan.clone(), ctl.borrow().pids.clone(), engine_vram.clone());
     start_vram_worker(ui.as_weak(), ctl.borrow().energy_j.clone(), ctl.borrow().vram_now.clone());
-    show_ram_rows(&ui, None, &mem, 0.0);
 
     // tray icon + menu
     let menu = Menu::new();
@@ -2187,7 +2130,6 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let cur_model = cur_model.clone();
         let ctl = ctl.clone();
-        let engine_mb_shared = engine_mb_shared.clone();
         let mut last_scan_ask: Option<Instant> = None;
         // the frame's colours were applied to this window in this theme
         let mut frame_done: Option<(isize, bool)> = None;
@@ -2237,10 +2179,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 last_scan_ask = Some(Instant::now());
                 let _ = ram_tx.send(());
             }
-            if ui.get_ram_open() {
-                // "System / kernel" follows the RAM in use between two scans
-                show_ram_rows(&ui, ram_scan.lock().unwrap().as_ref(), &mem, *engine_mb_shared.lock().unwrap());
-            }
             let mut c = ctl.borrow_mut();
             // the "Reply finished" toast is for a window hidden or behind another one
             c.window_front = ui.window().is_visible()
@@ -2260,7 +2198,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 agent_start_system::singleton::bring_forward("Agent Start");
                 keep_on_screen_soon();
             }
-            *engine_mb_shared.lock().unwrap() = c.engine_mb;
             let name = c.name.clone();
             // the engine block: the model's name, the state word and its tone, the muted rest of the status line
             let model = match c.ui {
@@ -2423,11 +2360,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_ctx_shown(true);
                     ui.set_ctx_number(f.number.into());
                     ui.set_ctx_tone(f.tone);
-                    ui.set_ctx_split(f.split);
-                    ui.set_ctx_a(f.a);
-                    ui.set_ctx_b(f.b);
-                    ui.set_ctx_legend_a(f.legend_a.into());
-                    ui.set_ctx_legend_b(f.legend_b.into());
+                    breakdown_view::show_context(&ui, &f.view);
                 }
                 None => ui.set_ctx_shown(false),
             }
@@ -2561,6 +2494,25 @@ fn main() -> Result<(), slint::PlatformError> {
                 // off: what the engine's fast mode needs (Strata's arena, from its log), as the design's legend
                 let need = c.need_mb.filter(|_| c.ui == Ui::Idle);
                 ui.set_legend_need(need.map(|mb| format!("Needs about {}", num(mb))).unwrap_or_default().into());
+            }
+            // the coloured bars, redrawn only while the window is on screen (the scans behind them run only then)
+            if ui.window().is_visible() && !ui.window().is_minimized() {
+                let m = mem.status().map(|m| (m.total_mb, m.avail_mb));
+                let scan = ram_scan.lock().unwrap();
+                breakdown_view::show_ram(&ui, m, c.engine_mb, &name, scan.as_ref());
+                let serving = c.ui == Ui::Serving;
+                let (cache_gib, reserve_mib) = c.vram_parts();
+                let card = *c.vram_now.lock().unwrap();
+                let v = card.map(|(_, used_mb, total_mb)| VramInputs {
+                    total_mb,
+                    used_mb,
+                    engine_mb: if serving { *engine_vram.lock().unwrap() } else { None },
+                    cache_gib,
+                    reserve_mib,
+                    engine_on: serving,
+                    engine_name: name.clone(),
+                });
+                breakdown_view::show_vram(&ui, v.as_ref());
             }
 
             // the speed graphs: one bar per finished request (newest last); the value is the live speed while a
