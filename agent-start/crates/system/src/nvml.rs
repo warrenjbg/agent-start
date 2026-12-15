@@ -1,5 +1,6 @@
 //! NVML (the NVIDIA driver's nvml.dll), loaded at run time: no NVIDIA driver means `init()` answers false and the
-//! VRAM graph says unavailable. Device-level memory only; NVML creates no GPU context, so reading it takes no VRAM.
+//! VRAM graph says unavailable. Device-level memory, and the card's energy counter / power reading for the usage
+//! history (optional: a driver without them meters nothing); NVML creates no GPU context, so reading takes no VRAM.
 //!
 //! The DLL is looked up where pynvml looks (System32, then %ProgramFiles%\NVIDIA Corporation\NVSMI) by full path,
 //! never through the default search order (no DLL planted next to the app or in the working folder is loaded).
@@ -19,6 +20,8 @@ type FnVoid = unsafe extern "C" fn() -> i32;
 type FnCount = unsafe extern "C" fn(*mut u32) -> i32;
 type FnHandle = unsafe extern "C" fn(u32, *mut Device) -> i32;
 type FnMem = unsafe extern "C" fn(Device, *mut NvmlMemory) -> i32;
+type FnEnergy = unsafe extern "C" fn(Device, *mut u64) -> i32;
+type FnPower = unsafe extern "C" fn(Device, *mut u32) -> i32;
 
 struct Fns {
     init: FnVoid,
@@ -26,6 +29,8 @@ struct Fns {
     count: FnCount,
     handle: FnHandle,
     memory: FnMem,
+    energy: Option<FnEnergy>,
+    power: Option<FnPower>,
 }
 
 /// The real NVML. Loading is tried on the first `init()` and again on every later one until it works.
@@ -72,6 +77,22 @@ impl NvmlApi for Nvml {
         }
         let _ = m.free;
         Some((m.total, m.used))
+    }
+
+    fn energy_mj(&mut self, index: u32) -> Option<f64> {
+        let f = self.fns.as_ref()?;
+        let read = f.energy?;
+        let (mut dev, mut mj): (Device, u64) = (std::ptr::null_mut(), 0);
+        // SAFETY: out-parameters; the handle is only passed back to NVML.
+        unsafe { ((f.handle)(index, &mut dev) == 0 && read(dev, &mut mj) == 0).then_some(mj as f64) }
+    }
+
+    fn power_mw(&mut self, index: u32) -> Option<f64> {
+        let f = self.fns.as_ref()?;
+        let read = f.power?;
+        let (mut dev, mut mw): (Device, u32) = (std::ptr::null_mut(), 0);
+        // SAFETY: as above.
+        unsafe { ((f.handle)(index, &mut dev) == 0 && read(dev, &mut mw) == 0).then_some(f64::from(mw)) }
     }
 }
 
@@ -121,6 +142,11 @@ mod win {
                     count: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnCount>(c),
                     handle: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnHandle>(h),
                     memory: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnMem>(m),
+                    // optional: older drivers / some cards have no energy counter or power reading
+                    energy: sym(b"nvmlDeviceGetTotalEnergyConsumption\0")
+                        .map(|e| std::mem::transmute::<unsafe extern "system" fn() -> isize, FnEnergy>(e)),
+                    power: sym(b"nvmlDeviceGetPowerUsage\0")
+                        .map(|p| std::mem::transmute::<unsafe extern "system" fn() -> isize, FnPower>(p)),
                 });
             }
         }
@@ -151,6 +177,8 @@ mod tests {
             let used = snap.samples[0].1;
             assert!(total > 512.0 && used > 0.0 && used <= total, "{snap:?}");
             println!("NVML: {used:.0} / {total:.0} MB");
+            assert!(s.sample_once(2.0));
+            println!("GPU energy since the first sample: {:?} J", s.energy_j());
         } else {
             assert_eq!(snap.available, Some(false));
             println!("NVML unavailable on this PC");

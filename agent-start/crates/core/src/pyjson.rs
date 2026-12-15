@@ -376,6 +376,40 @@ fn dump_into(v: &PyValue, level: usize, out: &mut String) {
     }
 }
 
+/// `json.dumps(v, ensure_ascii=False, separators=(",", ":"))`.
+pub fn dumps_compact(v: &PyValue) -> String {
+    fn go(v: &PyValue, out: &mut String) {
+        match v {
+            PyValue::List(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    go(x, out);
+                }
+                out.push(']');
+            }
+            PyValue::Dict(d) => {
+                out.push('{');
+                for (i, (k, x)) in d.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    dump_str(k, out);
+                    out.push(':');
+                    go(x, out);
+                }
+                out.push('}');
+            }
+            other => dump_into(other, 0, out),
+        }
+    }
+    let mut out = String::new();
+    go(v, &mut out);
+    out
+}
+
 /// `json.dumps(v, indent=2, ensure_ascii=False)`.
 pub fn dumps_indent2(v: &PyValue) -> String {
     let mut out = String::new();

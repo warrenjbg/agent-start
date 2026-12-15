@@ -38,5 +38,6 @@ pub mod toasts;
 pub mod update_controller;
 pub mod update_sig;
 pub mod updater;
+pub mod usage_history;
 pub mod vram_sampler;
 pub mod watch_controller;
