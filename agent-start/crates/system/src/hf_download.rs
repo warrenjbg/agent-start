@@ -226,18 +226,51 @@ fn identity_and_links(f: &File) -> Option<(Identity, u32)> {
     Some((id, info.nNumberOfLinks))
 }
 
-fn identity_of(f: &File) -> Option<Identity> {
-    identity_and_links(f).map(|(i, _)| i)
+/// The file's identity as Python 3.12+ records it (os.stat on Windows reads FILE_ID_INFO: the 128-bit file id and
+/// the 64-bit volume serial; hf_download._identity), so a .part the Python app left can be proven exactly as Python
+/// proves it. None when the drive does not answer, or when the id needs more than 64 bits (such a note proves
+/// nothing here: stricter).
+fn python_identity(f: &File, classic: Identity) -> Option<Identity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
+    let mut info = FILE_ID_INFO::default();
+    let size = std::mem::size_of::<FILE_ID_INFO>() as u32;
+    // SAFETY: the handle belongs to `f`, which outlives the call; `info` is a writable FILE_ID_INFO of `size` bytes.
+    unsafe { GetFileInformationByHandleEx(HANDLE(f.as_raw_handle()), FileIdInfo, &mut info as *mut _ as *mut _, size) }
+        .ok()?;
+    let id = u128::from_le_bytes(info.FileId.Identifier);
+    let ino = u64::try_from(id).ok().filter(|&i| i != 0)?;
+    Some(Identity { ino, dev: info.VolumeSerialNumber, birth_ns: classic.birth_ns })
 }
 
-/// The identity of `<name>.part` when it is a plain file with a usable index; None otherwise.
-fn part_identity(part: &str) -> Option<Identity> {
+/// Every form this file's identity is recorded in: Python's (written by this app too, so either app can resume the
+/// other's part) first, then the classic one this app wrote before. A note proves the file when it names one of them.
+fn identities_and_links(f: &File) -> Option<(Vec<Identity>, u32)> {
+    let (classic, links) = identity_and_links(f)?;
+    let mut out: Vec<Identity> = python_identity(f, classic).into_iter().collect();
+    if !out.contains(&classic) {
+        out.push(classic);
+    }
+    Some((out, links))
+}
+
+/// The identity this app records for a part it just created (Python's form when the drive gives it).
+fn identity_of(f: &File) -> Option<Identity> {
+    identities_and_links(f).and_then(|(ids, _)| ids.first().copied())
+}
+
+/// The identities of `<name>.part` when it is a plain file with a usable index; empty otherwise.
+fn part_identities(part: &str) -> Vec<Identity> {
     if !matches!(plain_size(part), Ok(Some(_))) {
-        return None;
+        return Vec::new();
     }
     // attributes only, a link not followed, every sharing mode (this does not hold the file for anyone)
-    let f = OpenOptions::new().access_mode(0).share_mode(7).custom_flags(0x0020_0000 | 0x0200_0000).open(part).ok()?;
-    identity_of(&f).filter(|i| i.ino != 0)
+    let Ok(f) = OpenOptions::new().access_mode(0).share_mode(7).custom_flags(0x0020_0000 | 0x0200_0000).open(part)
+    else {
+        return Vec::new();
+    };
+    identities_and_links(&f).map(|(ids, _)| ids.into_iter().filter(|i| i.ino != 0).collect()).unwrap_or_default()
 }
 
 /// The note `<name>.part.json` when it is a small plain file of this app's (the app mark).
@@ -254,7 +287,7 @@ fn read_sidecar(side: &str) -> Option<Map<String, Value>> {
 /// Is `<name>.part` the very file this app created (the note's recorded identity is the file's now)?
 fn proven(part: &str, note: Option<&Map<String, Value>>) -> bool {
     match core::proven_identity(note) {
-        Some(want) => part_identity(part) == Some(want),
+        Some(want) => part_identities(part).contains(&want),
         None => false,
     }
 }
@@ -824,8 +857,9 @@ impl Job<'_, '_> {
                 use std::os::windows::fs::MetadataExt;
                 m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
             });
-            let here = identity_and_links(&fh);
-            if want.is_none() || !plain || here.map(|(i, _)| i) != want || here.map(|(_, n)| n) != Some(1) {
+            let here = identities_and_links(&fh);
+            let same = here.as_ref().is_some_and(|(ids, _)| want.is_some_and(|w| ids.contains(&w)));
+            if want.is_none() || !plain || !same || here.map(|(_, n)| n) != Some(1) {
                 drop(fh);
                 return Err(core::not_ours(&base(self.part)).into());
             }

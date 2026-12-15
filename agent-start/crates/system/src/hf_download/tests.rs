@@ -649,3 +649,43 @@ fn a_ureq_read_timeout_counts_as_a_stall() {
     assert!(!io_timed_out(&io::Error::from(io::ErrorKind::UnexpectedEof)), "a dropped line is not a stall");
     assert!(!io_timed_out(&io::Error::other(ureq::Error::ConnectionFailed)));
 }
+
+/// A .part the Python app left: its note records the identity as Python's os.stat reads it (FILE_ID_INFO: the
+/// 64-bit volume serial, the 128-bit file id). It is proven - and resumable - exactly when that is the file's
+/// identity now; any other value, or the classic form of another file, proves nothing.
+#[test]
+fn a_part_the_python_app_left_is_proven_by_its_own_identity() {
+    let env = Env::new("pypart");
+    let data = b"0123456789abcdef".repeat(4);
+    let f = hf_file("tiny.gguf", &data);
+    let l = listing(&f);
+    let (_, _, part, side) = targets(&env.dest(), &f).unwrap();
+    fs::write(&part, &data[..20]).unwrap();
+    let fh = File::open(&part).unwrap();
+    let (classic, _) = identity_and_links(&fh).unwrap();
+    let py = python_identity(&fh, classic).expect("NTFS answers FILE_ID_INFO");
+    drop(fh);
+    // checked by hand against the Python app's os.stat on this PC (C:\: dev 0x60d286ebd286c52e on both)
+    assert_eq!(py.dev & 0xFFFF_FFFF, classic.dev, "the 32-bit serial is the low half of the 64-bit one");
+    assert_eq!(py.ino, classic.ino, "an NTFS file id fits 64 bits and is the file index");
+    let note = |id: Identity| {
+        fs::write(&side, core::sidecar_text(&l, &f, Some(id))).unwrap();
+    };
+    note(py);
+    assert_eq!(pending_part(&env.dest(), &f, &l), 20, "Python's note: resumed from its 20 bytes");
+    note(classic);
+    assert_eq!(pending_part(&env.dest(), &f, &l), 20, "this app's older notes still prove it");
+    for bad in [Identity { dev: py.dev ^ 1, ..py }, Identity { ino: py.ino + 1, ..py },
+                Identity { birth_ns: py.birth_ns.map(|b| b + 100), ..py }] {
+        note(bad);
+        assert_eq!(pending_part(&env.dest(), &f, &l), 0, "not this file: {bad:?}");
+    }
+    // a file made again under the same name is not the one the note names
+    note(py);
+    fs::remove_file(&part).unwrap();
+    fs::write(&part, &data[..20]).unwrap();
+    assert_eq!(pending_part(&env.dest(), &f, &l), 0, "re-created: a new file index");
+    // what this app writes now is Python's form, so the Python app can resume this app's part too
+    let fh = File::open(&part).unwrap();
+    assert_eq!(identity_of(&fh), python_identity(&fh, identity_and_links(&fh).unwrap().0));
+}
