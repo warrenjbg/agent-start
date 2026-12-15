@@ -291,6 +291,10 @@ impl UpdateCtl {
         let mono = self.mono();
         while let Ok((status, info)) = self.rx.try_recv() {
             let out = self.sched.on_checked(status, info, mono, epoch(), true);
+            if self.stop.is_none() && self.ready.is_none() && !self.sched.installing {
+                // a new answer: an old "Update failed…" / "Update waits until…" / "cancelled" line is stale
+                self.install_text.clear();
+            }
             if let Some(at) = out.save_checked_at {
                 (self.save)("update_checked_at", PyValue::Float(at));
             }
@@ -540,6 +544,23 @@ mod tests {
         off.set_daily(true);
         assert_eq!(*calls.borrow(), 1, "switched on: looks at once");
         assert_eq!(saved.borrow()[0], ("update_check".to_string(), PyValue::Bool(true)));
+    }
+
+    #[test]
+    fn a_new_check_result_clears_an_old_failure_or_wait_line() {
+        let (mut u, _, _) = ctl(r#"{"update_check": false}"#, true, Status::Newer);
+        u.check_now();
+        u.tick(true);
+        assert_eq!(u.line(), "Update available · v99.0.0");
+        u.install(true, "Strata"); // the engine starts: the update waits
+        assert_eq!(u.line(), "Update waits until Strata has started or stopped");
+        u.check_now();
+        u.tick(true);
+        assert_eq!(u.line(), "Update available · v99.0.0", "the new answer replaces the wait line");
+        u.install_text = "Update failed · sha256 mismatch".into();
+        u.check_now();
+        u.tick(true);
+        assert_eq!(u.line(), "Update available · v99.0.0", "... and an old failure line");
     }
 
     #[test]
