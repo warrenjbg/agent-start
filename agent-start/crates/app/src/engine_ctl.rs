@@ -205,8 +205,9 @@ pub enum Ev {
     Reopened(String, Vec<LaunchRecord>, u64),
     /// "Reopening apps 2/3 · Discord started"
     ReopenProgress(String),
-    /// the read-only preview while off: what Turn on would offer to close, and what the engine needs (MB)
-    Preview(Option<String>, Option<f64>),
+    /// the read-only preview while off: what Turn on would offer to close, what the engine needs (MB), and how
+    /// much the apps that could close hold (MB; None: no scan)
+    Preview(Option<String>, Option<f64>, Option<f64>),
     /// one Hermes alias update finished: (the model it was for, its result)
     Alias(String, agent_start_core::hermes_alias::AliasResult),
 }
@@ -364,6 +365,9 @@ pub struct EngineCtl {
     expected_s: f64,
     /// the last start failed: why, and the run's own log (main.show_error's "Open <file>.log")
     pub failed: Option<(String, Option<String>)>,
+    /// the fit badge: the models' needs as read (one short-lived worker) and what the apps that could close hold
+    pub fits: crate::fit_read::FitCache,
+    pub closable_mb: Option<f64>,
     /// a launcher or program saved in Settings while the engine runs: it applies at the next start (the file name)
     pub applies_next: Option<String>,
     /// while off: what Turn on would close ("2 apps to close · 4.1 GB · Chrome, Discord"), what the engine needs
@@ -549,6 +553,8 @@ impl EngineCtl {
             launched_wall: None,
             load_reading: false,
             failed: None,
+            fits: Default::default(),
+            closable_mb: None,
             applies_next: None,
             preview: None,
             need_mb: None,
@@ -761,12 +767,17 @@ impl EngineCtl {
         }
         self.preview_at = Some(Instant::now());
         self.preview_busy = true;
+        // the fit badge's figures for the configured model (read again only when its files changed)
+        if let Some(src) = crate::fit_read::source_of(&self.cfg) {
+            self.fits.refresh(vec![src], || {});
+        }
         let me = self.worker_view();
         let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
             let apps = me.scan().map(|(apps, _)| apps);
             let plan = apps.as_deref().and_then(|a| me.ram_plan(a));
             let need = memory_need_gib(&me.cfg).map(|g| g * 1024.0);
-            let _ = me.tx.send(Ev::Preview(apps.map(|a| format_preview(&a, plan.as_ref())), need));
+            let closable = apps.as_ref().map(|a| a.iter().map(|a| a.ram_mb).sum::<f64>());
+            let _ = me.tx.send(Ev::Preview(apps.map(|a| format_preview(&a, plan.as_ref())), need, closable));
         });
         if spawned.is_err() {
             self.preview_busy = false;
@@ -1417,9 +1428,10 @@ impl EngineCtl {
                         self.records.extend(left); // the games: one click away (started meanwhile: dropped)
                     }
                 }
-                Ev::Preview(text, need) => {
+                Ev::Preview(text, need, closable) => {
                     self.preview_busy = false;
                     (self.preview, self.need_mb) = if self.ui == Ui::Idle { (text, need) } else { (None, None) };
+                    self.closable_mb = closable;
                 }
                 Ev::ReopenProgress(text) => {
                     if self.ui == Ui::Idle {
@@ -2280,6 +2292,7 @@ fn load(path: &Path) -> Result<serde_json::Value, String> {
     config_store::load_config(path).map(|c| c.to_serde()).map_err(|e| format!("Settings unreadable: {e:?}"))
 }
 
+mod badges;
 mod flow;
 pub use flow::{Busy, Exit, ExitKind, StopAct};
 

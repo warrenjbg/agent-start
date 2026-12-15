@@ -400,6 +400,10 @@ export component AppWindow inherits Window {
     in property <string> idle-preview;
     // one warning line (GPU fit, a nearly full context): its own words, in the warn colour
     in property <string> warning;
+    // while off: will the model fit ("Fits in RAM" / "Needs ~4.0 GB more (close apps)" / "Will read from SSD");
+    // 0 fine, 1 warn, 2 muted
+    in property <string> fit-badge;
+    in property <int> fit-tone;
     // the update line: "Update available · v1.2.3" (empty: hidden) and its links
     in property <string> update-note;
     in property <string> update-action;
@@ -602,6 +606,13 @@ export component AppWindow inherits Window {
                                 max-width: 200px;
                             }
                         }
+                        if root.fit-badge != "": Text {
+                            text: root.fit-badge;
+                            color: root.fit-tone == 0 ? Theme.ok : root.fit-tone == 1 ? Theme.warn : Theme.muted;
+                            font-size: Theme.fs-label;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
                     }
                     // the load progress: a thin bar and one line under it
                     if root.load-frac >= 0: VerticalLayout {
@@ -635,7 +646,9 @@ export component AppWindow inherits Window {
             }
 
             // ---- one line each, under the block: the full message, a warning, the update
-            if root.message != "" || root.message-link != "" || root.offer != "" || root.idle-preview != "" || root.warning != "" || root.update-note != "" || root.pending-line != "": VerticalLayout {
+            if root.message != "" || root.message-link != "" || root.offer != "" || root.idle-preview != ""
+                || root.warning != "" || root.update-note != ""
+                || root.pending-line != "": VerticalLayout {
                 padding-top: 10px;
                 padding-bottom: 2px;
                 spacing: 6px;

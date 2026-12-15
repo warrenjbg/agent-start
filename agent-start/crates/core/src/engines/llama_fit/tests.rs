@@ -138,6 +138,24 @@ fn gguf_header() {
 }
 
 #[test]
+fn gguf_kv_shape_for_the_fit_badge() {
+    let qwen = gguf(&[("general.architecture", 8, "qwen3"), ("tokenizer.tokens", 9, "a b c"),
+                      ("qwen3.block_count", 4, "48"), ("qwen3.attention.head_count", 4, "32"),
+                      ("qwen3.attention.head_count_kv", 4, "4"), ("qwen3.attention.key_length", 4, "128"),
+                      ("qwen3.attention.value_length", 4, "128"), ("qwen3.context_length", 4, "262144")], 3);
+    let k = gguf_kv_shape(Cursor::new(qwen)).unwrap();
+    assert_eq!((k.layers, k.kv_heads, k.key_len, k.value_len, k.train_ctx), (48, 4, 128, 128, Some(262144)));
+    // no key_length: embedding / heads; no head_count_kv: every head has its own
+    let old = gguf(&[("general.architecture", 8, "llama"), ("llama.block_count", 10, "32"),
+                     ("llama.embedding_length", 4, "4096"), ("llama.attention.head_count", 4, "32")], 2);
+    let k = gguf_kv_shape(Cursor::new(old)).unwrap();
+    assert_eq!((k.layers, k.kv_heads, k.key_len, k.value_len, k.train_ctx), (32, 32, 128, 128, None));
+    let other = gguf(&[("general.architecture", 8, "qwen3"), ("clip.block_count", 4, "27")], 3);
+    assert_eq!(gguf_kv_shape(Cursor::new(other)), None);
+    assert_eq!(gguf_kv_shape(Cursor::new(Vec::new())), None);
+}
+
+#[test]
 fn the_tools_answer() {
     let cfg = c(&[]);
     for (out, fits, frag) in [

@@ -7,6 +7,7 @@
 
 mod engine_ctl;
 mod fit_probe;
+mod fit_read;
 mod load_watch;
 mod models_ctl;
 mod panels;
@@ -633,13 +634,24 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     // another engine while this one serves: asked first, then the safe stop (main.set_backend)
     w.set_engine_enabled(ctl.is_idle() || ctl.ui == Ui::Serving);
     w.set_source(v.source.into());
-    // the name on one line, its details (size, launcher, where it was found) quieter under it
+    // the name on one line, its details (size, launcher, where it was found) quieter under it, and the fit badge
+    // (its figures read on a short-lived worker; the picker's timer redraws when they arrive)
+    let sources = c.row_sources();
+    ctl.fits.refresh(sources.iter().flatten().cloned().collect(), || {});
     let rows: Vec<PickRow> = v
         .rows
         .into_iter()
-        .map(|(label, current)| {
+        .enumerate()
+        .map(|(i, (label, current))| {
             let (name, detail) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
-            PickRow { label: name.trim().into(), detail: detail.trim().into(), current }
+            let fit = sources.get(i).and_then(Option::as_ref).and_then(|s| ctl.fit_for(s));
+            PickRow {
+                label: name.trim().into(),
+                detail: detail.trim().into(),
+                current,
+                fit: fit.as_ref().map(|f| f.label()).unwrap_or_default().into(),
+                fit_tone: fit.as_ref().map_or(2, |f| f.tone()),
+            }
         })
         .collect();
     w.set_rows(ModelRc::new(VecModel::from(rows)));
@@ -759,9 +771,12 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
     {
         let (cc, rd) = (c.clone(), redraw.clone());
         let (ctl, ww) = (ctl.clone(), ui.as_weak());
+        let mut fit_gen = ctl.borrow().fits.generation();
         timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
             let changed = cc.borrow_mut().poll();
-            if changed {
+            let fits_now = ctl.borrow().fits.generation();
+            if changed || fits_now != fit_gen {
+                fit_gen = fits_now;
                 rd();
             }
             // a found launcher passed its second check: used now, if the engine is still off
@@ -2277,9 +2292,15 @@ fn main() -> Result<(), slint::PlatformError> {
             // a failed start: its own log opens from the line under it
             let log_name = c.failed.as_ref().filter(|_| c.ui == Ui::Idle).and_then(|f| f.1.as_deref())
                 .and_then(|p| std::path::Path::new(p).file_name()).map(|f| f.to_string_lossy().into_owned());
+            // while off: will the configured model fit now (its past runs against the RAM free now)
+            let fit = c.fit_badge();
+            ui.set_fit_badge(fit.as_ref().map(|f| f.label()).unwrap_or_default().into());
+            ui.set_fit_tone(fit.as_ref().map_or(2, |f| f.tone()));
             ui.set_offer(c.reopen_offer().unwrap_or_default().into());
             // what Turn on would close (a read-only scan while off), under any note
-            let preview = c.preview.clone().filter(|_| c.ui == Ui::Idle && c.failed.is_none() && c.setup_error.is_none());
+            let preview = c.preview.clone().filter(|_| {
+                c.ui == Ui::Idle && c.failed.is_none() && c.setup_error.is_none()
+            });
             ui.set_idle_preview(preview.unwrap_or_default().into());
             ui.set_message_link(log_name.map(|f| format!("Open {f}")).unwrap_or_default().into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under

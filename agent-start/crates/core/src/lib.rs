@@ -11,6 +11,7 @@ pub mod engines;
 #[cfg(test)]
 mod golden;
 pub mod engine_log;
+pub mod fit_badge;
 pub mod fit_check;
 pub mod folder_flow;
 pub mod fit_watch;

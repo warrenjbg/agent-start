@@ -10,6 +10,8 @@ export struct PickRow {
     label: string,     // the model's name
     detail: string,    // its quieter details (size, launcher, where it was found)
     current: bool,
+    fit: string,       // the fit badge: "Fits in RAM" / "Needs ~4.0 GB more (close apps)" / ... (empty: none)
+    fit-tone: int,     // 0 fine, 1 warn, 2 muted
 }
 
 export global PickerData {
@@ -132,7 +134,7 @@ export component PickerPanel inherits Rectangle {
                 VerticalLayout {
                     alignment: start;
                     for row[i] in PickerData.rows: Rectangle {
-                        height: 46px;
+                        height: row.fit != "" ? 60px : 46px;
                         background: i == PickerData.chosen ? Theme.neutral-fill
                             : rt.has-hover ? Theme.hover : transparent;
                         animate background { duration: Theme.fast; easing: Motion.ease; }
@@ -158,6 +160,12 @@ export component PickerPanel inherits Rectangle {
                                 if row.detail != "": Text {
                                     text: row.detail;
                                     color: Theme.muted;
+                                    font-size: Theme.fs-label;
+                                    overflow: elide;
+                                }
+                                if row.fit != "": Text {
+                                    text: row.fit;
+                                    color: row.fit-tone == 0 ? Theme.ok : row.fit-tone == 1 ? Theme.warn : Theme.muted;
                                     font-size: Theme.fs-label;
                                     overflow: elide;
                                 }

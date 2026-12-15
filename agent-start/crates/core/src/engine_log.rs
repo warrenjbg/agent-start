@@ -51,6 +51,19 @@ pub struct EngineLoad {
     pub gpu_shrunk: bool,
     /// Python keeps epoch seconds (`started_at`); the system crate converts this stamp the same way.
     pub started: Option<Stamp>,
+    /// Beyond Python (the fit badge; not in the golden parity): the memory guard's figures
+    /// when the run started (RAM in use, RAM available), before the arena line replaces `available_gib`.
+    pub used_gib: Option<f64>,
+    pub start_available_gib: Option<f64>,
+    /// `--ram-keep-gib`: the RAM the expert arena must leave free.
+    pub keep_gib: Option<f64>,
+    /// The PLE lookup table's size and the arena still to fill, as the residency policy line states them; whether
+    /// the table was locked in RAM before the arena was filled; whether the log names Strata's own switch that keeps
+    /// the direct reads (STRATA_PLE_AUTO_RAM=0).
+    pub ple_table_gib: Option<f64>,
+    pub ple_fill_gib: Option<f64>,
+    pub ple_locked: bool,
+    pub ple_fix: bool,
 }
 
 impl Default for EngineLoad {
@@ -65,6 +78,13 @@ impl Default for EngineLoad {
             gpu_cache_gib: None,
             gpu_shrunk: false,
             started: None,
+            used_gib: None,
+            start_available_gib: None,
+            keep_gib: None,
+            ple_table_gib: None,
+            ple_fill_gib: None,
+            ple_locked: false,
+            ple_fix: false,
         }
     }
 }
@@ -157,6 +177,18 @@ const SHORT_TAIL: [Tok; 3] = [Tok::Lit(" ("), Tok::Num, Tok::Lit(" GiB short")];
 const RESIDENT: [Tok; 3] = [Tok::Lit("resident RAM mode: "), Tok::Num, Tok::Lit(" GiB of experts in RAM")];
 const LOADED: [Tok; 5] = [Tok::Lit("loaded "), Tok::Num, Tok::Lit(" GiB at "), Tok::Num, Tok::Lit(" GiB/s")];
 const SLOTS: [Tok; 5] = [Tok::Lit("expert cache "), Tok::Int, Tok::Lit(" slots, "), Tok::Num, Tok::Lit(" GiB of VRAM")];
+const KEEP: [Tok; 3] = [Tok::Lit("--ram-keep-gib "), Tok::Num, Tok::Lit(":")];
+const PLE_POLICY: [Tok; 7] = [
+    Tok::Lit("ple-io ram chosen by the residency policy (the table is "),
+    Tok::Num,
+    Tok::Lit(" GiB, the expert arena still to fill "),
+    Tok::Num,
+    Tok::Lit(" GiB and "),
+    Tok::Num,
+    Tok::Lit(" GiB of RAM is available"),
+];
+const PLE_LOCKED: &str = "PLE table locked in RAM";
+const PLE_FIX: &str = "STRATA_PLE_AUTO_RAM=0 keeps the direct reads";
 const ARENA_ANY: [&[Tok]; 3] = [
     &[Tok::Lit("expert arena needs "), Tok::Num, Tok::Lit(" GiB")],
     &[Tok::Lit("it needs "), Tok::Num, Tok::Lit(" GiB and")],
@@ -179,6 +211,15 @@ fn guard(s: &str) -> Option<&str> {
         from = g + 1;
     }
     None
+}
+
+/// The first memory guard line's `current X GiB` (the RAM in use when the run started).
+fn guard_current(s: &str) -> Option<&str> {
+    let g = find_from(s, "memory guard: ", 0)?;
+    let line_end = find_from(s, "\n", g).unwrap_or(s.len());
+    let line = &s[g..line_end];
+    let p = find_from(line, ", current ", 0)?;
+    seq_at(line, p, &[Tok::Lit(", current "), Tok::Num, Tok::Lit(" GiB")]).map(|(c, _)| c[0])
 }
 
 fn two(b: &[u8], i: usize) -> u32 {
@@ -264,6 +305,7 @@ pub fn parse(block: &str) -> EngineLoad {
     if let Some(v) = guard(block) {
         available = py_float(v);
     }
+    let start_available = available;
     if let Some(w) = find_all(block, &NEEDS, false).last() {
         arena = py_float(w[0]);
         available = py_float(w[1]);
@@ -316,7 +358,25 @@ pub fn parse(block: &str) -> EngineLoad {
         gpu_cache_gib: cache_gib,
         gpu_shrunk: block.contains(SHRINK),
         started,
+        used_gib: guard_current(block).and_then(py_float),
+        start_available_gib: start_available,
+        keep_gib: search(block, &KEEP).and_then(|k| py_float(k[0])),
+        ple_table_gib: search(block, &PLE_POLICY).and_then(|p| py_float(p[0])),
+        ple_fill_gib: search(block, &PLE_POLICY).and_then(|p| py_float(p[1])),
+        ple_locked: block.contains(PLE_LOCKED),
+        ple_fix: block.contains(PLE_FIX),
     }
+}
+
+/// Every run in a log's text, oldest first: each from its "engine started" line to the next one (or the end).
+pub fn runs(text: &str) -> Vec<&str> {
+    let starts = start_lines(text);
+    let mut out = Vec::with_capacity(starts.len());
+    for (i, &(at, _, _)) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).map_or(text.len(), |n| n.0);
+        out.push(&text[at..end]);
+    }
+    out
 }
 
 fn search_end<'a>(s: &'a str, toks: &[Tok]) -> Option<(Vec<&'a str>, usize)> {
@@ -393,6 +453,9 @@ pub(crate) mod fixtures {
             "full_ram_iq3_xxs.log" => include_bytes!("../../../../tests/fixtures/engine_logs/full_ram_iq3_xxs.log"),
             "low_ram_iq3_s.log" => include_bytes!("../../../../tests/fixtures/engine_logs/low_ram_iq3_s.log"),
             "low_ram_iq3_xxs.log" => include_bytes!("../../../../tests/fixtures/engine_logs/low_ram_iq3_xxs.log"),
+            // trimmed from the owner's logs (paths stripped): the PLE residency quirk, q4 and its 512K twin
+            "ple_q4.log" => include_bytes!("../../../../tests/fixtures/engine_logs/ple_q4.log"),
+            "ple_q4_512k.log" => include_bytes!("../../../../tests/fixtures/engine_logs/ple_q4_512k.log"),
             _ => panic!("no fixture {name}"),
         }
     }

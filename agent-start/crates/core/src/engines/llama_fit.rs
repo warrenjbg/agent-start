@@ -420,6 +420,78 @@ pub fn gguf_block_count<R: Read + Seek>(r: R) -> Option<i64> {
     None
 }
 
+/// The KV-cache shape from a GGUF header (v2/v3) for the fit badge: `<arch>.block_count`,
+/// `.attention.head_count_kv` (a per-layer array: its largest), `.attention.key_length` / `.value_length` (else
+/// embedding_length / head_count) and `.context_length`. Reads only the metadata; bounded like
+/// [`gguf_block_count`]. None when the shape is incomplete.
+pub fn gguf_kv_shape<R: Read + Seek>(r: R) -> Option<crate::fit_badge::KvShape> {
+    const WANT: [&str; 7] = [
+        ".block_count", ".attention.head_count_kv", ".attention.head_count", ".attention.key_length",
+        ".attention.value_length", ".embedding_length", ".context_length",
+    ];
+    let mut g = Gguf { r, elems: 0 };
+    if g.bytes(4)? != b"GGUF" || !matches!(g.u32()?, 2 | 3) {
+        return None;
+    }
+    g.u64()?; // tensor count
+    let n_kv = g.u64()?;
+    if n_kv > GGUF_MAX_KV {
+        return None;
+    }
+    let mut arch: Option<String> = None;
+    let mut ints: Vec<(String, i64)> = Vec::new();
+    let wanted = |k: &str| WANT.iter().any(|w| k.ends_with(w));
+    for _ in 0..n_kv {
+        let key = String::from_utf8_lossy(&g.string(true)?.unwrap_or_default()).into_owned();
+        let vt = g.u32()?;
+        if vt == GGUF_STRING {
+            if let Some(v) = g.string(key == "general.architecture")? {
+                arch = Some(String::from_utf8_lossy(&v).into_owned());
+            }
+        } else if is_int_type(vt) && wanted(&key) {
+            ints.push((key, g.int(vt)?));
+        } else if let Some(n) = scalar_size(vt) {
+            g.skip(n)?;
+        } else if vt == GGUF_ARRAY {
+            let (et, n) = (g.u32()?, g.u64()?);
+            if is_int_type(et) && wanted(&key) && n <= 4096 {
+                let mut most = None;
+                for _ in 0..n {
+                    let v = g.int(et)?;
+                    most = Some(most.map_or(v, |m: i64| m.max(v)));
+                }
+                ints.extend(most.map(|m| (key, m)));
+            } else if let Some(sz) = scalar_size(et) {
+                g.skip(sz.checked_mul(n)?)?;
+            } else if et == GGUF_STRING {
+                g.elems = g.elems.saturating_add(n);
+                if g.elems > GGUF_MAX_ELEMS {
+                    return None;
+                }
+                for _ in 0..n {
+                    g.string(false)?;
+                }
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    let arch = arch?;
+    let get = |suffix: &str| {
+        let k = format!("{arch}{suffix}");
+        ints.iter().find(|(key, _)| *key == k).map(|(_, v)| *v).filter(|v| *v > 0 && *v < 10_000_000)
+    };
+    let layers = get(".block_count")?;
+    let heads = get(".attention.head_count");
+    let kv_heads = get(".attention.head_count_kv").or(heads)?;
+    let per_head = get(".embedding_length").zip(heads).map(|(e, h)| e / h);
+    let key_len = get(".attention.key_length").or(per_head)?;
+    let value_len = get(".attention.value_length").unwrap_or(key_len);
+    Some(crate::fit_badge::KvShape { layers, kv_heads, key_len, value_len, train_ctx: get(".context_length") })
+}
+
 // ------------------------------------------------------------------------------------------- the tool's answer
 /// The tool's one stdout line as (option, value) pairs (long spellings folded to short ones), or None for anything
 /// that is not exactly one line of `-option value` pairs with exactly one layer count.

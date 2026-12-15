@@ -1483,3 +1483,20 @@ fn turn_on_stops_a_reopen_that_is_still_starting_apps() {
     assert_eq!(c.reopening, 0, "the worker ended");
     assert_eq!(pc.launched.lock().unwrap().len(), 1, "the rest are not started over the engine");
 }
+
+// ---------------------------------------------------------------- fit badge
+
+#[test]
+fn the_fit_badge_shows_while_off_from_what_was_read() {
+    use crate::fit_read::{Need, Source};
+    use agent_start_core::fit_badge::Fit;
+    let (c, _pc, _h) = ctl(None);
+    // the FakePc knows no free RAM: no badge rather than a guess
+    let src = crate::fit_read::source_of(c.cfg()).unwrap();
+    assert_eq!(src, Source::Llama { model: MODEL_A.into(), args: vec!["-m".into(), MODEL_A.into(), "--port".into(),
+                                                                         PORT.to_string()] });
+    c.fits.put(src.clone(), Need::Llama(Some(9.0)));
+    assert_eq!(c.fit_badge(), None, "free RAM unknown");
+    assert_eq!(Need::Llama(Some(9.0)).fit(4096.0, Some(2048.0), Some(1024.0)), Fit::Ssd);
+    assert_eq!(Need::Llama(Some(9.0)).fit(8192.0, Some(2048.0), None), Fit::Fits);
+}

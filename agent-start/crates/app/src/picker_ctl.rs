@@ -520,6 +520,20 @@ impl PickerCtl {
         }
     }
 
+    /// Each row's fit-badge source (its run config, or its .gguf and arguments), in row order.
+    pub fn row_sources(&self) -> Vec<Option<crate::fit_read::Source>> {
+        use crate::fit_read::Source;
+        self.rows
+            .iter()
+            .map(|r| match &r.pick {
+                Pick::Strata { info, .. } => info.config_path.clone().map(Source::Strata),
+                Pick::Llama { launch } => llama_models::last_model(&launch.args)
+                    .filter(|m| agent_start_core::ntpath::isabs(m))
+                    .map(|model| Source::Llama { model, args: launch.args.clone() }),
+            })
+            .collect()
+    }
+
     fn empty_text(&self) -> String {
         match self.engine_id.as_str() {
             "llama_cpp" if self.found.is_some() => "No .gguf model was found · download one in Models…".into(),

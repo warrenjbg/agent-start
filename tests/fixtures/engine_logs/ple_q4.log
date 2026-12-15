@@ -1,0 +1,116 @@
+[strata] 2026-12-11 20:08:08 engine started: strata.exe --serve --pack PACK 
+strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 20.2 GiB, reclaimable cache credited 0.0 GiB; available 43.5 GiB (MemAvailable 43.5 GiB), floor 2560 MiB
+strata generate: --ple-io ram chosen by the residency policy (the table is 10.7 GiB, the expert arena still to fill 19.9 GiB and 43.0 GiB of RAM is available; STRATA_PLE_AUTO_RAM=0 keeps the direct reads, --ple-io direct forces them)
+strata generate: PLE table locked in RAM (--ple-io ram chosen by the residency policy) in 8.4 s
+strata generate: PLE on, table 160003584 rows of PATH
+strata: pinned-memory headroom: holding 800 MiB for the buffers allocated after the expert arena (released after it: 640 MiB; kept until needed: 160 MiB; STRATA_PIN_RESERVE_MIB changes it)
+strata generate: the expert arena needs 19.92 GiB of RAM and 19.22 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 0 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 19.92 GiB of RAM and 18.40 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 5 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 19.92 GiB of RAM and 18.39 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 10 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 19.92 GiB of RAM and 18.39 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 15 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 19.92 GiB of RAM and 18.46 GiB was available: gave back 10.73 GiB of locked RAM, 18.43 GiB is available now
+strata: pinned-memory headroom: 640 MiB handed back after the expert arena
+strata generate: not enough RAM for the expert arena (it needs 19.92 GiB and 18.43 GiB is available (1.50 GiB short, after waiting)): this run reads the experts from the file, like --mmap-experts (slower; the answers are the same). To get the arena back, free that RAM and start again
+strata generate: experts via mmap (not enough RAM for the expert arena: the same source as --mmap-experts; the GGUF shards in place, no experts.bin)
+strata generate: only 0 MiB free once the slots are written (need 776 MiB: reserve 512 MiB + 264 MiB post-cache); shrinking the expert cache
+strata generate: only 554 MiB free once the slots are written (need 776 MiB: reserve 512 MiB + 264 MiB post-cache); shrinking the expert cache
+strata generate: expert cache 3759 slots, 7.31 GiB of VRAM; policy is
+strata generate: session is up (engine 0.1.77)
+[strata] 2026-12-11 20:10:29 engine started: strata.exe --serve --pack PACK 
+strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 19.9 GiB, reclaimable cache credited 0.0 GiB; available 43.8 GiB (MemAvailable 43.8 GiB), floor 2560 MiB
+strata generate: --ple-io ram chosen by the residency policy (the table is 10.7 GiB, the expert arena still to fill 19.9 GiB and 43.4 GiB of RAM is available; STRATA_PLE_AUTO_RAM=0 keeps the direct reads, --ple-io direct forces them)
+strata generate: PLE table locked in RAM (--ple-io ram chosen by the residency policy) in 9.0 s
+strata generate: PLE on, table 160003584 rows of PATH
+strata: pinned-memory headroom: holding 800 MiB for the buffers allocated after the expert arena (released after it: 640 MiB; kept until needed: 160 MiB; STRATA_PIN_RESERVE_MIB changes it)
+strata generate: expert arena read unbuffered (0 of 16 probe reads from the file cache; 0.5 GiB available, 22.5 GiB of files)
+strata: pinned-memory headroom: 640 MiB handed back after the expert arena
+strata generate: expert arena: cudaHostRegister PORTABLE ok; large pages refused for 21395144704 B (GetLargePageMinimum=2097152, VirtualAlloc error 1314); using 4 KB pages
+strata generate: loaded 19.92 GiB at 5.40 GiB/s
+strata generate: only 0 MiB free once the slots are written (need 776 MiB: reserve 512 MiB + 264 MiB post-cache); shrinking the expert cache
+strata generate: expert cache 3905 slots, 7.59 GiB of VRAM; policy is
+strata generate: session is up (engine 0.1.77)
+strata serve: PLE table lock given back: the lock left 0.8 GiB of RAM for the conversation cache, 0.8 GiB without it (the table stays cached; --conversation-cache-mib N and --ple-io ram are kept as asked)
+[strata] 2026-12-15 00:28:54 engine started: strata.exe --serve --pack PACK 
+strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 18.8 GiB, reclaimable cache credited 0.0 GiB; available 44.9 GiB (MemAvailable 44.9 GiB), floor 8192 MiB
+strata generate: --ple-io ram chosen by the residency policy (the table is 10.7 GiB, the expert arena still to fill 19.9 GiB and 44.4 GiB of RAM is available; STRATA_PLE_AUTO_RAM=0 keeps the direct reads, --ple-io direct forces them)
+strata generate: PLE table locked in RAM (--ple-io ram chosen by the residency policy) in 8.1 s
+strata generate: PLE on, table 160003584 rows of PATH
+strata: pinned-memory headroom: holding 800 MiB for the buffers allocated after the expert arena (released after it: 640 MiB; kept until needed: 160 MiB; STRATA_PIN_RESERVE_MIB changes it)
+strata generate: --ram-keep-gib 8.00: the expert arena is used only if 8.00 GiB of RAM stay available after it; otherwise the RAM copy of the hottest experts leaves 8.00 GiB free (the larger of that and the 8 GiB safety headroom, STRATA_RESIDENT_HEADROOM_GIB decides when set)
+strata generate: expert arena read unbuffered (4 of 16 probe reads from the file cache; 9.6 GiB available, 22.5 GiB of files)
+strata: pinned-memory headroom: 640 MiB handed back after the expert arena
+strata generate: expert arena: cudaHostRegister PORTABLE ok; large pages refused for 21395144704 B (GetLargePageMinimum=2097152, VirtualAlloc error 1314); using 4 KB pages
+strata generate: loaded 19.92 GiB at 5.78 GiB/s
+strata generate: only 699 MiB free once the slots are written (need 1544 MiB: reserve 1280 MiB + 264 MiB post-cache); shrinking the expert cache
+strata generate: expert cache 4165 slots, 8.10 GiB of VRAM; policy is
+strata generate: session is up (engine 0.1.79)
+strata serve: PLE table lock given back: the lock left 8.5 GiB of RAM for the conversation cache, 8.5 GiB without it (the table stays cached; --conversation-cache-mib N and --ple-io ram are kept as asked)
+[strata] 2026-12-15 19:54:57 engine started: strata.exe --serve --pack PACK 
+strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 22.0 GiB, reclaimable cache credited 0.0 GiB; available 41.7 GiB (MemAvailable 41.7 GiB), floor 8192 MiB
+strata generate: --ple-io ram chosen by the residency policy (the table is 10.7 GiB, the expert arena still to fill 19.9 GiB and 41.2 GiB of RAM is available; STRATA_PLE_AUTO_RAM=0 keeps the direct reads, --ple-io direct forces them)
+strata generate: PLE table locked in RAM (--ple-io ram chosen by the residency policy) in 7.6 s
+strata generate: PLE on, table 160003584 rows of PATH
+strata: pinned-memory headroom: holding 800 MiB for the buffers allocated after the expert arena (released after it: 640 MiB; kept until needed: 160 MiB; STRATA_PIN_RESERVE_MIB changes it)
+strata generate: --ram-keep-gib 8.00: the expert arena is used only if 8.00 GiB of RAM stay available after it; otherwise the RAM copy of the hottest experts leaves 8.00 GiB free (the larger of that and the 8 GiB safety headroom, STRATA_RESIDENT_HEADROOM_GIB decides when set)
+strata generate: the expert arena needs 27.92 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 26.50 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 0 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 27.92 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 24.33 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 5 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 27.92 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 23.86 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 10 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 27.92 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 22.20 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 15 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 27.92 GiB of RAM and 20.82 GiB was available: gave back 10.73 GiB of locked RAM, 20.77 GiB is available now
+strata: pinned-memory headroom: 640 MiB handed back after the expert arena
+strata generate: not enough RAM for the expert arena (it needs 27.92 GiB, with the 8.00 GiB --ram-keep-gib asks to leave free and 20.77 GiB is available (7.15 GiB short, after waiting)): this run reads the experts from the file, like --mmap-experts (slower; the answers are the same). To get the arena back, free that RAM and start again
+strata generate: experts via mmap (not enough RAM for the expert arena: the same source as --mmap-experts; the GGUF shards in place, no experts.bin)
+strata generate: only 779 MiB free once the slots are written (need 1544 MiB: reserve 1280 MiB + 264 MiB post-cache); shrinking the expert cache
+strata generate: expert cache 4205 slots, 8.18 GiB of VRAM; policy is
+strata generate: session is up (engine 0.1.79)
+FileExpertSource: 894 of the prompt path's 896 lendable slots keep their experts in RAM too (the others are read from the file when lent: not enough RAM for them)
+strata generate: resident RAM mode: 13.48 GiB of experts in RAM (page-locked), 4205 in the GPU cache; adaptive swaps exchange them with the GPU cache (no file reads)
+strata serve: STRATA_ADAPT_FETCH=2 (the default for this card) is not used in this run (the resident RAM mode)
+strata serve: adaptive overlap: off: not in the resident RAM mode unless STRATA_ADAPT_OVERLAP_RESIDENT=1
+[strata] 2026-12-15 22:42:55 engine started: strata.exe --serve --pack PACK 
+strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 26.7 GiB, reclaimable cache credited 0.0 GiB; available 37.0 GiB (MemAvailable 37.0 GiB), floor 8192 MiB
+strata generate: PLE direct read probe: 138721 rows/s (fine)
+strata generate: PLE on, table 160003584 rows of PATH
+strata: pinned-memory headroom: holding 800 MiB for the buffers allocated after the expert arena (released after it: 640 MiB; kept until needed: 160 MiB; STRATA_PIN_RESERVE_MIB changes it)
+strata generate: --ram-keep-gib 8.00: the expert arena is used only if 8.00 GiB of RAM stay available after it; otherwise the RAM copy of the hottest experts leaves 8.00 GiB free (the larger of that and the 8 GiB safety headroom, STRATA_RESIDENT_HEADROOM_GIB decides when set)
+strata generate: expert arena read unbuffered (4 of 16 probe reads from the file cache; 12.8 GiB available, 22.5 GiB of files)
+strata: pinned-memory headroom: 640 MiB handed back after the expert arena
+strata generate: expert arena: cudaHostRegister PORTABLE ok; large pages refused for 21395144704 B (GetLargePageMinimum=2097152, VirtualAlloc error 1314); using 4 KB pages
+strata generate: loaded 19.92 GiB at 5.12 GiB/s
+strata generate: only 369 MiB free once the slots are written (need 1544 MiB: reserve 1280 MiB + 264 MiB post-cache); shrinking the expert cache
+strata generate: expert cache 3999 slots, 7.78 GiB of VRAM; policy is
+strata generate: session is up (engine 0.1.79)
+[strata] 2026-12-15 23:19:10 engine started: strata.exe --serve --pack PACK 
+strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 24.9 GiB, reclaimable cache credited 0.0 GiB; available 38.8 GiB (MemAvailable 38.8 GiB), floor 8192 MiB
+strata generate: PLE direct read probe: 111544 rows/s (fine)
+strata generate: PLE on, table 160003584 rows of PATH
+strata: pinned-memory headroom: holding 800 MiB for the buffers allocated after the expert arena (released after it: 640 MiB; kept until needed: 160 MiB; STRATA_PIN_RESERVE_MIB changes it)
+strata generate: --ram-keep-gib 8.00: the expert arena is used only if 8.00 GiB of RAM stay available after it; otherwise the RAM copy of the hottest experts leaves 8.00 GiB free (the larger of that and the 8 GiB safety headroom, STRATA_RESIDENT_HEADROOM_GIB decides when set)
+strata generate: expert arena read unbuffered (1 of 16 probe reads from the file cache; 15.1 GiB available, 22.5 GiB of files)
+strata: pinned-memory headroom: 640 MiB handed back after the expert arena
+strata generate: expert arena: cudaHostRegister PORTABLE ok; large pages refused for 21395144704 B (GetLargePageMinimum=2097152, VirtualAlloc error 1314); using 4 KB pages
+strata generate: loaded 19.92 GiB at 5.29 GiB/s
+strata generate: only 714 MiB free once the slots are written (need 1544 MiB: reserve 1280 MiB + 264 MiB post-cache); shrinking the expert cache
+strata generate: expert cache 4173 slots, 8.12 GiB of VRAM; policy is
+strata generate: session is up (engine 0.1.79)
+[strata] 2026-12-16 00:13:20 engine started: strata.exe --serve --pack PACK 
+strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 24.0 GiB, reclaimable cache credited 0.0 GiB; available 39.7 GiB (MemAvailable 39.7 GiB), floor 8192 MiB
+strata generate: --ple-io ram chosen by the residency policy (the table is 10.7 GiB, the expert arena still to fill 19.9 GiB and 39.2 GiB of RAM is available; STRATA_PLE_AUTO_RAM=0 keeps the direct reads, --ple-io direct forces them)
+strata generate: PLE table locked in RAM (--ple-io ram chosen by the residency policy) in 8.1 s
+strata generate: PLE on, table 160003584 rows of PATH
+strata: pinned-memory headroom: holding 800 MiB for the buffers allocated after the expert arena (released after it: 640 MiB; kept until needed: 160 MiB; STRATA_PIN_RESERVE_MIB changes it)
+strata generate: --ram-keep-gib 8.00: the expert arena is used only if 8.00 GiB of RAM stay available after it; otherwise the RAM copy of the hottest experts leaves 8.00 GiB free (the larger of that and the 8 GiB safety headroom, STRATA_RESIDENT_HEADROOM_GIB decides when set)
+strata generate: the expert arena needs 27.92 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 24.84 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 0 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 27.92 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 23.52 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 5 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 27.92 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 23.52 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 10 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 27.92 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 23.53 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 15 s so far (STRATA_ARENA_RAM_WAIT_S changes this)
+strata generate: the expert arena needs 27.92 GiB of RAM and 23.54 GiB was available: gave back 10.73 GiB of locked RAM, 23.54 GiB is available now
+strata: pinned-memory headroom: 640 MiB handed back after the expert arena
+strata generate: not enough RAM for the expert arena (it needs 27.92 GiB, with the 8.00 GiB --ram-keep-gib asks to leave free and 23.54 GiB is available (4.38 GiB short, after waiting)): this run reads the experts from the file, like --mmap-experts (slower; the answers are the same). To get the arena back, free that RAM and start again
+strata generate: experts via mmap (not enough RAM for the expert arena: the same source as --mmap-experts; the GGUF shards in place, no experts.bin)
+strata generate: only 842 MiB free once the slots are written (need 1544 MiB: reserve 1280 MiB + 264 MiB post-cache); shrinking the expert cache
+strata generate: expert cache 4237 slots, 8.24 GiB of VRAM; policy is
+strata generate: session is up (engine 0.1.79)
+strata generate: resident RAM mode: 13.42 GiB of experts in RAM (page-locked), 4237 in the GPU cache; adaptive swaps exchange them with the GPU cache (no file reads)
+strata serve: STRATA_ADAPT_FETCH=2 (the default for this card) is not used in this run (the resident RAM mode)
+strata serve: adaptive overlap: off: not in the resident RAM mode unless STRATA_ADAPT_OVERLAP_RESIDENT=1

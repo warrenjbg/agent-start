@@ -1,0 +1,28 @@
+//! The engine block's read-only hints: the fit badge before a start (core::fit_badge on what fit_read read) and,
+//! for a Strata start that landed in Low-RAM mode, why and the fix the engine log names.
+
+use agent_start_core::fit_badge::Fit;
+
+use super::{EngineCtl, Ui};
+use crate::fit_read::{self, Source};
+
+impl EngineCtl {
+    /// The badge for one model (Models' picker rows too): its needs as read so far against the RAM free now (plus
+    /// the engine's own while it serves: a switch stops it first), the card's free memory and, while off, what
+    /// closing apps could free. None until its files were read.
+    pub fn fit_for(&self, src: &Source) -> Option<Fit> {
+        let need = self.fits.get(src)?;
+        let avail = self.pc.avail_mb()? + if self.ui == Ui::Serving { self.engine_mb } else { 0.0 };
+        let vram_free = (*self.vram_now.lock().unwrap()).map(|(_, used, total)| (total - used).max(0.0));
+        let closable = self.closable_mb.filter(|_| self.ui == Ui::Idle);
+        Some(need.fit(avail, vram_free, closable))
+    }
+
+    /// The badge under the model's name while off (nothing over an error, a crash or a missing set-up).
+    pub fn fit_badge(&self) -> Option<Fit> {
+        if self.ui != Ui::Idle || self.setup_error.is_some() || self.failed.is_some() {
+            return None;
+        }
+        self.fit_for(&fit_read::source_of(&self.cfg)?)
+    }
+}

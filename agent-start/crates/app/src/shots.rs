@@ -74,10 +74,16 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_engines(strs(&["Strata", "llama.cpp"]));
     w.set_engine_index(1);
     w.set_source(r"Models in C:\Users\me\Downloads\llama-models".into());
-    let rows = [("Qwen3-30B-A3B-Q4_K_M", "17.3 GB", true), ("gemma-3-12b-it-Q4_K_M", "6.8 GB", false),
-                ("Qwen3-30B-A3B-Q4_K_M", "17.3 GB · Other", false)];
+    // each row's fit badge: fits / needs more (close apps) / the SSD / never ran here
+    let rows = [("Qwen3-30B-A3B-Q4_K_M", "17.3 GB", true, "Fits in RAM", 0),
+                ("gemma-3-12b-it-Q4_K_M", "6.8 GB", false, "Needs ~4.0 GB more (close apps)", 1),
+                ("Qwen3-30B-A3B-Q4_K_M", "17.3 GB · Other", false, "Will read from SSD", 1),
+                ("Llama-3.3-70B-Q4_K_M", "42.5 GB", false, "Size unknown until first start", 2)];
     w.set_rows(ModelRc::new(VecModel::from(
-        rows.iter().map(|(l, d, c)| PickRow { label: (*l).into(), detail: (*d).into(), current: *c }).collect::<Vec<_>>(),
+        rows.iter()
+            .map(|(l, d, c, f, ft)| PickRow { label: (*l).into(), detail: (*d).into(), current: *c, fit: (*f).into(),
+                                              fit_tone: *ft })
+            .collect::<Vec<_>>(),
     )));
     w.set_chosen(1);
     w.set_ctx_labels(strs(&["Auto (llama.cpp decides)", "8K tokens", "16K tokens", "32K tokens"]));
@@ -470,6 +476,15 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_idle_preview("2 apps to close · 4.1 GB · Google Chrome, Discord".into());
     ui.set_legend_need("Needs about 9.6".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
+    // the fit badge under the name while off, in its four words
+    for (k, (label, tone)) in [("fits", ("Fits in RAM", 0)), ("short", ("Needs ~4.0 GB more (close apps)", 1)),
+                               ("ssd", ("Will read from SSD", 1)), ("unknown", ("Size unknown until first start", 2))]
+    {
+        ui.set_fit_badge(label.into());
+        ui.set_fit_tone(tone);
+        shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
+    }
+    ui.set_fit_badge("".into());
     ui.set_idle_preview("".into());
     ui.set_legend_need("".into());
     // the apps closed for it that did not come back by themselves: one click
