@@ -1,5 +1,8 @@
-# Lint, type check and the headless test suites on a GitHub-hosted Windows runner.
+# Lint, type check and the headless test suites on a GitHub-hosted Windows runner, for both apps: the Python app
+# (shipped by build.bat until the Python core is removed) and the Rust app in agent-start/ (build_rust.bat).
 # Every tests/test_*.py is a standalone script (exit code 0 = pass); tools/run_tests.py runs a list of them.
+# The Rust job runs next to the Python jobs, not instead of them: the Python app is still the one released, and the
+# Rust tests compare against golden files and fixtures made by the Python code, so both must stay green together.
 #
 # Suites NOT run here (they need what a CI runner cannot promise; run them locally, see README "Tests"):
 #   test_ui_smoke, test_busy_switch, test_e2e_fake, test_app_extras
@@ -84,3 +87,44 @@ jobs:
       - name: Advisory suites (test_detector, test_tray) - failures do not fail the build
         continue-on-error: true
         run: .venv/Scripts/python.exe tools/run_tests.py --advisory
+
+  rust:
+    name: Rust workspace (cargo test)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # the toolchain the port is built and tested with (edition 2024); rustup comes with the runner image
+      RUST_TOOLCHAIN: "1.99.1"
+      CARGO_TERM_COLOR: never
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
+        with:
+          python-version: "3.14"
+      # .venv as in the tests job: the Rust end-to-end test starts tests/fixtures/fake_strata_server.py with
+      # .venv\Scripts\python.exe (on a spare port), and the checks below import the Python modules.
+      - name: Install Python
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python.exe -m pip install pip==26.2.2
+          .venv/Scripts/python.exe -m pip install -r requirements.txt
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup override set "$RUST_TOOLCHAIN"
+          cargo --version
+      - name: Golden key file and upgrade fixtures are current
+        run: |
+          .venv/Scripts/python.exe tools/check_rust_keys.py
+          .venv/Scripts/python.exe agent-start/xtask/upgrade_fixtures.py --check
+      - name: cargo test --workspace
+        working-directory: agent-start
+        run: cargo test --workspace --locked
+      - name: cargo build --release (what build_rust.bat ships)
+        working-directory: agent-start
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked -p agent-start
