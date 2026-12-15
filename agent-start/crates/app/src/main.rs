@@ -76,7 +76,7 @@ fn start_vram_worker(
                 let (value, frac) = match (snap.available, snap.total_mb) {
                     (Some(true), Some(total)) if total > 0.0 => {
                         let used = snap.samples.last().map_or(0.0, |s| s.1);
-                        (format!("{:.1} of {:.1} GB", used / 1024.0, total / 1024.0), (used / total).clamp(0.0, 1.0))
+                        (breakdowns::free_words(total - used), (used / total).clamp(0.0, 1.0))
                     }
                     (None, _) => ("–".to_string(), 0.0),
                     _ => ("Unavailable".to_string(), 0.0),
@@ -2483,17 +2483,20 @@ fn main() -> Result<(), slint::PlatformError> {
                 let used = (m.total_mb - m.avail_mb).max(0.0);
                 let engine = c.engine_mb.min(used);
                 let apps = (used - engine).max(0.0);
-                let num = |mb: f64| format!("{:.1}", mb / 1024.0);
-                ui.set_mem_number(format!("{} of {}", num(used), gb(Some(m.total_mb), 0)).into());
+                let num = |mb: f64| format!("{:.1} GB", mb / 1024.0);
+                // the headline is what is free; the legend says the rest in the same unit
+                ui.set_mem_number(breakdowns::free_words(m.avail_mb).into());
                 ui.set_mem_engine((engine / m.total_mb) as f32);
                 ui.set_mem_apps((apps / m.total_mb) as f32);
                 // the engine's entry only while it holds memory (off: Apps and Free alone)
                 ui.set_legend_engine(if engine > 0.0 { format!("{name} {}", num(engine)) } else { String::new() }.into());
                 ui.set_legend_apps(format!("Apps {}", num(apps)).into());
                 ui.set_legend_free(format!("Free {}", num(m.avail_mb)).into());
-                // off: what the engine's fast mode needs (Strata's arena, from its log), as the design's legend
-                let need = c.need_mb.filter(|_| c.ui == Ui::Idle);
-                ui.set_legend_need(need.map(|mb| format!("Needs about {}", num(mb))).unwrap_or_default().into());
+                // off: what the engine's fast mode needs (Strata's arena, from its log): a tick on the bar and a line
+                let need = breakdowns::need(c.need_mb.filter(|_| c.ui == Ui::Idle), m.total_mb, m.avail_mb);
+                ui.set_need_tick(need.as_ref().map_or(-1.0, |n| n.tick as f32));
+                ui.set_need_short(need.as_ref().is_some_and(|n| n.short));
+                ui.set_need_line(need.map(|n| n.line).unwrap_or_default().into());
             }
             // the coloured bars, redrawn only while the window is on screen (the scans behind them run only then)
             if ui.window().is_visible() && !ui.window().is_minimized() {

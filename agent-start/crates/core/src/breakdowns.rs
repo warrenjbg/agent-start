@@ -139,6 +139,39 @@ pub fn ram(total_mb: f64, avail_mb: f64, engine_mb: f64, engine_name: &str, scan
     Breakdown { slices, total }
 }
 
+/// What the model needs against the RAM, for the Memory section while off: where the tick goes on the bar (the
+/// RAM in use plus the need, as a fraction of the total, at most 1), the line under the bar and whether it falls
+/// short. "Model needs ~46 GB" when it fits in what is free now, "Model needs ~46 GB · ~3 GB short" when not
+/// (the shortfall rounded up to a whole GB). None when the need or the RAM is unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Need {
+    pub tick: f64,
+    pub line: String,
+    pub short: bool,
+}
+
+pub fn need(need_mb: Option<f64>, total_mb: f64, avail_mb: f64) -> Option<Need> {
+    let need = need_mb.filter(|n| n.is_finite() && *n > 0.0)?;
+    let total = pos(total_mb);
+    if total <= 0.0 {
+        return None;
+    }
+    let free = pos(avail_mb).min(total);
+    let tick = ((total - free + need) / total).min(1.0);
+    let words = format!("Model needs ~{:.0} GB", need / 1024.0);
+    let short_gb = ((need - free) / 1024.0).ceil();
+    Some(if need <= free || short_gb < 1.0 {
+        Need { tick, line: words, short: false }
+    } else {
+        Need { tick, line: format!("{words} · ~{short_gb:.0} GB short"), short: true }
+    })
+}
+
+/// The section's headline figure: "48.4 GB free".
+pub fn free_words(free_mb: f64) -> String {
+    format!("{:.1} GB free", pos(free_mb) / 1024.0)
+}
+
 /// What the VRAM bar is built from (MB unless named otherwise).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VramInputs {

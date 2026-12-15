@@ -169,7 +169,11 @@ component MemorySection inherits Section {
     in property <string> legend-engine;     // empty: the engine is off (no segment, no entry)
     in property <string> legend-apps;
     in property <string> legend-free;
-    in property <string> legend-need;       // off: "Needs about 9.6" (what the engine's fast mode needs)
+    // off: what the model needs (the engine log's arena), as a tick on the bar where the RAM in use would reach
+    // (0..1; below 0 none) and a line under the legend, amber when it falls short of what is free
+    in property <float> need-tick: -1;
+    in property <string> need-line;
+    in property <bool> need-short;
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -197,12 +201,25 @@ component MemorySection inherits Section {
         }
     }
     Rectangle { height: 6px; }
-    if root.segs.length > 0: SegBar { segs: root.segs; }
-    if root.segs.length == 0: Bar {
-        a: root.engine;
-        b: root.apps;
-        a-color: Theme.accent;
-        b-color: Theme.apps;
+    Rectangle {
+        height: Theme.bar-height;
+        if root.segs.length > 0: SegBar { width: parent.width; segs: root.segs; }
+        if root.segs.length == 0: Bar {
+            width: parent.width;
+            a: root.engine;
+            b: root.apps;
+            a-color: Theme.accent;
+            b-color: Theme.apps;
+        }
+        // the model's need: a thin mark across the bar, 3 px above and below it
+        if root.need-tick >= 0: Rectangle {
+            x: clamp(parent.width * root.need-tick - 1px, 0px, parent.width - 2px);
+            y: -3px;
+            width: 2px;
+            height: parent.height + 6px;
+            border-radius: 1px;
+            background: root.need-short ? Theme.warn : Theme.text;
+        }
     }
     Rectangle { height: Theme.legend-gap; }
     HorizontalLayout {
@@ -218,10 +235,22 @@ component MemorySection inherits Section {
         }
         if root.segs.length == 0: Swatch { color: Theme.apps; label: root.legend-apps; }
         Swatch { outlined: true; label: root.legend-free; }
-        if root.legend-need != "": Text {
-            text: root.legend-need;
-            color: Theme.muted;
+    }
+    if root.need-line != "": HorizontalLayout {
+        padding-top: Theme.legend-gap;
+        spacing: 5px;
+        alignment: start;
+        Text {
+            text: root.need-line;
+            color: root.need-short ? Theme.warn : Theme.text-2;
             font-size: Theme.fs-label;
+            vertical-alignment: center;
+        }
+        if !root.need-short: Text {
+            text: Theme.i-check;
+            font-family: Theme.icon-font;
+            font-size: 10px;
+            color: Theme.ok;
             vertical-alignment: center;
         }
     }
@@ -557,7 +586,9 @@ export component AppWindow inherits Window {
     in property <string> legend-engine;
     in property <string> legend-apps;
     in property <string> legend-free;
-    in property <string> legend-need;
+    in property <float> need-tick: -1;
+    in property <string> need-line;
+    in property <bool> need-short;
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -1005,7 +1036,8 @@ export component AppWindow inherits Window {
                 line: false;
                 number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                 legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
-                legend-need: root.legend-need; segs: root.ram-segs;
+                need-tick: root.need-tick; need-line: root.need-line; need-short: root.need-short;
+                segs: root.ram-segs;
                 ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                 ram-open <=> root.ram-open;
                 pinned: true;
@@ -1100,7 +1132,8 @@ export component AppWindow inherits Window {
                         line: false;
                         number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                         legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
-                legend-need: root.legend-need; segs: root.ram-segs;
+                need-tick: root.need-tick; need-line: root.need-line; need-short: root.need-short;
+                segs: root.ram-segs;
                         ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                         ram-open <=> root.ram-open;
                         toggle-pin => { root.toggle-pin("memory"); }
