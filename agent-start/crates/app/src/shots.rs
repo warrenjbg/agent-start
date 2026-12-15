@@ -312,27 +312,27 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) 
     let bars: Vec<f32> = (0..30).map(|i| if i % 7 == 3 { 0.0 } else { ((i * 37) % 100) as f32 / 100.0 }).collect();
     w.set_bars(ModelRc::new(VecModel::from(bars)));
     w.set_axis(strs(&["16 Nov", "Tokens out per day", "Today"]));
-    w.set_total_out("418 K".into());
+    w.set_total_out("418K".into());
     w.set_total_requests("1,204".into());
-    w.set_total_served("61 h 05 m".into());
+    w.set_total_served("61h 5m".into());
     let fact = |l: &str, v: &str| HistFact { label: l.into(), value: v.into() };
     let model = |l: &str, line: &str, out: &str| HistModel { label: l.into(), line: line.into(), out: out.into() };
     let day = |l: &str, line: &str, out: &str, models: Vec<HistModel>| HistDay {
         label: l.into(), line: line.into(), out: out.into(),
         facts: ModelRc::new(VecModel::from(vec![
-            fact("Requests", "38"), fact("Tokens in", "120 K"), fact("Speed", "44.0 tok/s"),
-            fact("Time served", "2 h 10 m"), fact("GPU energy", "31.2 Wh"), fact("Tokens per Wh", "1,240"),
+            fact("Requests", "38"), fact("Tokens in", "120K"), fact("Speed", "44.0 tok/s"),
+            fact("Time served", "2h 10m"), fact("GPU energy", "31.2 Wh"), fact("Tokens per Wh", "1,240"),
         ])),
         models: ModelRc::new(VecModel::from(models)),
     };
     w.set_days(ModelRc::new(VecModel::from(vec![
-        day("Today", "38 requests · 44.0 tok/s", "14.2 K", vec![
-            model("Qwen3-30B-A3B-Q4_K_M", "30 requests · 46.3 tok/s", "11.0 K"),
+        day("Today", "38 requests · 44.0 tok/s", "14.2K", vec![
+            model("Qwen3-30B-A3B-Q4_K_M", "30 requests · 46.3 tok/s", "11K"),
             model("gemma-3-12b-it", "8 requests · 36.1 tok/s", "3,204"),
         ]),
-        day("Yesterday", "112 requests · 40.2 tok/s", "38.0 K", vec![]),
+        day("Yesterday", "112 requests · 40.2 tok/s", "38K", vec![]),
         day("Fri 12 Dec", "0 requests", "–", vec![]),
-        day("Thu 11 Dec", "64 requests · 41.9 tok/s", "21.7 K", vec![]),
+        day("Thu 11 Dec", "64 requests · 41.9 tok/s", "21.7K", vec![]),
     ])));
     w.set_note(agent_start_core::history_view::NOTE.into());
     shoot(win, &ui, 330, 900, &dir.join(format!("history-{t}.bmp")));
@@ -341,7 +341,7 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) 
     shoot(win, &ui, 330, 900, &dir.join(format!("history-day-{t}.bmp")));
     w.set_open_day(-1);
     // a bar under the pointer: its day in the caption's place, lighter
-    let caps: Vec<String> = (0..30).map(|i| format!("Day {i}: {} tokens out", 1000 + i)).collect();
+    let caps: Vec<String> = (0..30).map(|i| format!("Sun 13 Dec · {} tokens out", agent_start_core::ui_text::count(1000.0 + i as f64))).collect();
     w.set_captions(ModelRc::new(VecModel::from(caps.into_iter().map(SharedString::from).collect::<Vec<_>>())));
     win.set_size(slint::PhysicalSize::new(330, 700));
     ui.show().unwrap();
@@ -466,7 +466,7 @@ fn engine_context(ui: &AppWindow, split: bool, why: &str) {
 fn hermes_context(ui: &AppWindow) {
     let h = breakdowns::parse_hermes(include_str!("../../core/tests/hermes/live.json")).unwrap();
     breakdown_view::show_context(ui, &breakdowns::context_from_hermes(&h));
-    ui.set_ctx_number("235K of 1M".into());
+    ui.set_ctx_number("235.2K of 1M".into());
 }
 
 /// The three breakdowns open and closed: the context (Hermes' categories, their files, the engine's fallback), the

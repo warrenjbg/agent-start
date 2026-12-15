@@ -125,17 +125,45 @@ pub fn fmt_day(day: i64, today: i64) -> String {
     format!("{} {d} {}", WEEKDAYS[(day + 3).rem_euclid(7) as usize], MONTHS[m - 1])
 }
 
+/// How the figures are written: as the Python window wrote them (the golden tests' answers), or as the Rust window
+/// writes every number (core::ui_text: "14.2K", "2h 14m").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Python,
+    Window,
+}
+
+impl Style {
+    fn count(self, n: f64) -> String {
+        match self {
+            Style::Python => fmt_count(n),
+            Style::Window => crate::ui_text::count(n),
+        }
+    }
+
+    fn served(self, s: f64) -> String {
+        match self {
+            Style::Python => fmt_served(s),
+            Style::Window => crate::ui_text::duration_s(s).unwrap_or_else(|| DASH.into()),
+        }
+    }
+}
+
 /// (requests, tokens in, tokens out, tok/s, served, GPU Wh, Tok/Wh) for one span.
 pub fn usage_cells(u: &Row) -> [String; 7] {
+    usage_cells_in(u, Style::Python)
+}
+
+fn usage_cells_in(u: &Row, style: Style) -> [String; 7] {
     let req = finite(u.requests).unwrap_or(0.0) as i64;
     let (prompt, out) = if req <= 0 {
         (DASH.to_string(), DASH.to_string())
     } else {
-        (fmt_count(u.prompt_tokens), fmt_count(u.generated_tokens))
+        (style.count(u.prompt_tokens), style.count(u.generated_tokens))
     };
     let (wh, tpw) =
         if u.gpu_wh > 0.0 { (fmt_wh(u.gpu_wh), fmt_tok_per_wh(u.tokens_per_wh())) } else { (DASH.into(), DASH.into()) };
-    [commas(req.max(0) as f64, 0), prompt, out, fmt_tps(u.decode_tps()), fmt_served(u.served_s), wh, tpw]
+    [commas(req.max(0) as f64, 0), prompt, out, fmt_tps(u.decode_tps()), style.served(u.served_s), wh, tpw]
 }
 
 pub fn total_label(range: Option<i64>) -> String {
@@ -169,6 +197,15 @@ pub struct View {
 /// history_dialog._show_axis: the caption under the chart while bar `i` is hovered ("Mon 8 Dec: 12.3K tokens out",
 /// "Today: no requests"); one per bar, oldest first. Empty without data (nothing to hover).
 pub fn hover_captions(v: &View, today: &str) -> Vec<String> {
+    hover_captions_in(v, today, Style::Python)
+}
+
+/// The Rust window's hover line: "Sun 13 Dec · 1,013 tokens out" (the day by its name, today and yesterday too).
+pub fn window_captions(v: &View, today: &str) -> Vec<String> {
+    hover_captions_in(v, today, Style::Window)
+}
+
+fn hover_captions_in(v: &View, today: &str, style: Style) -> Vec<String> {
     if !v.has_data {
         return Vec::new();
     }
@@ -176,14 +213,26 @@ pub fn hover_captions(v: &View, today: &str) -> Vec<String> {
     v.bars
         .iter()
         .map(|(d, val)| {
-            let what = if *val != 0.0 { format!("{} tokens out", fmt_count(*val)) } else { "no requests".into() };
-            format!("{}: {what}", fmt_day(*d, t))
+            let what = if *val != 0.0 { format!("{} tokens out", style.count(*val)) } else { "no requests".into() };
+            match style {
+                Style::Python => format!("{}: {what}", fmt_day(*d, t)),
+                Style::Window => format!("{} · {what}", fmt_day(*d, i64::MAX)), // the date itself, never "Today"
+            }
         })
         .collect()
 }
 
 /// Read the history once for one range (build_view).
 pub fn build_view(h: &History, range: Option<i64>, today: &str) -> View {
+    build_view_in(h, range, today, Style::Python)
+}
+
+/// The same view with the Rust window's number formats (core::ui_text).
+pub fn window_view(h: &History, range: Option<i64>, today: &str) -> View {
+    build_view_in(h, range, today, Style::Window)
+}
+
+fn build_view_in(h: &History, range: Option<i64>, today: &str, style: Style) -> View {
     let t = parse_day(today).unwrap_or(0);
     let days = h.days_view(None);
     let summary = h.totals(range, today);
@@ -209,9 +258,9 @@ pub fn build_view(h: &History, range: Option<i64>, today: &str) -> View {
         if cutoff.is_some_and(|c| d < c) {
             continue;
         }
-        rows.push(TableRow { is_day: true, label: fmt_day(d, t), cells: usage_cells(&r.total) });
+        rows.push(TableRow { is_day: true, label: fmt_day(d, t), cells: usage_cells_in(&r.total, style) });
         for (m, u) in &r.models {
-            rows.push(TableRow { is_day: false, label: m.clone(), cells: usage_cells(u) });
+            rows.push(TableRow { is_day: false, label: m.clone(), cells: usage_cells_in(u, style) });
         }
     }
     let table_note = if !has_data {
@@ -233,7 +282,7 @@ pub fn build_view(h: &History, range: Option<i64>, today: &str) -> View {
     }
     View {
         total_label: total_label(range),
-        total: usage_cells(&summary.total),
+        total: usage_cells_in(&summary.total, style),
         bars,
         rows,
         has_data,
@@ -258,6 +307,22 @@ mod tests {
         let c = hover_captions(&v, today);
         assert_eq!(c[0], format!("{}: {} tokens out", fmt_day(t - 1, t), fmt_count(12345.0)));
         assert_eq!(c[1], format!("{}: no requests", fmt_day(t, t)));
+    }
+
+    #[test]
+    fn the_window_style_uses_the_one_set_of_formats() {
+        let today = "2026-12-15";
+        let t = parse_day(today).unwrap();
+        let mut v = window_view(&History::default(), Some(7), today);
+        v.bars = vec![(t - 2, 1013.0), (t, 14_200.0)];
+        v.has_data = true;
+        let c = window_captions(&v, today);
+        assert_eq!(c[0], "Sun 13 Dec · 1,013 tokens out");
+        assert_eq!(c[1], "Tue 15 Dec · 14.2K tokens out");
+        let row = Row { requests: 3.0, generated_tokens: 418_000.0, served_s: 3665.0 * 60.0, ..Row::default() };
+        let cells = usage_cells_in(&row, Style::Window);
+        assert_eq!((cells[2].as_str(), cells[4].as_str()), ("418K", "61h 5m"));
+        assert_eq!(usage_cells(&row)[2], "418 K", "the Python style stays for the golden answers");
     }
 
     #[test]

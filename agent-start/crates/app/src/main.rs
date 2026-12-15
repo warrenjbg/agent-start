@@ -32,7 +32,7 @@ use engine_ctl::{EngineCtl, Ui};
 use agent_start_core::breakdowns::{self, VramInputs};
 use agent_start_core::ram_breakdown::RamScan;
 use agent_start_core::metrics_store::activity_texts;
-use agent_start_core::text_util::{ContextLevel, context_level, fmt_tokens, gb, short};
+use agent_start_core::text_util::{ContextLevel, context_level, gb, short};
 use agent_start_core::vram_sampler::{self, VramSampler};
 use agent_start_system::{Memory, Nvml, ProcessTable, WinMemory, WinProcessTable};
 use slint::{Color, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -242,11 +242,7 @@ impl AppNames {
 
 /// How long the engine has served, for the status line: "up <1 min", "up 14 min", "up 2h 14m".
 fn uptime(mins: u64) -> String {
-    match mins {
-        0 => "up <1 min".into(),
-        m if m < 60 => format!("up {m} min"),
-        m => format!("up {}h {:02}m", m / 60, m % 60),
-    }
+    format!("up {}", agent_start_core::ui_text::duration_min(mins))
 }
 
 /// The Context section's figures (serving: the whole time, from before the first request on).
@@ -309,8 +305,8 @@ fn context_figures(
         ContextLevel::Red => 2,
         ContextLevel::Normal => 0,
     };
-    let tok = |n: f64| fmt_tokens(Some(n));
-    let number = format!("{} of {}", tok(used), tok(window));
+    let tok = agent_start_core::ui_text::tokens;
+    let number = agent_start_core::ui_text::of(&tok(used), &tok(window));
     Some(ContextFigures { number, tone, view, note })
 }
 
@@ -1595,13 +1591,13 @@ fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
     let today = agent_start_system::usage_file::today();
     let empty = agent_start_core::usage_history::History::default();
     let hist = ctl.usage.as_ref().map_or(&empty, |u| &u.hist);
-    let v = hv::build_view(hist, range, &today);
+    let v = hv::window_view(hist, range, &today);
     let top = v.bars.iter().map(|b| b.1).fold(0.0f64, f64::max);
     let bars: Vec<f32> = v.bars.iter().map(|b| if top > 0.0 { (b.1 / top) as f32 } else { 0.0 }).collect();
     w.set_range_index(range_index as i32);
     w.set_bars(ModelRc::new(VecModel::from(bars)));
     w.set_axis(strings(v.axis.to_vec()));
-    w.set_captions(strings(hv::hover_captions(&v, &today)));
+    w.set_captions(strings(hv::window_captions(&v, &today)));
     // cells: Requests, Tokens in, Tokens out, Tok/s, Served, GPU Wh, Tok/Wh (history_view::COLUMNS after "Day")
     w.set_total_out(v.total[2].clone().into());
     w.set_total_requests(v.total[0].clone().into());

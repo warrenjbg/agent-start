@@ -266,7 +266,7 @@ fn hermes_live_answer() {
     assert_eq!(h.files[2], ContextFile { label: "CLAUDE.md".into(), est_tokens: 10052.0, loaded: false });
     let v = context_from_hermes(&h);
     sums_to_total(&v.bar);
-    assert_eq!(v.header, "23% used · 235.2K / 1M");
+    assert_eq!(v.header, "23% used · 235.2K of 1M");
     assert_eq!(v.source, "From Hermes · estimated");
     assert!(v.from_hermes);
     assert_eq!(v.bar.slices.len(), 8);
@@ -284,7 +284,7 @@ fn hermes_agentless_error_and_junk() {
     let v = context_from_hermes(&h);
     sums_to_total(&v.bar);
     assert_eq!(labels(&v.bar), ["Used", "Free"]);
-    assert_eq!(v.header, "9% used · 46.1K / 512K");
+    assert_eq!(v.header, "9% used · 46.1K of 512K");
     assert_eq!(v.source, "From Hermes");
     // an error answer, nonsense, a result without a window: nothing (the engine's figures are shown instead)
     assert_eq!(parse_hermes(fixture("error")), None);
@@ -308,7 +308,7 @@ fn hermes_categories_past_the_window_are_cut() {
     assert_eq!(labels(&v.bar), ["System prompt", "Messages", "Free"]);
     assert_eq!(v.bar.slices[1].value, 131_072.0 - 30_000.0);
     assert_eq!(v.bar.slices[2].value, 0.0);
-    assert_eq!(v.header, "100% used · 128K / 128K");
+    assert_eq!(v.header, "100% used · 128K of 128K");
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn engine_fallback() {
     sums_to_total(&v.bar);
     assert_eq!(labels(&v.bar), ["Prompt", "Replies", "Free"]);
     assert_eq!(v.bar.slices.iter().map(|s| s.tone).collect::<Vec<_>>(), [Tone::Engine, Tone::EngineRest, Tone::Free]);
-    assert_eq!(v.header, "73% used · 93.8K / 128K");
+    assert_eq!(v.header, "73% used · 93.8K of 128K");
     assert_eq!(v.source, "Engine · Hermes not connected");
     assert!(!v.from_hermes && v.files.is_empty());
     let v = context_from_engine(96_000.0, 131_072.0, None, "");
@@ -327,7 +327,7 @@ fn engine_fallback() {
     // more used than the window (a stale window figure): capped
     let v = context_from_engine(200_000.0, 131_072.0, None, "");
     sums_to_total(&v.bar);
-    assert_eq!(v.header, "100% used · 128K / 128K");
+    assert_eq!(v.header, "100% used · 128K of 128K");
 }
 
 #[test]

@@ -363,15 +363,7 @@ pub fn vram(v: &VramInputs) -> Breakdown {
 /// "235.2K", "1M", "1.5M", "812": tokens the way the context breakdown names them, on the same 1024 base as the
 /// section's own figure (text_util::fmt_tokens: a 131072 window is "128K" in both), one decimal where it says more.
 pub fn tokens(n: f64) -> String {
-    let n = pos(n);
-    let trim = |s: String| s.strip_suffix(".0").map(str::to_string).unwrap_or(s);
-    if n >= 1024.0 * 1024.0 {
-        trim(format!("{:.1}", n / (1024.0 * 1024.0))) + "M"
-    } else if n >= 1024.0 {
-        trim(format!("{:.1}", n / 1024.0)) + "K"
-    } else {
-        format!("{n:.0}")
-    }
+    crate::ui_text::tokens(n)
 }
 
 /// One file Hermes loads into the prompt (AGENTS.md, a memory file...).
@@ -383,7 +375,7 @@ pub struct ContextFile {
 }
 
 /// The context window split by category, ready to draw: the slices (the last one Free), the header
-/// ("24% used · 240.8K / 1M"), where the figures come from, and the files Hermes loads.
+/// ("24% used · 240.8K of 1M"), where the figures come from, and the files Hermes loads.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ContextView {
     pub bar: Breakdown,
@@ -455,7 +447,7 @@ pub fn parse_hermes(text: &str) -> Option<HermesContext> {
 
 fn header(used: f64, window: f64) -> String {
     let p = if window > 0.0 { (used / window * 100.0).round().clamp(0.0, 100.0) } else { 0.0 };
-    format!("{p:.0}% used · {} / {}", tokens(used), tokens(window))
+    format!("{p:.0}% used · {}", crate::ui_text::of(&tokens(used), &tokens(window)))
 }
 
 /// The view from Hermes' categories. The used figure is what the categories add up to, unless Hermes' own

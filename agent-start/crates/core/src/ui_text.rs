@@ -118,9 +118,112 @@ fn end_cut(s: &str, max: usize) -> String {
     if c.len() <= max { s.to_string() } else { format!("{}…", c[..max.saturating_sub(1)].iter().collect::<String>()) }
 }
 
+/// Thousands separators: 3204 -> "3,204".
+pub fn thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
+/// A count (tokens written, requests): "3,204" below 10,000, then compact with no space - one decimal under 100
+/// ("14.2K"), none from 100 ("418K"), then "1.2M", "3.4B". Not finite or below 0: "0".
+pub fn count(n: f64) -> String {
+    if !n.is_finite() || n <= 0.0 {
+        return "0".into();
+    }
+    let n = n.round();
+    if n < 10_000.0 {
+        return thousands(n as i64);
+    }
+    let units = [(1e3, "K"), (1e6, "M"), (1e9, "B")];
+    let mut i = 0;
+    while i + 1 < units.len() && n >= units[i + 1].0 {
+        i += 1;
+    }
+    loop {
+        let x = n / units[i].0;
+        let text = if x >= 99.95 { format!("{x:.0}") } else { format!("{x:.1}") };
+        if text.parse::<f64>().unwrap_or(0.0) >= 1000.0 && i + 1 < units.len() {
+            i += 1;
+            continue;
+        }
+        let text = text.strip_suffix(".0").map(str::to_string).unwrap_or(text);
+        return format!("{text}{}", units[i].1);
+    }
+}
+
+/// A context size in tokens, K and M of 1024 as context windows are named: 131072 -> "128K", 240845 -> "235.2K",
+/// 1048576 -> "1M"; under 1024 as it is.
+pub fn tokens(n: f64) -> String {
+    let n = if n.is_finite() { n.max(0.0) } else { 0.0 };
+    let trim = |s: String| s.strip_suffix(".0").map(str::to_string).unwrap_or(s);
+    if n >= 1024.0 * 1024.0 {
+        trim(format!("{:.1}", n / (1024.0 * 1024.0))) + "M"
+    } else if n >= 1024.0 {
+        trim(format!("{:.1}", n / 1024.0)) + "K"
+    } else {
+        format!("{n:.0}")
+    }
+}
+
+/// "used of whole" for one unit, the way every section says a share: ("96K", "128K") -> "96K of 128K".
+pub fn of(used: &str, whole: &str) -> String {
+    format!("{used} of {whole}")
+}
+
+/// A duration from whole minutes: "<1m", "45m", "2h 14m", "61h 5m".
+pub fn duration_min(minutes: u64) -> String {
+    match minutes {
+        0 => "<1m".into(),
+        m if m < 60 => format!("{m}m"),
+        m if m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{}h {}m", m / 60, m % 60),
+    }
+}
+
+/// A duration from seconds, rounded to the minute: none or not finite -> None.
+pub fn duration_s(seconds: f64) -> Option<String> {
+    (seconds.is_finite() && seconds > 0.0).then(|| duration_min((seconds / 60.0 + 0.5) as u64))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_set_of_number_token_and_time_formats() {
+        assert_eq!(count(1013.0), "1,013");
+        assert_eq!(count(3204.0), "3,204");
+        assert_eq!(count(9999.0), "9,999");
+        assert_eq!(count(14_200.0), "14.2K");
+        assert_eq!(count(11_000.0), "11K");
+        assert_eq!(count(418_000.0), "418K");
+        assert_eq!(count(999_960.0), "1M", "rounds up into the next unit");
+        assert_eq!(count(1_230_000.0), "1.2M");
+        assert_eq!(count(3.4e9), "3.4B");
+        assert_eq!(count(-5.0), "0");
+        assert_eq!(count(f64::NAN), "0");
+        assert_eq!(tokens(131_072.0), "128K");
+        assert_eq!(tokens(240_845.0), "235.2K");
+        assert_eq!(tokens(1_048_576.0), "1M");
+        assert_eq!(tokens(800.0), "800");
+        assert_eq!(of(&tokens(98_304.0), &tokens(131_072.0)), "96K of 128K");
+        assert_eq!(duration_min(0), "<1m");
+        assert_eq!(duration_min(45), "45m");
+        assert_eq!(duration_min(134), "2h 14m");
+        assert_eq!(duration_min(120), "2h");
+        assert_eq!(duration_min(3665), "61h 5m");
+        assert_eq!(duration_s(29.0), Some("<1m".into()));
+        assert_eq!(duration_s(8040.0), Some("2h 14m".into()));
+        assert_eq!(duration_s(0.0), None);
+        assert_eq!(thousands(-1234567), "-1,234,567");
+    }
 
     #[test]
     fn a_notice_has_a_short_first_line_and_the_fix_under_it() {
