@@ -43,11 +43,11 @@ literal colours anywhere else.
 | `accent` | `#dfe3ec` | `#2a2c35` | Turn on fill, the engine's share of a bar, newest history bar, active nav, pinned pin |
 | `on-accent` | `#0e0f12` | `#ffffff` | text/icon on the accent |
 | `neutral-fill` | `#24262c` | `#eceef3` | Turn off / Cancel / secondary buttons |
-| `apps` | `#4a4e5e` | `#b4b7c4` | other apps' share of the memory bar |
-| `second` | `#6c7080` | `#9a9eae` | second segment (context replies), idle bars |
+| `apps` | `#656a7e` | `#7f8396` | other apps' share of the memory bar |
+| `second` | `#6c7080` | `#7f8396` | second segment (context replies), idle bars |
 | `history` | `#30333f` | `#d9dbe4` | older history bars |
-| `ok` | `#4fbf8a` | `#2f9e6b` | serving dot |
-| `warn` | `#e0a84a` | `#c98a1c` | loading dot; a bar and its number when nearly full (video memory > 90%) |
+| `ok` | `#4fbf8a` | `#23784f` | serving dot |
+| `warn` | `#e0a84a` | `#8f6208` | loading dot; a bar and its number when nearly full (video memory > 90%) |
 | `danger` | `#ef6b63` | `#c63d36` | the power icon on Turn off, errors |
 
 Colour is never the only signal: every coloured segment has a legend, every state a word.
