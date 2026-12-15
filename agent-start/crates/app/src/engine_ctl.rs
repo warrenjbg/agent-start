@@ -474,6 +474,10 @@ pub struct EngineCtl {
     toast_rx: Receiver<ToastAction>,
     /// the engine's pids for the RAM list (shared with the breakdown worker)
     pub pids: Arc<Mutex<Vec<u32>>>,
+    /// the engine's whole tree as the supervisor knows it (its protected pids: the engine root's tree, its launcher
+    /// and this app's own spawn) while it starts, runs or stops; empty while off. The breakdown worker books these
+    /// and their descendants to the engine, never as apps. Read-only: display only.
+    pub tree_pids: Arc<Mutex<Vec<u32>>>,
     /// the engine's monitoring data (UI thread only) and how many polls in a row failed
     pub metrics: MetricsStore,
     pub metrics_fails: u32,
@@ -679,6 +683,7 @@ impl EngineCtl {
             toast_tx,
             toast_rx,
             pids: Arc::new(Mutex::new(Vec::new())),
+            tree_pids: Arc::new(Mutex::new(Vec::new())),
             metrics: MetricsStore::new(MAX_REQUESTS),
             metrics_fails: 0,
             ready_at: None,
@@ -1096,6 +1101,7 @@ impl EngineCtl {
         let Some(m) = self.mgr.clone().filter(|_| self.pc.workers()) else { return };
         let tx = self.tx.clone();
         let pids = self.pids.clone();
+        let tree_pids = self.tree_pids.clone();
         let verified = self.verified.clone();
         let (generation, mine) = (self.generation.clone(), self.generation.load(Ordering::SeqCst));
         std::thread::Builder::new()
@@ -1114,6 +1120,9 @@ impl EngineCtl {
                     let engine_mb = if active { m.engine_memory_mb() } else { None };
                     let p: Vec<u32> = if active { m.engine_pids().into_iter().collect() } else { Vec::new() };
                     *pids.lock().unwrap() = p;
+                    let tree: Vec<u32> =
+                        if status.state == Phase::Idle { Vec::new() } else { m.protected_pids().into_iter().collect() };
+                    *tree_pids.lock().unwrap() = tree;
                     if tx.send(Ev::Status { status, engine_mb }).is_err() {
                         return;
                     }
@@ -1138,6 +1147,7 @@ impl EngineCtl {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.verified.store(false, Ordering::SeqCst);
         self.pids.lock().unwrap().clear();
+        self.tree_pids.lock().unwrap().clear();
         // the new threads start disarmed: the controller must know that, or it never arms them again
         self.watch.arm_games(false);
         self.watch.arm_memory(false);

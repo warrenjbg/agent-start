@@ -409,7 +409,7 @@ fn overview_figures(ui: &AppWindow) {
     ui.set_legend_free("Free 11.0 GB".into());
     ui.set_vram_number("12.4 of 16 GB".into());
     ui.set_vram_frac(0.775);
-    breakdown_view::show_ram(ui, Some((32768.0, 11264.0)), 9830.4, "Strata", Some(&many_apps()));
+    breakdown_view::show_ram(ui, Some((32768.0, 11264.0)), Some(9830.4), "Strata", Some(&many_apps()));
     breakdown_view::show_vram(ui, Some(&strata_vram(Some(9216.0))));
     ui.set_decode(floats(&[0.62, 0.8, 0.71, 0.9, 0.55, 0.84, 1.0]));
     ui.set_decode_value("41 tok/s".into());
@@ -505,7 +505,7 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     ui.set_legend_apps("Apps 3.6 GB".into());
     ui.set_legend_free("Free 28.4 GB".into());
     ui.set_mem_number("3.6 of 32 GB".into());
-    breakdown_view::show_ram(&ui, Some((32768.0, 29081.6)), 0.0, "Strata", Some(&few_apps()));
+    breakdown_view::show_ram(&ui, Some((32768.0, 29081.6)), None, "Strata", Some(&few_apps()));
     shoot(win, &ui, 330, 900, &dir.join(format!("ram-few-{t}.bmp")));
     ui.set_ram_open(false);
     // VRAM: Strata's parts while serving, then the engine off (display and other apps only)
@@ -513,7 +513,7 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     serving(&ui);
     ui.set_pin_vram(true);
     ui.set_vram_open(true);
-    breakdown_view::show_ram(&ui, Some((32768.0, 11264.0)), 9830.4, "Strata", Some(&many_apps()));
+    breakdown_view::show_ram(&ui, Some((32768.0, 11264.0)), Some(9830.4), "Strata", Some(&many_apps()));
     shoot(win, &ui, 330, 900, &dir.join(format!("vram-strata-{t}.bmp")));
     breakdown_view::show_vram(&ui, Some(&strata_vram(None)));
     shoot(win, &ui, 330, 900, &dir.join(format!("vram-nocounters-{t}.bmp")));
@@ -631,7 +631,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_status_detail("· Strata".into());
     ui.set_mem_engine(0.0);
     ui.set_mem_number("11.4 of 32 GB".into());
-    breakdown_view::show_ram(&ui, Some((32768.0, 21094.4)), 0.0, "Strata", Some(&many_apps()));
+    breakdown_view::show_ram(&ui, Some((32768.0, 21094.4)), None, "Strata", Some(&many_apps()));
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6 GB".into());
     // the Apps section: only the preview row

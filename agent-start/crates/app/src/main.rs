@@ -155,6 +155,7 @@ fn tray_icon_rgba(tone: i32) -> Vec<u8> {
 fn start_ram_worker(
     last: Arc<Mutex<Option<RamScan>>>,
     engine_pids: Arc<Mutex<Vec<u32>>>,
+    tree_pids: Arc<Mutex<Vec<u32>>>,
     engine_vram: Arc<Mutex<Option<f64>>>,
 ) -> mpsc::Sender<()> {
     let (tx, rx) = mpsc::channel::<()>();
@@ -172,12 +173,21 @@ fn start_ram_worker(
                     gpu.process_used_mb().map(|per| pids.iter().filter_map(|p| per.get(p)).sum())
                 };
                 let Some(table) = WinProcessTable.snapshot() else { continue };
-                // pid 0 (System Idle Process) has no memory of its own; the engine's processes are booked to it
-                let scan = ram_breakdown::scan(
-                    &pids,
-                    table.iter().filter(|p| p.pid != 0).map(|p| (p.pid, p.name.as_str(), p.wset_private as f64)),
-                );
-                drop(table);
+                // the engine's whole tree is booked to it, measured once from this table (core::breakdowns)
+                let procs: Vec<breakdowns::Proc> = table
+                    .into_iter()
+                    .map(|p| breakdowns::Proc {
+                        pid: p.pid,
+                        ppid: p.ppid,
+                        create_time: p.create_time,
+                        name: p.name,
+                        wset: p.wset as f64,
+                        private: p.wset_private as f64,
+                    })
+                    .collect();
+                let seeds = tree_pids.lock().unwrap().clone();
+                let scan = breakdowns::ram_scan(&seeds, &procs);
+                drop(procs);
                 *last.lock().unwrap() = Some(scan);
             }
         })
@@ -1842,7 +1852,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // the per-app RAM list: a worker scans the process table every SCAN_S while the window is visible
     let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
     let engine_vram: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
-    let ram_tx = start_ram_worker(ram_scan.clone(), ctl.borrow().pids.clone(), engine_vram.clone());
+    let ram_tx = start_ram_worker(ram_scan.clone(), ctl.borrow().pids.clone(), ctl.borrow().tree_pids.clone(),
+                                  engine_vram.clone());
     start_vram_worker(ui.as_weak(), ctl.borrow().energy_j.clone(), ctl.borrow().vram_now.clone());
 
     // tray icon + menu
@@ -2603,7 +2614,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if ui.window().is_visible() && !ui.window().is_minimized() {
                 let m = mem.status().map(|m| (m.total_mb, m.avail_mb));
                 let scan = ram_scan.lock().unwrap();
-                breakdown_view::show_ram(&ui, m, c.engine_mb, &name, scan.as_ref());
+                // the engine's slice while it starts, runs or stops; off: none (its memory is free in the live figure)
+                let engine = (c.ui != Ui::Idle).then_some(c.engine_mb);
+                breakdown_view::show_ram(&ui, m, engine, &name, scan.as_ref());
                 let serving = c.ui == Ui::Serving;
                 let (cache_gib, reserve_mib) = c.vram_parts();
                 let card = *c.vram_now.lock().unwrap();

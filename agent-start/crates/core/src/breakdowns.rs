@@ -2,7 +2,9 @@
 //! that add up to the whole (the last slice is Free). Pure: the process table, the GPU counters, the engine log and
 //! Hermes' answer are read elsewhere and handed in. Not a port: the Python app has no such view.
 
-use crate::ram_breakdown::RamScan;
+use std::collections::HashSet;
+
+use crate::ram_breakdown::{self as rb, RamScan};
 
 /// The colour a slice is drawn in. The window maps each to a theme token (ui/theme.slint, `Theme.seg`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,17 +100,77 @@ fn pos(v: f64) -> f64 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
+/// One process as the breakdown worker reads it from the process table (sizes in bytes).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Proc {
+    pub pid: u32,
+    pub ppid: u32,
+    /// Unix seconds; None when the kernel gives none
+    pub create_time: Option<f64>,
+    pub name: String,
+    /// working set: everything it holds in RAM, its shared and mapped pages included
+    pub wset: f64,
+    /// private working set: the part only it holds
+    pub private: f64,
+}
+
+/// The engine's whole tree in this table: the seeds that still exist (the supervisor's engine processes, its
+/// launcher and this app's own spawn) and every process descended from them (Strata's vision helper and control
+/// python are children of the launch, siblings of strata.exe). A child counts only when its parent was created no
+/// later than it (a reused parent pid does not adopt older processes). Display only: never used to end a process.
+pub fn engine_tree(seeds: &[u32], procs: &[Proc]) -> HashSet<u32> {
+    let born: std::collections::HashMap<u32, Option<f64>> = procs.iter().map(|p| (p.pid, p.create_time)).collect();
+    let mut tree: HashSet<u32> = seeds.iter().copied().filter(|p| *p != 0 && born.contains_key(p)).collect();
+    loop {
+        let before = tree.len();
+        for p in procs {
+            if p.pid == 0 || p.pid == p.ppid || tree.contains(&p.pid) || !tree.contains(&p.ppid) {
+                continue;
+            }
+            let older = match (born.get(&p.ppid).copied().flatten(), p.create_time) {
+                (Some(parent), Some(child)) => parent <= child,
+                _ => false,
+            };
+            if older {
+                tree.insert(p.pid);
+            }
+        }
+        if tree.len() == before {
+            return tree;
+        }
+    }
+}
+
+/// One pass for the RAM bar and list: the engine's whole tree is the engine's, measured once from this table (its
+/// processes' working sets: Strata's model and expert memory is mapped, shared with no other process, so it is in
+/// its working set and not in its private one); every other process is grouped by executable by its private working
+/// set, so no page shared between apps is counted twice. No engine process is ever listed as an app.
+pub fn ram_scan(seeds: &[u32], procs: &[Proc]) -> RamScan {
+    let tree = engine_tree(seeds, procs);
+    let mut s = rb::scan(
+        &tree.iter().copied().collect::<Vec<_>>(),
+        procs.iter().filter(|p| p.pid != 0).map(|p| (p.pid, p.name.as_str(), p.private)),
+    );
+    let engine: Vec<&Proc> = procs.iter().filter(|p| tree.contains(&p.pid)).collect();
+    s.engine_mb = engine.iter().map(|p| pos(p.wset)).sum::<f64>() / (1024.0 * 1024.0);
+    s.engine_count = engine.len();
+    s
+}
+
 /// The RAM bar: the engine (its processes), the TOP_APPS biggest apps each in its own colour, "Other apps",
 /// "Windows & services" (in use but in no app's private memory: the kernel, drivers, caches, shared pages) and Free.
-/// `scan`: the last grouping of the process table by private working set (None: none yet, the apps are one slice);
-/// `engine_mb`: what the bar books to the engine; `engine_name`: "Strata" / "llama.cpp".
-/// Private working sets can add up to more than the RAM in use (a scan is older than the figure): the apps are then
-/// scaled down together so the bar never claims more than is in use.
-pub fn ram(total_mb: f64, avail_mb: f64, engine_mb: f64, engine_name: &str, scan: Option<&RamScan>) -> Breakdown {
+/// `scan`: the last `ram_scan` (None: none yet, the apps are one slice); `engine`: None while the engine is off (no
+/// engine slice: the memory its processes held is free in the live figure, and they are never apps), else the
+/// supervisor's own figure for it, used only until a scan has measured the engine's tree; `engine_name`: "Strata"
+/// / "llama.cpp". Free is always the live figure. Private working sets can add up to more than the RAM in use (a
+/// scan is older than the figure): the apps are then scaled down together so the bar never claims more than is in
+/// use.
+pub fn ram(total_mb: f64, avail_mb: f64, engine: Option<f64>, engine_name: &str, scan: Option<&RamScan>) -> Breakdown {
     let total = pos(total_mb);
     let free = pos(avail_mb).min(total);
     let used = total - free;
-    let engine = pos(engine_mb).min(used);
+    let measured = scan.filter(|s| s.engine_count > 0).map(|s| s.engine_mb);
+    let engine = engine.map_or(0.0, |own| pos(measured.unwrap_or(own))).min(used);
     let budget = used - engine;
     let mut slices = Vec::new();
     if engine > 0.0 {

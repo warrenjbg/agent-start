@@ -37,16 +37,23 @@ pub fn rows(b: &Breakdown, unit: impl Fn(f64) -> String) -> Vec<SegRow> {
 }
 
 /// Memory's bar and its list: the engine, the top apps, Other apps, Windows & services, Free. `scan`: the last
-/// grouping by private working set (None: none yet). No figures (`mem` None): the plain bar stays.
-pub fn show_ram(ui: &AppWindow, mem: Option<(f64, f64)>, engine_mb: f64, engine_name: &str, scan: Option<&RamScan>) {
+/// core::breakdowns::ram_scan (None: none yet); `engine`: None while the engine is off (core::breakdowns::ram).
+/// No figures (`mem` None): the plain bar stays.
+pub fn show_ram(
+    ui: &AppWindow,
+    mem: Option<(f64, f64)>,
+    engine: Option<f64>,
+    engine_name: &str,
+    scan: Option<&RamScan>,
+) {
     let Some((total, avail)) = mem else {
         ui.set_ram_segs(model(Vec::new()));
         return;
     };
-    let b = breakdowns::ram(total, avail, engine_mb, engine_name, scan);
+    let b = breakdowns::ram(total, avail, engine, engine_name, scan);
     ui.set_ram_segs(model(segs(&b)));
     ui.set_ram_rows(model(rows(&b, breakdowns::gb)));
-    ui.set_ram_caption(if scan.is_some() { "By private memory" } else { "Collecting…" }.into());
+    ui.set_ram_caption(if scan.is_some() { "Apps by private memory" } else { "Collecting…" }.into());
     ui.set_ram_total(format!("{:.0} GB", total / 1024.0).into());
 }
 

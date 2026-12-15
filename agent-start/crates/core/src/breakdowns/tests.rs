@@ -41,7 +41,7 @@ fn ram_many_apps() {
         engine_mb: 0.0,
         engine_count: 0,
     };
-    let b = ram(32768.0, 8192.0, 9830.4, "Strata", Some(&scan));
+    let b = ram(32768.0, 8192.0, Some(9830.4), "Strata", Some(&scan));
     sums_to_total(&b);
     assert_eq!(
         labels(&b),
@@ -60,11 +60,11 @@ fn ram_many_apps() {
 #[test]
 fn ram_few_apps_and_no_engine() {
     let scan = RamScan { groups: vec![app("brave", 1024.0)], engine_mb: 0.0, engine_count: 0 };
-    let b = ram(16384.0, 12288.0, 0.0, "Strata", Some(&scan));
+    let b = ram(16384.0, 12288.0, None, "Strata", Some(&scan));
     sums_to_total(&b);
     assert_eq!(labels(&b), ["brave", "Windows & services", "Free"]);
     // no scan yet: the apps are one slice
-    let b = ram(16384.0, 12288.0, 1024.0, "llama.cpp", None);
+    let b = ram(16384.0, 12288.0, Some(1024.0), "llama.cpp", None);
     sums_to_total(&b);
     assert_eq!(labels(&b), ["llama.cpp", "Apps", "Free"]);
 }
@@ -73,16 +73,16 @@ fn ram_few_apps_and_no_engine() {
 fn ram_apps_never_claim_more_than_is_in_use() {
     // an old scan: the apps' private memory adds up to more than what is in use besides the engine
     let scan = RamScan { groups: vec![app("a", 6000.0), app("b", 2000.0)], engine_mb: 0.0, engine_count: 0 };
-    let b = ram(16384.0, 8192.0, 4096.0, "Strata", Some(&scan));
+    let b = ram(16384.0, 8192.0, Some(4096.0), "Strata", Some(&scan));
     sums_to_total(&b);
     assert_eq!(labels(&b), ["Strata", "a", "b", "Free"], "no Windows slice once the apps fill the rest");
     assert!((b.slices[1].value - 3072.0).abs() < 1e-9 && (b.slices[2].value - 1024.0).abs() < 1e-9, "scaled 1/2");
     // junk figures: an engine larger than what is in use, NaN, negatives, free above the total
     let scan = RamScan { groups: vec![app("x", f64::NAN), app("y", -3.0)], engine_mb: 0.0, engine_count: 0 };
-    let b = ram(1000.0, 2000.0, 5000.0, "Strata", Some(&scan));
+    let b = ram(1000.0, 2000.0, Some(5000.0), "Strata", Some(&scan));
     sums_to_total(&b);
     assert_eq!(labels(&b), ["Free"]);
-    let b = ram(1000.0, 100.0, 5000.0, "Strata", Some(&scan));
+    let b = ram(1000.0, 100.0, Some(5000.0), "Strata", Some(&scan));
     sums_to_total(&b);
     assert_eq!(labels(&b), ["Strata", "Free"]);
 }
@@ -320,4 +320,61 @@ fn context_stays_while_serving() {
     // junk is not remembered
     k.update(Some(5.0), Some(100.0), None, false);
     assert_eq!(k.update(Some(f64::NAN), Some(f64::INFINITY), Some((-1.0, 2.0)), true).unwrap().used, 5.0);
+}
+
+const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+fn proc(pid: u32, ppid: u32, born: f64, name: &str, wset_gb: f64, private_gb: f64) -> Proc {
+    Proc { pid, ppid, create_time: Some(born), name: name.into(), wset: wset_gb * GB, private: private_gb * GB }
+}
+
+/// The owner's PC while Strata serves (64 GB, 50.2 GB in use): the launch (this app's spawn) started strata.exe,
+/// its vision helper and its control python; strata.exe holds 45.2 GB (working set) of which 12.6 GB is private.
+fn strata_table() -> Vec<Proc> {
+    vec![
+        proc(0, 0, 0.0, "System Idle Process", 0.0, 0.0),
+        proc(50, 4, 10.0, "explorer.exe", 0.3, 0.2),
+        proc(100, 50, 100.0, "strata-launch.exe", 0.01, 0.005),
+        proc(200, 100, 101.0, "strata.exe", 45.2, 12.6),
+        proc(201, 100, 102.0, "strata-vision.exe", 0.8, 0.7),
+        proc(202, 100, 102.0, "python.exe", 0.4, 0.35),
+        proc(203, 100, 101.0, "conhost.exe", 0.01, 0.005),
+        proc(300, 50, 20.0, "brave.exe", 1.5, 1.2),
+        proc(301, 300, 21.0, "brave.exe", 1.0, 0.8),
+        // the user's own python, started from explorer: an app, not Strata's
+        proc(400, 50, 30.0, "python.exe", 0.4, 0.3),
+        // a process whose recorded parent pid was reused by strata.exe after it started: not Strata's
+        proc(500, 200, 50.0, "old.exe", 0.2, 0.2),
+    ]
+}
+
+#[test]
+fn the_engine_tree_is_one_row() {
+    let procs = strata_table();
+    // the supervisor's protected pids: the engine root and this app's own spawn (the launch)
+    let tree = engine_tree(&[200, 100], &procs);
+    let mut t: Vec<u32> = tree.into_iter().collect();
+    t.sort();
+    assert_eq!(t, [100, 200, 201, 202, 203], "the launch's children are Strata's; old.exe and the user's python not");
+    // a seed that no longer exists is not part of it
+    assert!(engine_tree(&[999], &procs).is_empty());
+
+    let scan = ram_scan(&[200, 100], &procs);
+    assert_eq!(scan.engine_count, 5);
+    let engine_gb = scan.engine_mb / 1024.0;
+    assert!((engine_gb - 46.42).abs() < 1e-9, "measured once, from this table: {engine_gb}");
+    let names: Vec<&str> = scan.groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["brave", "python", "explorer", "old"], "no strata, strata-vision or Strata's python");
+    // the bar: one Strata row, then the apps by private memory; every slice once, the shares add up to 100
+    let total = 64.0 * 1024.0;
+    let b = ram(total, total - 50.2 * 1024.0, Some(45_000.0), "Strata", Some(&scan));
+    sums_to_total(&b);
+    assert_eq!(labels(&b), ["Strata", "brave", "python", "explorer", "old", "Windows & services", "Free"]);
+    assert_eq!(gb(b.slices[0].value), "46.4 GB", "the scan's figure, not the supervisor's older one");
+    assert_eq!(gb(b.slices[1].value), "2.0 GB");
+    let pcts: f64 = b.slices.iter().map(|s| s.value / b.total * 100.0).sum();
+    assert!((pcts - 100.0).abs() < 1e-9);
+    // no scan has measured the engine yet (the scan is older than the start): the supervisor's figure stands in
+    let old = ram_scan(&[], &procs[..2]);
+    assert_eq!(ram(total, total - 50.2 * 1024.0, Some(45_000.0), "Strata", Some(&old)).slices[0].value, 45_000.0);
 }
