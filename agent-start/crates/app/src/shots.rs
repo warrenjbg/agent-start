@@ -485,7 +485,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_busy(true);
     ui.set_sweep_title("Close 2 apps to free 6.1 GB?".into());
     ui.set_sweep_note("Strata needs about 9.6 GB; 3.5 GB is free.".into());
-    let rows = [("Google Chrome", "3.9 GB", true), ("Discord", "1.2 GB", true), ("Spotify", "1.0 GB", false)];
+    let rows = [("Google Chrome", "3.9 GB RAM · VRAM ~0.4 GB · browser", true),
+                ("Discord", "1.2 GB RAM · VRAM n/a · chat app", true),
+                ("Spotify", "1.0 GB RAM · VRAM n/a · not used for 2 h", false)];
+    ui.set_sweep_go_label("Close 2 & start · 5.1 GB".into());
+    ui.set_sweep_live("Still ~1.0 GB short → Low-RAM mode (slower)".into());
+    ui.set_sweep_live_warn(true);
     ui.set_sweep_rows(ModelRc::new(VecModel::from(
         rows.iter().map(|(n, d, c)| SweepRow { name: (*n).into(), detail: (*d).into(), checked: *c }).collect::<Vec<_>>(),
     )));

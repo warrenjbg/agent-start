@@ -1846,6 +1846,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     r.checked = !r.checked;
                     rows.set_row_data(i, r);
                 }
+                // the button's cost and the live RAM line follow the tick at once
+                let c = ctl.borrow();
+                if let Some(sw) = &c.sweep {
+                    let (go, go_on, live) = sw.live(&c.name);
+                    ui.set_sweep_go_label(go.into());
+                    ui.set_sweep_go_enabled(go_on);
+                    let (live, warn) = live.unwrap_or_default();
+                    ui.set_sweep_live(live.into());
+                    ui.set_sweep_live_warn(warn);
+                }
             }
         }
     });
@@ -2376,12 +2386,19 @@ fn main() -> Result<(), slint::PlatformError> {
                     let rows: Vec<SweepRow> = sw
                         .rows
                         .iter()
-                        .map(|(_, _, n, mb, on)| SweepRow {
+                        .enumerate()
+                        .map(|(i, (_, _, n, _, on))| SweepRow {
                             name: short(n, 30).into(),
-                            detail: ram_breakdown::fmt_mb(*mb).into(),
+                            detail: sw.details.get(i).cloned().unwrap_or_default().into(),
                             checked: *on,
                         })
                         .collect();
+                    let (go, go_on, live) = sw.live(&name);
+                    ui.set_sweep_go_label(go.into());
+                    ui.set_sweep_go_enabled(go_on);
+                    let (live, warn) = live.unwrap_or_default();
+                    ui.set_sweep_live(live.into());
+                    ui.set_sweep_live_warn(warn);
                     ui.set_sweep_rows(ModelRc::new(VecModel::from(rows)));
                     ui.set_sweep_title(sw.title.clone().into());
                     ui.set_sweep_note(sw.note.clone().into());

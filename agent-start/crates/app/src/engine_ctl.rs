@@ -216,6 +216,45 @@ pub struct SweepChoice {
     pub rows: Vec<(u32, f64, String, f64, bool)>,
     pub title: String,
     pub note: String,
+    /// each row's second line: "1.2 GB RAM · VRAM ~0.3 GB · <why it may be closed>" (sweep_dialog.row_detail)
+    pub details: Vec<String>,
+    /// the RAM plan the ticks were made from (the live line re-checks it as the user ticks)
+    pub plan: Option<RamPlan>,
+}
+
+impl SweepChoice {
+    /// The close button states its cost ("Close 3 & start · 5.2 GB"; none ticked: "Close selected & start", off),
+    /// and the live line: would closing the ticked apps reach the engine's fast full-RAM mode? (text, warn)
+    pub fn live(&self, engine: &str) -> (String, bool, Option<(String, bool)>) {
+        let picked: Vec<_> = self.rows.iter().filter(|r| r.4).collect();
+        let freed: f64 = picked.iter().map(|r| r.3).sum();
+        let gb = |mb: f64| ram_plan::format_gb(Some(mb));
+        let button = if picked.is_empty() {
+            "Close selected & start".to_string()
+        } else {
+            format!("Close {} & start · {}", picked.len(), gb(freed))
+        };
+        let line = self.plan.as_ref().map(|r| {
+            if r.enough_now {
+                (format!("{engine} will load in full-RAM mode (fast)"), false)
+            } else if r.need_mb - r.available_mb - freed <= 0.0 {
+                (format!("Ticked apps free ~{} → full speed", gb(freed)), false)
+            } else if !r.reachable {
+                (format!("{} · will load slower", r.detail), true)
+            } else {
+                (format!("Still ~{} short → Low-RAM mode (slower)", gb(r.need_mb - r.available_mb - freed)), true)
+            }
+        });
+        (button, !picked.is_empty(), line)
+    }
+}
+
+/// sweep_dialog.row_detail: "1.2 GB RAM · VRAM ~0.3 GB|n/a · reason".
+pub fn row_detail(a: &App) -> String {
+    let gb = |mb: f64| ram_plan::format_gb(Some(mb));
+    let vram = a.vram_mb.map_or_else(|| "VRAM n/a".to_string(), |v| format!("VRAM ~{}", gb(v)));
+    [format!("{} RAM", gb(a.ram_mb)), vram, a.reason.clone()].into_iter().filter(|s| !s.is_empty())
+        .collect::<Vec<_>>().join(" · ")
 }
 
 /// Metrics poll period while serving (Strata's own Monitor polls as often).
@@ -1233,6 +1272,8 @@ impl EngineCtl {
                     self.sweep = Some(SweepChoice {
                         seen,
                         rows,
+                        details: apps.iter().map(row_detail).collect(),
+                        plan: plan.clone(),
                         title: format!("{n} app{} could be closed before {} starts", plural(n), self.name),
                         note: plan
                             .map(|p| [p.summary, p.detail].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>())
