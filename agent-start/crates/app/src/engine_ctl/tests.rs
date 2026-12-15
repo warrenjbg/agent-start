@@ -2072,3 +2072,31 @@ fn a_pick_that_cannot_be_written_ends_the_turn_on_and_the_plan_can_refuse_the_sk
     assert_eq!(c.queued_line().as_deref(), Some("When ready, switches to b"));
     assert_eq!(pc.builds(), 1, "nothing rebuilt under a launched start");
 }
+
+/// Review of 7de16ed: a "that app closed" report the old watchers still held acts while the switch rebuilds (the
+/// engine reads as off for that moment) and turns the old model on: no second turn-on over it, the apps closed for
+/// the old start stay kept for the reopen, and the note says the pick waits for the next start.
+#[test]
+fn a_watcher_start_during_the_rebuild_gets_no_turn_on_over_it() {
+    let (mut c, pc, h) = ctl(Some(json!({"resume_action": "on"})));
+    *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+    *pc.close_records.lock().unwrap() = vec![record("Editor", r"C:\Apps\editor.exe", None)];
+    c.toggle();
+    pump(&mut c, "the list", |c| c.sweep.is_some());
+    c.sweep_go(); // the close's answer is not drained yet
+    let target = target_for_game(&game("Big Game"), &[], 1000.0, r"C:\cwd");
+    assert!(pc.with_last(|b| b.tx.send(WatchEv::Closed(target, 30.0)).is_ok()));
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap(); // queued: the close still runs
+    pump(&mut c, "the watcher's start", |_| pc.sup().starts.load(Ordering::SeqCst) == 1);
+    for _ in 0..20 {
+        c.drain();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(c.ui, Ui::Starting(_)), "{:?}", c.ui);
+    assert!(c.sweep.is_none(), "no second list over the start");
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "one start");
+    assert_eq!(c.records.len(), 1, "the closed app is kept for the reopen");
+    assert_eq!(c.note.as_deref(), Some("b is saved · applies at the next start"));
+    assert_eq!(saved_model(&h), MODEL_B);
+    assert!(c.reload_when_idle, "rebuilt once it is off");
+}
