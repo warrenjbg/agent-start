@@ -143,7 +143,8 @@ export component SettingsWindow inherits Window {
     in property <bool> updates-daily;
     in property <bool> updates-available;   // an installed build (only that checks GitHub)
     in property <string> version;
-    in property <string> update-text;       // the answer to "Check for updates"
+    in property <string> update-text;       // the answer to "Check for updates", or the install's progress
+    in property <string> install-label;     // "Install v1.2.3" / "Cancel" (empty: no install action)
     in property <bool> checking;
     in property <string> data-folder;
     in property <string> api-url;
@@ -169,6 +170,7 @@ export component SettingsWindow inherits Window {
     callback tray-toggled(bool);
     callback updates-toggled(bool);
     callback check-updates();
+    callback install-update();
     callback open-history();
 
     VerticalLayout {
@@ -312,6 +314,11 @@ export component SettingsWindow inherits Window {
                         horizontal-alignment: right;
                         horizontal-stretch: 1;
                         overflow: elide;
+                    }
+                    if root.install-label != "": Btn {
+                        label: root.install-label;
+                        primary: true;
+                        clicked => { root.install-update(); }
                     }
                     Btn {
                         label: root.updates-available ? "Check for updates" : "Check (installed app only)";

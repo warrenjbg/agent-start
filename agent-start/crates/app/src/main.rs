@@ -600,6 +600,20 @@ struct AppHooks {
     open_history: Rc<dyn Fn()>,
 }
 
+/// The update line's link and Settings' install button: Install (refused, with a note, while the engine starts or
+/// stops or apps are being closed) or Cancel.
+fn update_clicked(updates: &RefCell<update_ctl::UpdateCtl>, ctl: &EngineCtl) {
+    let mut u = updates.borrow_mut();
+    match u.action() {
+        update_ctl::UpdateAction::Install => {
+            let busy = matches!(ctl.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing) || ctl.sweep.is_some();
+            u.install(busy, &ctl.name);
+        }
+        update_ctl::UpdateAction::Cancel => u.cancel(),
+        update_ctl::UpdateAction::None => {}
+    }
+}
+
 /// A run on a throwaway data folder (AGENT_START_HOME): the PC's real Start with Windows entry is not changed.
 fn review_home() -> bool {
     std::env::var_os("AGENT_START_HOME").is_some_and(|v| !v.is_empty())
@@ -664,7 +678,15 @@ fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &Engine
     w.set_updates_daily(u.daily());
     w.set_updates_available(u.available());
     w.set_checking(u.checking());
-    w.set_update_text(u.manual_text.clone().into());
+    w.set_update_text(u.about_text().into());
+    w.set_install_label(
+        match u.action() {
+            update_ctl::UpdateAction::Install => format!("Install v{}", u.offer_version().unwrap_or_default()),
+            update_ctl::UpdateAction::Cancel => "Cancel update".into(),
+            update_ctl::UpdateAction::None => String::new(),
+        }
+        .into(),
+    );
     w.set_version(format!("v{}", update_ctl::VERSION).into());
     w.set_data_folder(agent_start_system::engine_sys::data_dir().display().to_string().into());
     let api = ctl.cfg().get("endpoint_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -853,6 +875,13 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppH
         });
     }
     {
+        let (hooks, rd, ctl) = (hooks.clone(), redraw.clone(), ctl.clone());
+        w.on_install_update(move || {
+            update_clicked(&hooks.updates, &ctl.borrow());
+            rd();
+        });
+    }
+    {
         let hooks = hooks.clone();
         w.on_open_history(move || (hooks.open_history)());
     }
@@ -885,7 +914,10 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppH
                 c.running_job = None;
                 changed = true;
             }
-            let u = hooks.updates.borrow().manual_text.clone();
+            let u = {
+                let u = hooks.updates.borrow();
+                format!("{}|{:?}", u.about_text(), u.action())
+            };
             if u != shown_update {
                 shown_update = u;
                 changed = true;
@@ -1102,6 +1134,8 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     }
+    // the mutex is let go (and maybe taken back) by an update's install step
+    let singleton = Rc::new(RefCell::new(instance));
     // an agentstart: URL that started this first copy (the running copy exited between the check and the mutex):
     // nothing to act on, as in Python (that alert is gone); the window just opens
     ctl.borrow().start_status_worker();
@@ -1177,7 +1211,11 @@ fn main() -> Result<(), slint::PlatformError> {
             );
         })
     };
-    let updates = Rc::new(RefCell::new(update_ctl::UpdateCtl::new()));
+    let updates = Rc::new(RefCell::new(update_ctl::UpdateCtl::new(singleton.clone())));
+    ui.on_update_action_clicked({
+        let (updates, ctl) = (updates.clone(), ctl.clone());
+        move || update_clicked(&updates, &ctl.borrow())
+    });
 
     let toggle = {
         let ctl = ctl.clone();
@@ -1296,6 +1334,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let engine_mb_shared = engine_mb_shared.clone();
         let mut last_scan_ask: Option<Instant> = None;
         let updates = updates.clone();
+        let settings = settings.clone();
         move || {
             let Some(ui) = weak.upgrade() else { return };
             // ask for a breakdown scan only while the window is on screen, at most every SCAN_S
@@ -1369,7 +1408,22 @@ fn main() -> Result<(), slint::PlatformError> {
                 (String::new(), false)
             };
             ui.set_message(message.into());
-            ui.set_update_note(updates.borrow_mut().tick().into());
+            // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
+            // way and no Browse… dialog waiting for an answer (else the next tick, a second later, tries again)
+            let dialog_open = settings.borrow().as_ref().is_some_and(|(_, cc, _)| cc.borrow().browse.is_some());
+            let quiet = matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !dialog_open;
+            {
+                let mut u = updates.borrow_mut();
+                ui.set_update_note(u.tick(quiet).into());
+                ui.set_update_action(
+                    match u.action() {
+                        update_ctl::UpdateAction::Install => "Install",
+                        update_ctl::UpdateAction::Cancel => "Cancel",
+                        update_ctl::UpdateAction::None => "",
+                    }
+                    .into(),
+                );
+            }
             ui.set_message_is_error(is_error);
             ui.set_state_title(title.into());
             ui.set_state_color(color);

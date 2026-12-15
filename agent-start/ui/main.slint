@@ -196,6 +196,9 @@ export component AppWindow inherits Window {
     in property <color> detail-color: Theme.muted;
     // the update line: "Update available · v1.2.3" (empty: hidden)
     in property <string> update-note;
+    // its link: "Install" / "Cancel" (empty: none)
+    in property <string> update-action;
+    callback update-action-clicked();
 
     callback toggle-engine();
     // the models window (the models folder's files, delete one, download from Hugging Face)
@@ -338,6 +341,16 @@ export component AppWindow inherits Window {
                 color: Theme.text2;
                 font-size: Theme.fs-caption;
                 vertical-alignment: center;
+            }
+            if root.update-action != "": Text {
+                text: root.update-action;
+                color: update-link.has-hover ? Theme.text : Theme.accent;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
+                update-link := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.update-action-clicked(); }
+                }
             }
         }
 

@@ -4,14 +4,38 @@
 //! The "Check for updates daily" switch and the last check time are state.json's "update_check" and
 //! "update_checked_at" (the Python app's keys), so a restart does not check again before the day is over.
 //! Settings > About's "Check for updates" asks at once and shows the answer there.
-//! Not wired yet: the confirm / download / install path and the toast.
+//!
+//! Install (update_controller.py install() / _downloaded()): the update line's "Install" link or Settings' "Install"
+//! button re-checks GitHub on a worker (this minute's URL and digest, and the same version the user clicked), then
+//! downloads into %LOCALAPPDATA%\AgentStart\updates through system::updater::download (size, sha256 and, when the
+//! build carries release keys, the signature are checked; anything else never installs), with progress and Cancel.
+//! The installer is started only at a quiet moment (no start, stop or app sweep under way, no file dialog waiting):
+//! the window's once-a-second tick tries again, as Python's RETRY_INSTALL_MS. Then: state.json "update_pending", the
+//! single-instance mutex let go, system::updater::launch_installer (the Python arguments), and the app exits
+//! EXIT_AFTER_LAUNCH_MS later; the engine keeps running. If the installer does not start, the mutex is taken back
+//! and the error shown. Only an installed build installs; a workspace build never downloads or starts anything.
+//! Not wired yet: the yes/no question before the download (the click is the choice), the toast, the clean-up of old
+//! installers and the "Updated to" line after a restart.
 
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use agent_start_core::pyjson::PyValue;
+use agent_start_core::text_util::short;
 use agent_start_core::update_controller::{CheckNow, Schedule};
 use agent_start_core::updater::{Policy, Status, UpdateInfo};
+use agent_start_system::singleton::Instance;
+use agent_start_system::updater::{self as sys_updater, DownloadOpts, LaunchOpts};
+
+/// The installer started: exit this long after (update_controller.EXIT_AFTER_LAUNCH_MS).
+pub const EXIT_AFTER_LAUNCH_MS: u64 = 400;
+/// The download worker's progress messages: at most this often (and the last one).
+const PROGRESS_EVERY_S: f64 = 0.25;
 
 type CheckResult = (Status, Option<UpdateInfo>);
 
@@ -19,6 +43,54 @@ type CheckResult = (Status, Option<UpdateInfo>);
 pub type SaveState = Box<dyn Fn(&str, PyValue)>;
 /// The check itself (GitHub, on a worker thread; a recorder in the tests).
 pub type Checker = Box<dyn Fn(Sender<CheckResult>, String) -> bool>;
+
+/// What the download worker reports.
+#[derive(Debug)]
+pub enum DlEvent {
+    Progress(u64, u64),
+    /// the verified installer, its release and the folder it is in
+    Done(PathBuf, UpdateInfo, PathBuf),
+    /// failed or cancelled ("cancelled" exactly); with the release GitHub lists now when it is another version
+    Failed(String, Option<UpdateInfo>),
+}
+
+/// The installer's arguments besides the file (update_controller._downloaded).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchArgs {
+    /// /DIR=: the running exe's folder (an installed build)
+    pub install_dir: Option<String>,
+    /// /LOG=: <updates folder>\install.log
+    pub log_path: String,
+    /// /WAITPID=: this process
+    pub wait_pid: u32,
+}
+
+/// Starts the download worker: (the version the user clicked, the Cancel flag, where to report). False: no worker.
+pub type Download = Box<dyn Fn(String, Arc<AtomicBool>, Sender<DlEvent>) -> bool>;
+/// Starts the installer: (installer, its sha256, the updates folder, the arguments).
+pub type Launch = Box<dyn Fn(&Path, &str, &Path, &LaunchArgs) -> Result<(), String>>;
+
+/// What the install path does outside this file (the real one: [`InstallHost::real`]; recorders in the tests).
+pub struct InstallHost {
+    pub download: Download,
+    pub launch: Launch,
+    pub release_singleton: Box<dyn Fn()>,
+    pub acquire_singleton: Box<dyn Fn()>,
+    /// end the app after this many ms (the engine keeps running)
+    pub exit_later: Box<dyn Fn(u64)>,
+    /// /DIR= for the installer
+    pub install_dir: Option<String>,
+}
+
+/// The update line's / Settings' action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateAction {
+    None,
+    /// an offer that may be installed
+    Install,
+    /// a download runs (or waits for a quiet moment)
+    Cancel,
+}
 
 pub struct UpdateCtl {
     sched: Schedule,
@@ -29,6 +101,15 @@ pub struct UpdateCtl {
     checker: Checker,
     /// Settings' "Check for updates" answer, shown where the user clicked
     pub manual_text: String,
+    host: InstallHost,
+    dl_tx: Sender<DlEvent>,
+    dl_rx: Receiver<DlEvent>,
+    /// the running download's Cancel flag (Some from the click until it fails, is cancelled or the installer starts)
+    stop: Option<Arc<AtomicBool>>,
+    /// downloaded and verified: waiting for a quiet moment to start the installer
+    ready: Option<(PathBuf, UpdateInfo, PathBuf)>,
+    /// the install path's line (progress, failure, "Installing"); "" while none
+    install_text: String,
 }
 
 /// An installed build: Inno Setup put its uninstaller next to the exe. Debug builds never count.
@@ -48,6 +129,100 @@ fn epoch() -> f64 {
 
 pub const VERSION: &str = env!("AGENT_START_VERSION");
 
+/// The real download: GitHub re-checked, then system::updater::download into %LOCALAPPDATA%\AgentStart\updates, on
+/// a thread of its own.
+fn github_download(expected: String, stop: Arc<AtomicBool>, tx: Sender<DlEvent>) -> bool {
+    std::thread::Builder::new()
+        .name("update-download".into())
+        .spawn(move || {
+            let ev = match sys_updater::default_download_dir() {
+                Ok(dir) => download_job(&Policy::app(), VERSION, &expected, &dir, &stop, &tx),
+                Err(e) => DlEvent::Failed(format!("download failed: {e}"), None),
+            };
+            let _ = tx.send(ev);
+        })
+        .is_ok()
+}
+
+/// The download worker (update_controller._download_update_worker): re-check GitHub (the URL and digest used are
+/// this minute's), refuse anything but the version the user clicked, download and verify into `dir`.
+pub fn download_job(
+    policy: &Policy,
+    current: &str,
+    expected: &str,
+    dir: &Path,
+    stop: &AtomicBool,
+    tx: &Sender<DlEvent>,
+) -> DlEvent {
+    let info = match sys_updater::check(policy, current, 8.0) {
+        (Status::Unsigned, _) => {
+            return DlEvent::Failed("The update's signature could not be verified - not installed".into(), None);
+        }
+        (Status::Newer, Some(info)) => info,
+        (Status::Error, _) => return DlEvent::Failed("GitHub did not confirm the update".into(), None),
+        _ => return DlEvent::Failed("no newer version".into(), None),
+    };
+    if info.version != expected {
+        return DlEvent::Failed(format!("{} is out now - click again", info.version), Some(info));
+    }
+    let mut last: Option<Instant> = None;
+    let mut progress = |n: u64, total: u64| {
+        if last.is_none_or(|t| t.elapsed().as_secs_f64() > PROGRESS_EVERY_S) || n >= total {
+            last = Some(Instant::now());
+            let _ = tx.send(DlEvent::Progress(n, total));
+        }
+    };
+    let opts = DownloadOpts {
+        current,
+        allowed_hosts: Some(policy.download_hosts()),
+        stop: Some(stop),
+        ..Default::default()
+    };
+    match sys_updater::download(policy, &info, dir, &mut progress, &opts) {
+        Ok(path) => DlEvent::Done(path, info, dir.to_path_buf()),
+        Err(e) => DlEvent::Failed(e.0, None),
+    }
+}
+
+/// The real installer start: system::updater::launch_installer (re-hash through a write-denying handle, argv only).
+fn launch_real(path: &Path, sha256: &str, dir: &Path, a: &LaunchArgs) -> Result<(), String> {
+    let opts = LaunchOpts {
+        install_dir: a.install_dir.as_deref(),
+        log_path: Some(&a.log_path),
+        wait_pid: Some(a.wait_pid),
+    };
+    sys_updater::launch_installer(path, sha256, dir, &opts, &sys_updater::spawn_detached).map_err(|e| e.0)
+}
+
+impl InstallHost {
+    /// The app's: GitHub, the real installer, the single-instance mutex in `singleton`, the event loop's end.
+    pub fn real(singleton: Rc<RefCell<Option<Instance>>>) -> InstallHost {
+        let (rel, acq) = (singleton.clone(), singleton);
+        InstallHost {
+            download: Box::new(github_download),
+            launch: Box::new(launch_real),
+            release_singleton: Box::new(move || {
+                if let Some(i) = rel.borrow_mut().as_mut() {
+                    i.release_singleton();
+                }
+            }),
+            acquire_singleton: Box::new(move || {
+                if let Some(i) = acq.borrow_mut().as_mut() {
+                    i.acquire_singleton();
+                }
+            }),
+            exit_later: Box::new(|ms| {
+                slint::Timer::single_shot(std::time::Duration::from_millis(ms), || {
+                    let _ = slint::quit_event_loop();
+                });
+            }),
+            install_dir: std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned())),
+        }
+    }
+}
+
 /// The real check: system::updater on a thread of its own.
 fn github_check(tx: Sender<CheckResult>, version: String) -> bool {
     std::thread::Builder::new()
@@ -60,16 +235,16 @@ fn github_check(tx: Sender<CheckResult>, version: String) -> bool {
 
 impl UpdateCtl {
     /// The schedule as state.json left it; its changes go back there.
-    pub fn new() -> UpdateCtl {
+    pub fn new(singleton: Rc<RefCell<Option<Instance>>>) -> UpdateCtl {
         let path = agent_start_system::engine_sys::data_dir().join("state.json");
         let state = agent_start_core::config_store::load_state(&path);
         let save: SaveState = Box::new(move |k, v| {
             let _ = agent_start_core::config_store::save_state(&path, &[(k, v)]);
         });
-        Self::with(&state, installed(), save, Box::new(github_check))
+        Self::with(&state, installed(), save, Box::new(github_check), InstallHost::real(singleton))
     }
 
-    pub fn with(state: &PyValue, available: bool, save: SaveState, checker: Checker) -> UpdateCtl {
+    pub fn with(state: &PyValue, available: bool, save: SaveState, checker: Checker, host: InstallHost) -> UpdateCtl {
         let daily = state.get("update_check") != Some(&PyValue::Bool(false));
         let checked_at = match state.get("update_checked_at") {
             Some(PyValue::Int(s)) => s.parse::<f64>().ok(),
@@ -77,6 +252,7 @@ impl UpdateCtl {
             _ => None,
         };
         let (tx, rx) = mpsc::channel();
+        let (dl_tx, dl_rx) = mpsc::channel();
         UpdateCtl {
             sched: Schedule::new(VERSION, available, daily, checked_at),
             tx,
@@ -85,6 +261,12 @@ impl UpdateCtl {
             save,
             checker,
             manual_text: String::new(),
+            host,
+            dl_tx,
+            dl_rx,
+            stop: None,
+            ready: None,
+            install_text: String::new(),
         }
     }
 
@@ -100,9 +282,10 @@ impl UpdateCtl {
         }
     }
 
-    /// Called from the window's once-a-second refresh: takes a finished check's result, starts a due one, and
-    /// returns the update line ("" for none).
-    pub fn tick(&mut self) -> String {
+    /// Called from the window's once-a-second refresh: takes a finished check's result, starts a due one, takes the
+    /// download's progress, starts a downloaded installer when `quiet` (no start, stop or sweep under way, no
+    /// dialog waiting for an answer; else the next tick tries again), and returns the update line ("" for none).
+    pub fn tick(&mut self, quiet: bool) -> String {
         let mono = self.mono();
         while let Ok((status, info)) = self.rx.try_recv() {
             let out = self.sched.on_checked(status, info, mono, epoch(), true);
@@ -116,7 +299,139 @@ impl UpdateCtl {
         if self.sched.maybe_check(mono, epoch()) {
             self.start();
         }
+        while let Ok(ev) = self.dl_rx.try_recv() {
+            self.on_download(ev);
+        }
+        if quiet && self.ready.is_some() {
+            self.launch();
+        }
+        self.line()
+    }
+
+    /// The update line: the install path's text, else the offer (or the refused release), else "".
+    pub fn line(&self) -> String {
+        if !self.install_text.is_empty() {
+            return self.install_text.clone();
+        }
         self.sched.note().unwrap_or_default()
+    }
+
+    /// Settings > About's text: the install path's, else the "Check for updates" answer.
+    pub fn about_text(&self) -> String {
+        if self.install_text.is_empty() { self.manual_text.clone() } else { self.install_text.clone() }
+    }
+
+    /// What the update line's link and Settings' button do now.
+    pub fn action(&self) -> UpdateAction {
+        if self.sched.installing {
+            UpdateAction::None
+        } else if self.stop.is_some() {
+            UpdateAction::Cancel
+        } else if self.sched.available && !self.sched.updating && self.sched.offer.is_some() {
+            UpdateAction::Install
+        } else {
+            UpdateAction::None
+        }
+    }
+
+    /// Install the offered release (update_controller.install, after the user's click): re-check GitHub, download
+    /// and verify on a worker. `engine_busy`: the engine starts or stops (or an app sweep runs); then nothing starts
+    /// and the line says to wait. Never in a workspace build.
+    pub fn install(&mut self, engine_busy: bool, engine: &str) {
+        if !self.sched.available {
+            return; // a build run from the workspace never downloads or starts an installer
+        }
+        let Some(info) = self.sched.offer.clone() else { return };
+        if self.sched.updating || self.sched.installing || self.stop.is_some() {
+            return;
+        }
+        if engine_busy {
+            self.install_text = format!("Update waits until {engine} has started or stopped");
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        if !(self.host.download)(info.version.clone(), stop.clone(), self.dl_tx.clone()) {
+            self.install_text = "Update failed · the download could not start".into();
+            return;
+        }
+        self.sched.updating = true;
+        self.stop = Some(stop);
+        self.install_text = format!("Downloading update {}…", info.version);
+    }
+
+    /// Cancel: a running download stops (its .part is removed); a downloaded installer waiting for a quiet moment
+    /// is not started.
+    pub fn cancel(&mut self) {
+        if let Some(s) = &self.stop {
+            s.store(true, Ordering::SeqCst);
+        }
+        if self.ready.take().is_some() {
+            self.stop = None;
+            self.sched.updating = false;
+            self.install_text = "Update cancelled".into();
+        }
+    }
+
+    fn on_download(&mut self, ev: DlEvent) {
+        match ev {
+            DlEvent::Progress(done, total) => {
+                if self.sched.updating && self.ready.is_none() && total > 0 {
+                    self.install_text = format!("Downloading update · {:.0}%", 100.0 * done as f64 / total as f64);
+                }
+            }
+            DlEvent::Failed(err, newer) => {
+                self.stop = None;
+                self.sched.updating = false;
+                if let Some(i) = newer {
+                    self.sched.offer = Some(i); // another version than the one clicked: offer that one
+                }
+                self.install_text = if err == "cancelled" {
+                    "Update cancelled".into()
+                } else {
+                    format!("Update failed · {}", short(&err, 40))
+                };
+            }
+            DlEvent::Done(path, info, dir) => {
+                if self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                    // cancelled after the last byte: never started
+                    self.stop = None;
+                    self.sched.updating = false;
+                    self.install_text = "Update cancelled".into();
+                    return;
+                }
+                self.ready = Some((path, info, dir));
+            }
+        }
+    }
+
+    /// The installer, at a quiet moment (update_controller._downloaded): update_pending saved, the mutex let go,
+    /// the installer started; exit soon after. If it did not start: the mutex taken back, the pending entry cleared.
+    fn launch(&mut self) {
+        let Some((path, info, dir)) = self.ready.take() else { return };
+        let log_path = dir.join("install.log").to_string_lossy().into_owned();
+        let pending = PyValue::Dict(vec![
+            ("version".into(), PyValue::Str(info.version.clone())),
+            ("from".into(), PyValue::Str(self.sched.version.clone())),
+            ("at".into(), PyValue::Float(epoch())),
+            ("log".into(), PyValue::Str(log_path.clone())),
+        ]);
+        (self.save)("update_pending", pending);
+        (self.host.release_singleton)(); // the installer's AppMutex check must not see us; it waits for our pid
+        let args = LaunchArgs { install_dir: self.host.install_dir.clone(), log_path, wait_pid: std::process::id() };
+        self.stop = None;
+        match (self.host.launch)(&path, &info.sha256, &dir, &args) {
+            Err(e) => {
+                self.sched.updating = false;
+                (self.host.acquire_singleton)(); // we keep running: be the single instance again
+                (self.save)("update_pending", PyValue::Null);
+                self.install_text = format!("Update failed · {}", short(&e, 40));
+            }
+            Ok(()) => {
+                self.sched.installing = true;
+                self.install_text = "Installing update · Agent Start restarts in a moment".into();
+                (self.host.exit_later)(EXIT_AFTER_LAUNCH_MS); // the engine (if running) keeps running
+            }
+        }
     }
 
     /// Settings > About > Check for updates: now, whatever the schedule says.
@@ -135,10 +450,18 @@ impl UpdateCtl {
     /// The "Check for updates daily" switch (saved at once; on looks again now when a check is due).
     pub fn set_daily(&mut self, on: bool) {
         (self.save)("update_check", PyValue::Bool(on));
+        if !on && self.stop.is_none() && !self.sched.installing {
+            self.install_text.clear(); // the offer is withdrawn: so is an old failure line about it
+        }
         let mono = self.mono();
         if self.sched.set_daily(on, mono, epoch()) {
             self.start();
         }
+    }
+
+    /// The offered version (None while none, or while one installs).
+    pub fn offer_version(&self) -> Option<String> {
+        self.sched.offer_version().map(str::to_string)
     }
 
     pub fn daily(&self) -> bool {
@@ -166,10 +489,11 @@ fn manual_text(status: Status, version: Option<&str>) -> String {
 }
 
 #[cfg(test)]
+mod install_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     type Saved = Rc<RefCell<Vec<(String, PyValue)>>>;
 
@@ -184,7 +508,8 @@ mod tests {
             tx.send((answer, info)).is_ok()
         });
         let state = agent_start_core::pyjson::loads(state).unwrap();
-        let u = UpdateCtl::with(&state, available, Box::new(move |k, v| s.borrow_mut().push((k.into(), v))), checker);
+        let save: SaveState = Box::new(move |k, v| s.borrow_mut().push((k.into(), v)));
+        let u = UpdateCtl::with(&state, available, save, checker, install_tests::inert_host());
         (u, saved, calls)
     }
 
@@ -192,11 +517,11 @@ mod tests {
     fn the_daily_check_runs_once_and_its_time_is_saved() {
         let (mut u, saved, calls) = ctl("{}", true, Status::Current);
         assert!(u.daily());
-        u.tick(); // due (never checked): starts
-        u.tick(); // takes the answer
+        u.tick(true); // due (never checked): starts
+        u.tick(true); // takes the answer
         assert_eq!(*calls.borrow(), 1);
         assert!(saved.borrow().iter().any(|(k, _)| k == "update_checked_at"));
-        u.tick();
+        u.tick(true);
         assert_eq!(*calls.borrow(), 1, "not again within the day");
     }
 
@@ -204,11 +529,11 @@ mod tests {
     fn a_recent_check_time_and_the_switch_off_are_honoured() {
         let now = epoch();
         let (mut u, _, calls) = ctl(&format!(r#"{{"update_checked_at": {now}}}"#), true, Status::Current);
-        u.tick();
+        u.tick(true);
         assert_eq!(*calls.borrow(), 0, "checked a minute ago (state.json): no check");
         let (mut off, saved, calls) = ctl(r#"{"update_check": false}"#, true, Status::Current);
         assert!(!off.daily());
-        off.tick();
+        off.tick(true);
         assert_eq!(*calls.borrow(), 0, "switch off: no daily check");
         off.set_daily(true);
         assert_eq!(*calls.borrow(), 1, "switched on: looks at once");
@@ -220,12 +545,12 @@ mod tests {
         let (mut u, _, calls) = ctl(r#"{"update_check": false}"#, true, Status::Newer);
         u.check_now();
         assert_eq!(u.manual_text, "Checking…");
-        u.tick();
+        u.tick(true);
         assert_eq!(*calls.borrow(), 1);
         assert_eq!(u.manual_text, "Version 99.0.0 is available");
         let (mut src, _, calls) = ctl("{}", false, Status::Current);
         src.check_now();
-        src.tick();
+        src.tick(true);
         assert_eq!(*calls.borrow(), 0, "from the workspace: never");
         assert_eq!(src.manual_text, "Only the installed app checks for updates");
     }
