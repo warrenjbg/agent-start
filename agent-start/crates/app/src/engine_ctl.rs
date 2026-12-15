@@ -208,7 +208,8 @@ pub enum Ev {
     /// one metrics poll of the run `epoch` (None = no usable answer)
     Metrics { epoch: u64, sample: Option<MetricsSample> },
     /// the scan before a start: what could be closed, as shown, and the RAM plan's ticks
-    Scanned { apps: Vec<App>, seen: Seen, plan: Option<RamPlan> },
+    /// (`sure`: the model's log measured what a load takes; else the plan promises no full-RAM mode)
+    Scanned { apps: Vec<App>, seen: Seen, plan: Option<RamPlan>, sure: bool },
     /// the ticked apps were closed (or not): then the engine starts
     Swept(agent_start_system::sweep::CloseResult),
     /// after Turn off (or the Reopen offer): what was opened again, for the note, and the games it left (offered)
@@ -231,8 +232,10 @@ pub struct SweepChoice {
     pub note: String,
     /// each row's second line: "1.2 GB RAM · VRAM ~0.3 GB · <why it may be closed>" (sweep_dialog.row_detail)
     pub details: Vec<String>,
-    /// the RAM plan the ticks were made from (the live line re-checks it as the user ticks)
+    /// the RAM plan the ticks were made from (the live line re-checks it as the user ticks), and whether the
+    /// model's needs were measured (else no full-RAM promise: "May need SSD mode")
     pub plan: Option<RamPlan>,
+    pub sure: bool,
 }
 
 impl SweepChoice {
@@ -248,7 +251,9 @@ impl SweepChoice {
             format!("Close {} & start · {}", picked.len(), gb(freed))
         };
         let line = self.plan.as_ref().map(|r| {
-            if r.enough_now {
+            if !self.sure && r.need_mb - r.available_mb - freed <= 0.0 {
+                ("May need SSD mode".to_string(), true)
+            } else if r.enough_now {
                 (format!("{engine} will load in full-RAM mode (fast)"), false)
             } else if r.need_mb - r.available_mb - freed <= 0.0 {
                 (format!("Ticked apps free ~{} → full speed", gb(freed)), false)
@@ -676,7 +681,8 @@ impl EngineCtl {
                 None => (Vec::new(), Seen::new()),
             };
             let plan = me.ram_plan(&apps);
-            let _ = me.tx.send(Ev::Scanned { apps, seen, plan });
+            let sure = me.pc.avail_mb().and_then(|a| crate::fit_read::strata_need_now(&me.cfg, a)).is_some_and(|n| n.1);
+            let _ = me.tx.send(Ev::Scanned { apps, seen, plan, sure });
         });
     }
 
@@ -817,7 +823,7 @@ impl EngineCtl {
         let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
             let apps = me.scan().map(|(apps, _)| apps);
             let plan = apps.as_deref().and_then(|a| me.ram_plan(a));
-            let need = memory_need_gib(&me.cfg).map(|g| g * 1024.0);
+            let need = me.pc.avail_mb().and_then(|a| crate::fit_read::strata_need_now(&me.cfg, a)).map(|n| n.0 * 1024.0);
             let closable = apps.as_ref().map(|a| a.iter().map(|a| a.ram_mb).sum::<f64>());
             let _ = me.tx.send(Ev::Preview(apps.map(|a| format_preview(&a, plan.as_ref())), need, closable));
         });
@@ -1393,7 +1399,7 @@ impl EngineCtl {
                         self.save_state("last_cold_load_s", serde_json::json!((e * 10.0).round() / 10.0));
                     }
                 }
-                Ev::Scanned { apps, seen, plan } => {
+                Ev::Scanned { apps, seen, plan, sure } => {
                     if self.ui != Ui::Preparing {
                         continue;
                     }
@@ -1427,6 +1433,7 @@ impl EngineCtl {
                         rows,
                         details: apps.iter().map(row_detail).collect(),
                         plan: plan.clone(),
+                        sure,
                         title: format!("{n} app{} could be closed before {} starts", plural(n), self.name),
                         note: plan
                             .map(|p| [p.summary, p.detail].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>())
@@ -2284,8 +2291,10 @@ impl WorkerView {
 
     /// Does the engine get its fast full-RAM mode, and which apps would get it there? None if unknown.
     fn ram_plan(&self, apps: &[App]) -> Option<RamPlan> {
-        let arena = memory_need_gib(&self.cfg)?;
         let avail = self.pc.avail_mb()?;
+        // what a full load needs now (core::fit_badge, from the model's own log: arena, keep or floor, what the run
+        // takes before the arena, the PLE table when it would be locked), so the plan's headroom is already in it
+        let (need, _) = crate::fit_read::strata_need_now(&self.cfg, avail)?;
         let cands: Vec<ram_plan::Candidate> = apps
             .iter()
             .map(|a| ram_plan::Candidate {
@@ -2298,31 +2307,8 @@ impl WorkerView {
             .collect();
         let wl = agent_start_core::engines::cfg_list(&self.cfg, "user_whitelist");
         let protected: Vec<&str> = wl.iter().map(String::as_str).collect();
-        Some(ram_plan::plan(&cands, avail, Some(arena), ram_plan::DEFAULT_HEADROOM_GIB, None, &protected))
+        Some(ram_plan::plan(&cands, avail, Some(need), 0.0, None, &protected))
     }
-}
-
-/// The expert arena the engine log recorded for this model (StrataEngine.memory_need_gib): the run config's "log",
-/// its last 4 MB. Strata only; None when unknown.
-fn memory_need_gib(cfg: &serde_json::Value) -> Option<f64> {
-    use std::io::{Read, Seek, SeekFrom};
-    if get_engine(cfg).id() != "strata" {
-        return None;
-    }
-    let run_cfg = agent_start_core::engines::strata::config_path(cfg)?;
-    let parsed = agent_start_core::strata_tuning::parse_run_config(&std::fs::read(run_cfg).ok()?)?;
-    let log = match parsed.get("log")? {
-        agent_start_core::pyjson::PyValue::Str(s) if !s.is_empty() => s.clone(),
-        _ => return None,
-    };
-    const MAX: u64 = 4_000_000;
-    let mut f = std::fs::File::open(log).ok()?;
-    let size = f.seek(SeekFrom::End(0)).ok()?;
-    f.seek(SeekFrom::Start(size.saturating_sub(MAX))).ok()?;
-    let mut raw = Vec::new();
-    f.read_to_end(&mut raw).ok()?;
-    let cut = raw.len() as u64 == MAX && size > MAX;
-    agent_start_core::engine_log::learned_arena_gib(&agent_start_core::engine_log::tail_text(&raw, cut))
 }
 
 /// main._check_config: a config.json that cannot be read as settings (not UTF-8, not JSON, not an object) is moved

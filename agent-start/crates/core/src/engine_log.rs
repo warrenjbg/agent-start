@@ -64,6 +64,11 @@ pub struct EngineLoad {
     pub ple_fill_gib: Option<f64>,
     pub ple_locked: bool,
     pub ple_fix: bool,
+    /// The RAM available when the arena was first checked (the first "needs ... and X GiB is available" or "not
+    /// enough RAM" figure): what the run took before the arena (vision encoder, dense weights, pinned buffers, the
+    /// PLE table) is the guard's figure minus this. And the memory guard's floor (MiB in the log, GiB here).
+    pub arena_seen_gib: Option<f64>,
+    pub guard_floor_gib: Option<f64>,
 }
 
 impl Default for EngineLoad {
@@ -85,6 +90,8 @@ impl Default for EngineLoad {
             ple_fill_gib: None,
             ple_locked: false,
             ple_fix: false,
+            arena_seen_gib: None,
+            guard_floor_gib: None,
         }
     }
 }
@@ -239,6 +246,36 @@ fn guard_current(s: &str) -> Option<&str> {
     let line = &s[g..line_end];
     let p = find_from(line, ", current ", 0)?;
     seq_at(line, p, &[Tok::Lit(", current "), Tok::Num, Tok::Lit(" GiB")]).map(|(c, _)| c[0])
+}
+
+/// The first figure the arena check saw available: the first waiting line, else the "not enough RAM" line.
+fn arena_seen(block: &str) -> Option<f64> {
+    let first = |toks: &[Tok], at: usize| {
+        let Tok::Lit(lit) = toks[0] else { return None };
+        let mut from = 0;
+        while let Some(p) = find_from(block, lit, from) {
+            if let Some((c, _)) = seq_at(block, p, toks) {
+                return Some((p, c[at]));
+            }
+            from = p + 1;
+        }
+        None
+    };
+    [first(&NEEDS, 1), first(&NEEDS_KEEP, 2), first(&SHORT, 1), first(&SHORT_KEEP, 2)]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(p, _)| *p)
+        .and_then(|(_, v)| py_float(v))
+}
+
+/// The first memory guard line's `floor N MiB`, in GiB.
+fn guard_floor(s: &str) -> Option<f64> {
+    let g = find_from(s, "memory guard: ", 0)?;
+    let line_end = find_from(s, "\n", g).unwrap_or(s.len());
+    let line = &s[g..line_end];
+    let p = find_from(line, "floor ", 0)?;
+    let (c, _) = seq_at(line, p, &[Tok::Lit("floor "), Tok::Num, Tok::Lit(" MiB")])?;
+    py_float(c[0]).map(|m| m / 1024.0)
 }
 
 fn two(b: &[u8], i: usize) -> u32 {
@@ -399,6 +436,8 @@ pub fn parse(block: &str) -> EngineLoad {
         ple_fill_gib: search(block, &PLE_POLICY).and_then(|p| py_float(p[1])),
         ple_locked: block.contains(PLE_LOCKED),
         ple_fix: block.contains(PLE_FIX),
+        arena_seen_gib: arena_seen(block),
+        guard_floor_gib: guard_floor(block),
     }
 }
 
@@ -587,6 +626,8 @@ mod tests {
         let direct = parse(runs(&t)[4]);
         assert!(direct.mode == Mode::FullRam && !direct.ple_locked && direct.ple_table_gib.is_none());
         assert_eq!(runs(&t).len(), 7);
+        assert_eq!((last.arena_seen_gib, last.guard_floor_gib), (Some(24.84), Some(8.0)), "the first waiting figure");
+        assert_eq!(parse(runs(&t)[0]).guard_floor_gib, Some(2.5));
     }
 
     #[test]

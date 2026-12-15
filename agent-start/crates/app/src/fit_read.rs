@@ -70,6 +70,29 @@ pub fn strata_log(run_config: &str) -> Option<String> {
     }
 }
 
+/// STRATA_RAM_KEEP_GIB as Strata Control reads it (serve/qwen4_kind.py ram_keep_for: `int(float(value))`): the run
+/// config's `env` first, then the environment Agent Start hands the engine. None: not set (the log's figure stands).
+pub fn strata_keep(run_config: &str) -> Option<f64> {
+    let num = |v: &str| v.trim().parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| f.trunc().max(0.0));
+    let from_cfg = std::fs::read(run_config)
+        .ok()
+        .and_then(|b| agent_start_core::strata_tuning::parse_run_config(&b))
+        .and_then(|c| match c.get("env")?.get("STRATA_RAM_KEEP_GIB")? {
+            PyValue::Str(v) => num(v),
+            PyValue::Int(i) => num(i),
+            PyValue::Float(f) => Some(f.trunc().max(0.0)),
+            _ => None,
+        });
+    from_cfg.or_else(|| std::env::var("STRATA_RAM_KEEP_GIB").ok().and_then(|v| num(&v)))
+}
+
+/// What a Strata start needs right now: (GiB available a full load needs, sure). None: unknown.
+pub fn strata_need_now(cfg: &serde_json::Value, avail_mb: f64) -> Option<(f64, bool)> {
+    let Some(Source::Strata(run)) = source_of(cfg) else { return None };
+    let Need::Strata(Some(n)) = read(&Source::Strata(run)) else { return None };
+    Some((n.need_gib(n.locks_table(avail_mb / 1024.0)), n.sure))
+}
+
 /// The last `LOG_TAIL` bytes of a log, decoded (a cut first line dropped).
 pub fn log_tail(path: &str) -> Option<String> {
     let mut f = std::fs::File::open(path).ok()?;
@@ -123,7 +146,8 @@ pub fn shards(model: &str) -> Vec<String> {
 pub fn read(src: &Source) -> Need {
     match src {
         Source::Strata(cfg) => {
-            Need::Strata(strata_log(cfg).and_then(|l| log_tail(&l)).and_then(|t| fit_badge::learn_strata(&t)))
+            let keep = strata_keep(cfg);
+            Need::Strata(strata_log(cfg).and_then(|l| log_tail(&l)).and_then(|t| fit_badge::learn_strata(&t, keep)))
         }
         Source::Llama { model, args } => {
             let parts = shards(model);
@@ -225,13 +249,17 @@ mod tests {
         let fixture = include_str!("../../../../tests/fixtures/engine_logs/ple_q4.log");
         std::fs::write(&log, fixture).unwrap();
         let cfg = dir.join("strata.json");
-        std::fs::write(&cfg, serde_json::json!({ "log": log }).to_string()).unwrap();
+        let run = serde_json::json!({ "log": log, "env": {"STRATA_RAM_KEEP_GIB": "0"} });
+        std::fs::write(&cfg, run.to_string()).unwrap();
+        assert_eq!(strata_keep(&cfg.to_string_lossy()), Some(0.0), "the run config's env wins");
         let src = Source::Strata(cfg.to_string_lossy().into_owned());
         let need = read(&src);
         let Need::Strata(Some(n)) = &need else { panic!("{need:?}") };
         assert!((n.table_gib - 10.7).abs() < 0.01);
-        assert_eq!(need.fit(39.8 * 1024.0, None, None).label(), "Needs ~4.0 GB more (close apps)");
-        assert_eq!(need.fit(38.0 * 1024.0, None, None), Fit::Fits);
+        assert!((n.floor_gib - 2.5).abs() < 0.01, "keep off: the guard's floor {n:?}");
+        // the owner's 39.8 GiB case: table 10.7 + arena 19.9 + floor 2.5 + 4.5 taken before it = 37.6: it fits now
+        assert_eq!(need.fit(39.8 * 1024.0, None, None), Fit::Fits);
+        assert!(matches!(need.fit(25.0 * 1024.0, None, None), Fit::Short(g) if (g - 1.9).abs() < 0.05));
         // the cache reads it once on its worker
         let cache = FitCache::default();
         let (tx, rx) = std::sync::mpsc::channel();

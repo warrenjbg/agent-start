@@ -1433,6 +1433,7 @@ fn the_close_list_states_its_cost_and_follows_the_ticks() {
         seen: Default::default(),
         rows: vec![(1, 1.0, "Chrome".into(), 3072.0, true), (2, 2.0, "Discord".into(), 2048.0, false)],
         title: String::new(), note: String::new(), details: Vec::new(), plan: Some(plan),
+        sure: true,
     };
     let (button, on, line) = sw.live("Strata");
     assert_eq!((button.as_str(), on), ("Close 1 & start · 3.0 GB", true));

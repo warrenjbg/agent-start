@@ -18,11 +18,14 @@
 //! Strata's log names the switch that turns the policy off (STRATA_PLE_AUTO_RAM=0) and `--ple-io direct|ram`
 //! forces it either way; both are honoured when the last run shows them.
 //!
-//! What a full load needs: the arena, its floor (the larger of --ram-keep-gib and 8 GiB, as Strata's line says),
-//! the table when it is locked first, and what else the run takes before the arena is filled (the KV cache's
-//! pinned RAM, buffers; `overhead`). The overhead is learned per model from the runs' outcomes: a run that loaded
-//! fully proves "this much was enough", a Low-RAM run proves "this much was not". On the owner's q4 model the two
-//! bounds meet at 4.9-5.2 GiB; on its 512K-context twin at 6.5-8.8 GiB (more pinned KV cache).
+//! What a full load needs: the arena, the RAM the arena must leave free (Strata Control 0.1.80's keep: the run
+//! config's `env` STRATA_RAM_KEEP_GIB first, as Control reads it, else the --ram-keep-gib the newest run states;
+//! with no keep, the memory guard's own floor, 2.5 GiB), the table when it is locked first, and what the run takes
+//! before the arena is filled (vision encoder, dense weights, pinned buffers; `overhead`). The overhead is measured
+//! straight from the log: the memory guard's figure minus the first figure the arena check saw (q8 on 2026-12-16:
+//! 43.2 -> 31.1 GiB, 12.1 GiB), the largest of the newest runs of the same Control generation (keep or not). A
+//! model whose overhead was never measured falls back to the runs' outcomes (a full load proves "this much was
+//! enough", a Low-RAM run "this much was not"), and says "May need SSD mode" instead of promising full RAM.
 //!
 //! **llama.cpp** (no engine log to learn from): the model file(s) plus its KV cache for the chosen context, from the
 //! GGUF header, plus a compute-buffer allowance, against free RAM and free VRAM together (layers that do not fit
@@ -34,10 +37,14 @@ use crate::engine_log::{self, Mode};
 pub const PLE_POLICY_HEADROOM_GIB: f64 = 8.0;
 /// The memory guard (start of the run) sees about this much more than the policy line a few seconds later.
 pub const POLICY_DRIFT_GIB: f64 = 0.5;
-/// The smallest floor the arena keeps free ("the larger of that and the 8 GiB safety headroom").
-pub const MIN_FLOOR_GIB: f64 = 8.0;
-/// The overhead assumed when the log has no run with an outcome yet but names the arena (the owner's q4 model).
+/// The memory guard's floor when no keep is set (Strata's own 2560 MiB).
+pub const GUARD_FLOOR_GIB: f64 = 2.5;
+/// The overhead assumed when the log has no run with an outcome or a measurement yet but names the arena.
 pub const DEFAULT_OVERHEAD_GIB: f64 = 5.0;
+/// A fit by less than this is "May need SSD mode" (the RAM free moves a little while the engine loads).
+pub const SURE_MARGIN_GIB: f64 = 1.0;
+/// The overhead is the largest of this many newest measurements.
+const MEASURED_RUNS: usize = 5;
 /// Only the newest runs teach (a launcher's settings change over time).
 const RUNS_LEARNED: usize = 30;
 
@@ -58,13 +65,13 @@ pub enum Ple {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrataNeeds {
     pub arena_gib: f64,
-    /// what the arena leaves free: max(--ram-keep-gib, 8)
+    /// what the arena leaves free: the keep, else the guard's floor
     pub floor_gib: f64,
     pub ple: Ple,
     pub table_gib: f64,
-    /// what the run takes before the arena besides the table, and whether a run proved it enough
+    /// what the run takes before the arena besides the table, and whether the log measured or proved it
     pub overhead_gib: f64,
-    pub proven: bool,
+    pub sure: bool,
     /// `--mmap-experts`: it reads from the SSD by choice
     pub mmap_by_config: bool,
 }
@@ -113,15 +120,20 @@ fn cmd_ple(block: &str) -> Option<Ple> {
     }
 }
 
-/// Learn a model's needs from its engine log's text (the whole log or its tail). None: no run states the arena.
-pub fn learn_strata(text: &str) -> Option<StrataNeeds> {
+/// Learn a model's needs from its engine log's text (the whole log or its tail). `keep_env`: STRATA_RAM_KEEP_GIB
+/// from the run config's `env` (or the environment Strata would see), which wins over the log. None: no run states
+/// the arena.
+pub fn learn_strata(text: &str, keep_env: Option<f64>) -> Option<StrataNeeds> {
     let all = engine_log::runs(text);
     let blocks = &all[all.len().saturating_sub(RUNS_LEARNED)..];
     let loads: Vec<(engine_log::EngineLoad, &str)> = blocks.iter().map(|b| (engine_log::parse(b), *b)).collect();
     // the newest run that names the arena gives the model's figures
     let (last, last_block) = loads.iter().rev().find(|(l, b)| run_arena(l, b).is_some())?;
     let arena = run_arena(last, last_block)?;
-    let floor = last.keep_gib.unwrap_or(0.0).max(MIN_FLOOR_GIB);
+    let newest_keep = loads.iter().rev().find_map(|(l, _)| l.keep_gib);
+    let keep = keep_env.or(newest_keep).unwrap_or(0.0).max(0.0);
+    let guard_floor = loads.iter().rev().filter(|(l, _)| l.keep_gib.is_none()).find_map(|(l, _)| l.guard_floor_gib);
+    let floor = if keep > 0.0 { keep } else { guard_floor.unwrap_or(GUARD_FLOOR_GIB) };
     let table = loads.iter().rev().find_map(|(l, _)| l.ple_table_gib);
     let newest = loads.last().map(|(_, b)| *b).unwrap_or("");
     let mut ple = match (table, cmd_ple(newest)) {
@@ -140,14 +152,28 @@ pub fn learn_strata(text: &str) -> Option<StrataNeeds> {
     {
         ple = Ple::Direct;
     }
-    // the outcomes: what each run had to spare beyond arena + floor (+ the table it locked)
+    let ignore = |b: &str| b.lines().next().unwrap_or("").contains("--mmap-experts");
+    // measured: what the newest runs of this Control generation (a keep or none, as the newest) took before the
+    // arena, the table aside
+    let generation = loads.last().map(|(l, _)| l.keep_gib.is_some());
+    let measured = loads
+        .iter()
+        .rev()
+        .filter(|(l, b)| !ignore(b) && Some(l.keep_gib.is_some()) == generation)
+        .filter_map(|(l, _)| {
+            let t = if l.ple_locked { l.ple_table_gib.unwrap_or(table_gib) } else { 0.0 };
+            Some(l.start_available_gib? - l.arena_seen_gib? - t)
+        })
+        .take(MEASURED_RUNS)
+        .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+    // else the outcomes: what each run had to spare beyond arena + its floor (+ the table it locked)
     let (mut lows, mut fulls) = (Vec::new(), Vec::new());
     for (l, b) in &loads {
         let (Some(start), Some(a)) = (l.start_available_gib, run_arena(l, b)) else { continue };
-        if b.lines().next().unwrap_or("").contains("--mmap-experts") {
+        if ignore(b) {
             continue;
         }
-        let f = l.keep_gib.unwrap_or(0.0).max(MIN_FLOOR_GIB);
+        let f = l.keep_gib.unwrap_or(0.0);
         let spare = start - a - f - if l.ple_locked { l.ple_table_gib.unwrap_or(table_gib) } else { 0.0 };
         match l.mode {
             Mode::FullRam => fulls.push(spare),
@@ -157,14 +183,15 @@ pub fn learn_strata(text: &str) -> Option<StrataNeeds> {
     }
     let low = lows.iter().copied().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
     let high = fulls.iter().copied().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.min(v))));
-    let (overhead, proven) = match (low, high) {
+    let (overhead, sure) = match (measured, low, high) {
+        (Some(m), _, _) => (m, true),
         // a full load proved this enough, and no Low-RAM run had more: the smallest proven figure
-        (Some(lo), Some(hi)) if lo < hi => (hi, true),
+        (None, Some(lo), Some(hi)) if lo < hi => (hi, true),
         // the runs disagree (RAM changed during a load): the Low-RAM one wins, a little more to be safe
-        (Some(lo), Some(_)) => (lo + 0.25, false),
-        (Some(lo), None) => (lo + 1.0, false),
-        (None, Some(hi)) => (hi.max(0.0), true),
-        (None, None) => (DEFAULT_OVERHEAD_GIB, false),
+        (None, Some(lo), Some(_)) => (lo + 0.25, false),
+        (None, Some(lo), None) => (lo + 1.0, false),
+        (None, None, Some(hi)) => (hi.max(0.0), true),
+        (None, None, None) => (DEFAULT_OVERHEAD_GIB, false),
     };
     Some(StrataNeeds {
         arena_gib: arena,
@@ -172,7 +199,7 @@ pub fn learn_strata(text: &str) -> Option<StrataNeeds> {
         ple,
         table_gib,
         overhead_gib: overhead.max(0.0),
-        proven,
+        sure,
         mmap_by_config: newest.lines().next().unwrap_or("").contains("--mmap-experts"),
     })
 }
@@ -186,6 +213,8 @@ pub enum Fit {
     Short(f64),
     /// it will read from the SSD: by its own setting, or more is missing than closing apps can free
     Ssd,
+    /// it may fit, but the log never measured what the run takes, or the margin is thin: no promise
+    Maybe,
     /// the model never ran here: its needs are not known yet
     Unknown,
 }
@@ -197,6 +226,7 @@ impl Fit {
             Fit::Fits => "Fits in RAM".into(),
             Fit::Short(gib) => format!("Needs ~{} GB more (close apps)", one_decimal(*gib)),
             Fit::Ssd => "Will read from SSD".into(),
+            Fit::Maybe => "May need SSD mode".into(),
             Fit::Unknown => "Size unknown until first start".into(),
         }
     }
@@ -205,7 +235,7 @@ impl Fit {
     pub fn tone(&self) -> i32 {
         match self {
             Fit::Fits => 0,
-            Fit::Short(_) | Fit::Ssd => 1,
+            Fit::Short(_) | Fit::Ssd | Fit::Maybe => 1,
             Fit::Unknown => 2,
         }
     }
@@ -222,8 +252,9 @@ pub fn strata_fit(needs: Option<&StrataNeeds>, avail_gib: f64, closable_gib: Opt
         return Fit::Ssd;
     }
     let locked = n.locks_table(avail_gib);
-    if avail_gib >= n.need_gib(locked) {
-        return Fit::Fits;
+    let need = n.need_gib(locked);
+    if avail_gib >= need {
+        return if n.sure && avail_gib - need >= SURE_MARGIN_GIB { Fit::Fits } else { Fit::Maybe };
     }
     // closing apps only adds RAM: the cheapest amount that reaches a full load from here. Below the policy's
     // threshold the table stays out, unless more RAM pushes the start over it.
@@ -310,22 +341,23 @@ mod tests {
 
     #[test]
     fn the_q4_model_learns_its_arena_floor_table_and_overhead() {
-        let n = learn_strata(&text("ple_q4.log")).expect("the arena is known");
+        let n = learn_strata(&text("ple_q4.log"), None).expect("the arena is known");
         assert!(close(n.arena_gib, 19.9) && close(n.floor_gib, 8.0) && close(n.table_gib, 10.7), "{n:?}");
         assert_eq!(n.ple, Ple::Auto);
-        // the Low-RAM run at 43.5 GiB had 4.88 to spare, the full one at 43.8 had 5.18: the proven figure wins
-        assert!(n.proven && close(n.overhead_gib, 5.18), "{n:?}");
+        // measured on the two newest runs with a keep: 41.7 - 26.50 - 10.7 = 4.5 and 39.7 - 24.84 - 10.7 = 4.16
+        // (the older runs, before the keep, took 13.6 GiB: another Control generation, not counted)
+        assert!(n.sure && close(n.overhead_gib, 4.5), "{n:?}");
         assert!(close(n.ple_threshold_gib().unwrap(), 39.1));
         assert!(!n.mmap_by_config);
     }
 
     #[test]
     fn the_owners_cases_come_out_as_they_did() {
-        let n = learn_strata(&text("ple_q4.log")).unwrap();
+        let n = learn_strata(&text("ple_q4.log"), None).unwrap();
         // 39.8 GiB free: the table goes in first and the arena falls short (Strata said 6.0 GiB short)
         assert!(n.locks_table(39.8));
         match strata_fit(Some(&n), 39.8, None) {
-            Fit::Short(g) => assert!((3.5..=6.5).contains(&g), "{g}"),
+            Fit::Short(g) => assert!((2.5..=6.5).contains(&g), "{g}"),
             f => panic!("{f:?}"),
         }
         // 37-39 GiB free and no table in RAM: it loaded fully
@@ -337,7 +369,7 @@ mod tests {
         // far too little, and the apps that could close free only 2 GB: the SSD
         assert_eq!(strata_fit(Some(&n), 20.0, Some(2.0)), Fit::Ssd);
         match strata_fit(Some(&n), 30.0, Some(10.0)) {
-            Fit::Short(g) => assert!(close(g, 33.08 - 30.0), "below the threshold the table stays out: {g}"),
+            Fit::Short(g) => assert!(close(g, 32.4 - 30.0), "below the threshold the table stays out: {g}"),
             f => panic!("{f:?}"),
         }
         assert_eq!(Fit::Short(4.04).label(), "Needs ~4.1 GB more (close apps)");
@@ -347,7 +379,7 @@ mod tests {
     #[test]
     fn every_run_in_the_fixture_agrees_with_the_threshold() {
         // the policy line appears exactly on the runs at or above the threshold (guard figure)
-        let n = learn_strata(&text("ple_q4.log")).unwrap();
+        let n = learn_strata(&text("ple_q4.log"), None).unwrap();
         let t = text("ple_q4.log");
         for b in engine_log::runs(&t) {
             let l = engine_log::parse(b);
@@ -358,9 +390,9 @@ mod tests {
 
     #[test]
     fn the_512k_twin_needs_more_overhead() {
-        let n = learn_strata(&text("ple_q4_512k.log")).unwrap();
-        // Low-RAM at 45.1 (6.48 to spare) and full at 47.4 (8.78)
-        assert!(n.proven && close(n.overhead_gib, 8.78), "{n:?}");
+        let n = learn_strata(&text("ple_q4_512k.log"), None).unwrap();
+        // measured: 45.1 - 27.37 - 10.7 = 7.03 (and 6.0 on the newest run): the larger
+        assert!(n.sure && close(n.overhead_gib, 7.03), "{n:?}");
         assert!(matches!(strata_fit(Some(&n), 45.1, None), Fit::Short(_)));
         assert_eq!(strata_fit(Some(&n), 47.4, None), Fit::Fits);
     }
@@ -370,27 +402,62 @@ mod tests {
         let t = text("ple_q4.log");
         let cmd = "engine started: strata.exe --serve --pack PACK";
         let direct = t.replace(cmd, "engine started: strata.exe --ple-io direct");
-        let n = learn_strata(&direct).unwrap();
+        let n = learn_strata(&direct, None).unwrap();
         assert_eq!(n.ple, Ple::Direct);
         assert_eq!(strata_fit(Some(&n), 39.8, None), Fit::Fits, "no table in RAM: 39.8 is plenty");
         let mmap = t.replace(cmd, "engine started: strata.exe --mmap-experts");
-        assert_eq!(strata_fit(learn_strata(&mmap).as_ref(), 60.0, None), Fit::Ssd);
+        assert_eq!(strata_fit(learn_strata(&mmap, None).as_ref(), 60.0, None), Fit::Ssd);
         // the newest run had room for the table but locked nothing and said nothing: the policy is off
         let off = format!("{t}[strata] 2026-12-16 01:00:00 engine started: strata.exe --serve\n\
             strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 10.0 GiB, reclaimable cache \
             credited 0.0 GiB; available 48.0 GiB (MemAvailable 48.0 GiB), floor 8192 MiB\n\
             strata generate: loaded 19.92 GiB at 5.0 GiB/s\n");
-        assert_eq!(learn_strata(&off).unwrap().ple, Ple::Direct);
+        assert_eq!(learn_strata(&off, None).unwrap().ple, Ple::Direct);
     }
 
     #[test]
     fn nothing_learned_without_a_run() {
-        assert_eq!(learn_strata(""), None);
-        assert_eq!(learn_strata("[strata] 2026-12-16 01:00:00 engine started: x\nstrata: hello\n"), None);
+        assert_eq!(learn_strata("", None), None);
+        assert_eq!(learn_strata("[strata] 2026-12-16 01:00:00 engine started: x\nstrata: hello\n", None), None);
         // a run that names its arena but never finished loading: the default overhead, not proven
         let n = learn_strata("[strata] 2026-12-16 01:00:00 engine started: x\n\
-            strata generate: the expert arena needs 20.00 GiB of RAM and 30.00 GiB is available; waiting\n").unwrap();
-        assert!(!n.proven && close(n.overhead_gib, DEFAULT_OVERHEAD_GIB) && n.ple == Ple::None);
+            strata generate: the expert arena needs 20.00 GiB of RAM and 30.00 GiB is available; waiting\n", None)
+            .unwrap();
+        assert!(!n.sure && close(n.overhead_gib, DEFAULT_OVERHEAD_GIB) && n.ple == Ple::None);
+        assert_eq!(strata_fit(Some(&n), 60.0, None), Fit::Maybe, "never measured: no promise");
+    }
+
+    /// Item 7's regression (q8, 2026-12-16 00:25:48, Control 0.1.80): the sweep said "full-RAM mode (fast)" at
+    /// 43.2 GiB free, and the run came up 10 GiB short: a 31.88 GiB arena + the 8 GiB keep, with 12.1 GiB taken
+    /// before the arena (43.2 -> 31.1).
+    const Q8: &str = "[strata] 2026-12-16 00:25:48 engine started: strata.exe --serve --pack PACK\n\
+        strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 20.5 GiB, reclaimable cache credited \
+        0.0 GiB; available 43.2 GiB (MemAvailable 43.2 GiB), floor 8192 MiB\n\
+        strata generate: PLE direct read probe: 127972 rows/s (fine)\n\
+        strata generate: --ram-keep-gib 8.00: the expert arena is used only if 8.00 GiB of RAM stay available after it\n\
+        strata generate: the expert arena needs 39.88 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free \
+        and 31.10 GiB is available; waiting up to 20 s for it (another engine still exiting?) - 0 s so far\n\
+        strata generate: not enough RAM for the expert arena (it needs 39.88 GiB, with the 8.00 GiB --ram-keep-gib asks \
+        to leave free and 29.87 GiB is available (10.00 GiB short, after waiting)): this run reads the experts\n\
+        strata generate: experts via mmap (not enough RAM for the expert arena)\n";
+
+    #[test]
+    fn q8_after_control_0_1_80_is_never_promised_full_ram() {
+        let n = learn_strata(Q8, None).unwrap();
+        assert!(close(n.arena_gib, 31.88) && close(n.floor_gib, 8.0) && close(n.overhead_gib, 12.1), "{n:?}");
+        match strata_fit(Some(&n), 43.2, None) {
+            Fit::Short(g) => assert!(close(g, 31.88 + 8.0 + 12.1 - 43.2), "{g}"),
+            f => panic!("43.2 GiB free is not enough: {f:?}"),
+        }
+        // the run config's env turns the keep off (STRATA_RAM_KEEP_GIB=0): no keep, the guard's 2.5 GiB floor
+        let off = learn_strata(Q8, Some(0.0)).unwrap();
+        assert!(close(off.floor_gib, GUARD_FLOOR_GIB), "{off:?}");
+        match strata_fit(Some(&off), 43.2, None) {
+            Fit::Short(g) => assert!(close(g, 31.88 + 2.5 + 12.1 - 43.2), "{g}"),
+            f => panic!("{f:?}"),
+        }
+        assert_eq!(strata_fit(Some(&off), 48.0, None), Fit::Fits);
+        assert_eq!(strata_fit(Some(&off), 46.8, None), Fit::Maybe, "a thin margin is no promise");
     }
 
     #[test]
