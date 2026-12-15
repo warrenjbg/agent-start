@@ -14,8 +14,12 @@
 //! single-instance mutex let go, system::updater::launch_installer (the Python arguments), and the app exits
 //! EXIT_AFTER_LAUNCH_MS later; the engine keeps running. If the installer does not start, the mutex is taken back
 //! and the error shown. Only an installed build installs; a workspace build never downloads or starts anything.
-//! Not wired yet: the yes/no question before the download (the click is the choice), the toast, the clean-up of old
-//! installers and the "Updated to" line after a restart.
+//! The next start (update_controller.first_tick / report_result): state.json's "update_pending" is compared with the
+//! running version, "Updated to X" or "Update to X did not install" (only within a week) goes to the window's note,
+//! and the entry is cleared; an installed build with the daily check on then removes old downloaded installers
+//! (system::updater::cleanup_old: only AgentStart-Setup-<v>.exe not newer than this version and our .part files,
+//! directly in the updates folder, never through a link), on a worker.
+//! Not wired yet: the yes/no question before the download (the click is the choice) and the toast.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -32,6 +36,8 @@ use agent_start_core::updater::{Policy, Status, UpdateInfo};
 use agent_start_system::singleton::Instance;
 use agent_start_system::updater::{self as sys_updater, DownloadOpts, LaunchOpts};
 
+/// A failed update is reported on the next start only within a week (update_controller.PENDING_REPORT_S).
+pub const PENDING_REPORT_S: f64 = 7.0 * 86400.0;
 /// The installer started: exit this long after (update_controller.EXIT_AFTER_LAUNCH_MS).
 pub const EXIT_AFTER_LAUNCH_MS: u64 = 400;
 /// The download worker's progress messages: at most this often (and the last one).
@@ -80,6 +86,8 @@ pub struct InstallHost {
     pub exit_later: Box<dyn Fn(u64)>,
     /// /DIR= for the installer
     pub install_dir: Option<String>,
+    /// removes old downloaded installers for this version, on a worker (the next start, once)
+    pub cleanup: Box<dyn Fn(String)>,
 }
 
 /// The update line's / Settings' action.
@@ -113,6 +121,11 @@ pub struct UpdateCtl {
     /// shared with the engine controller: set once the installer has started, so nothing turns the engine on or
     /// off in the moment before the app exits
     installing_flag: Rc<Cell<bool>>,
+    /// state.json's "update_pending" as the start found it (reported and cleared by the first tick)
+    pending: Option<PyValue>,
+    first_tick_done: bool,
+    /// the previous run's update result for the window's note ("Updated to X"); taken by the window
+    start_note: Option<String>,
 }
 
 /// An installed build: Inno Setup put its uninstaller next to the exe. Debug builds never count, and neither does a
@@ -189,6 +202,18 @@ pub fn download_job(
     }
 }
 
+/// The real clean-up (updater.cleanup_old on a worker): %LOCALAPPDATA%\AgentStart\updates, our own files only.
+fn cleanup_real(current: String) {
+    let _ = std::thread::Builder::new().name("update-clean".into()).spawn(move || {
+        if let Ok(dir) = sys_updater::default_download_dir() {
+            let n = sys_updater::cleanup_old(&dir, &current);
+            if n > 0 {
+                eprintln!("removed {n} old update file(s)");
+            }
+        }
+    });
+}
+
 /// The real installer start: system::updater::launch_installer (re-hash through a write-denying handle, argv only).
 fn launch_real(path: &Path, sha256: &str, dir: &Path, a: &LaunchArgs) -> Result<(), String> {
     let opts = LaunchOpts {
@@ -224,6 +249,7 @@ impl InstallHost {
             install_dir: std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned())),
+            cleanup: Box::new(cleanup_real),
         }
     }
 }
@@ -276,6 +302,9 @@ impl UpdateCtl {
             ready: None,
             install_text: String::new(),
             installing_flag: Rc::default(),
+            pending: state.get("update_pending").cloned(),
+            first_tick_done: false,
+            start_note: None,
         }
     }
 
@@ -295,6 +324,13 @@ impl UpdateCtl {
     /// download's progress, starts a downloaded installer when `quiet` (no start, stop or sweep under way, no
     /// dialog waiting for an answer; else the next tick tries again), and returns the update line ("" for none).
     pub fn tick(&mut self, quiet: bool) -> String {
+        if !std::mem::replace(&mut self.first_tick_done, true) {
+            // the first tick (update_controller.first_tick): the previous run's update, then old installers
+            self.report_result(epoch());
+            if !self.sched.no_check() {
+                (self.host.cleanup)(self.sched.version.clone());
+            }
+        }
         let mono = self.mono();
         while let Ok((status, info)) = self.rx.try_recv() {
             let out = self.sched.on_checked(status, info, mono, epoch(), true);
@@ -448,6 +484,29 @@ impl UpdateCtl {
         }
     }
 
+    /// Did the update the previous run started go in (update_controller.report_result)? The entry is cleared
+    /// whatever it holds; a damaged one is cleared silently.
+    fn report_result(&mut self, now: f64) {
+        let Some(pend @ PyValue::Dict(_)) = self.pending.take() else { return };
+        (self.save)("update_pending", PyValue::Null);
+        let version = pend.get("version");
+        if version == Some(&PyValue::Str(self.sched.version.clone())) {
+            self.start_note = Some(format!("Updated to {}", self.sched.version));
+        } else if now - pending_at(pend.get("at")) < PENDING_REPORT_S {
+            let v = match version {
+                Some(PyValue::Str(s)) => s.clone(),
+                Some(v) => agent_start_core::pyjson::dumps_compact(v),
+                None => "None".into(),
+            };
+            self.start_note = Some(format!("Update to {v} did not install · Details: updates\\install.log"));
+        }
+    }
+
+    /// The previous run's update result, once, for the window's note.
+    pub fn take_start_note(&mut self) -> Option<String> {
+        self.start_note.take()
+    }
+
     /// Settings > About > Check for updates: now, whatever the schedule says.
     pub fn check_now(&mut self) {
         match self.sched.check_now() {
@@ -488,6 +547,17 @@ impl UpdateCtl {
 
     pub fn checking(&self) -> bool {
         self.sched.checking
+    }
+}
+
+/// "update_pending"'s "at" as update_controller._number reads it: a number, else 0 (a damaged entry never raises).
+fn pending_at(v: Option<&PyValue>) -> f64 {
+    match v {
+        Some(PyValue::Int(s)) => s.parse::<f64>().unwrap_or(0.0),
+        Some(PyValue::Float(f)) => *f,
+        Some(PyValue::Bool(b)) => f64::from(u8::from(*b)),
+        Some(PyValue::Str(s)) if !s.is_empty() => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
     }
 }
 
@@ -552,6 +622,85 @@ mod tests {
         off.set_daily(true);
         assert_eq!(*calls.borrow(), 1, "switched on: looks at once");
         assert_eq!(saved.borrow()[0], ("update_check".to_string(), PyValue::Bool(true)));
+    }
+
+    /// An UpdateCtl on `state` whose saves and clean-up calls are recorded.
+    fn started(state: &str, available: bool) -> (UpdateCtl, Saved, Rc<RefCell<Vec<String>>>) {
+        let saved: Saved = Rc::default();
+        let cleaned: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (s, c) = (saved.clone(), cleaned.clone());
+        let save: SaveState = Box::new(move |k, v| s.borrow_mut().push((k.into(), v)));
+        let mut host = install_tests::inert_host();
+        host.cleanup = Box::new(move |v| c.borrow_mut().push(v));
+        let state = agent_start_core::pyjson::loads(state).unwrap();
+        let u = UpdateCtl::with(&state, available, save, Box::new(|_, _| false), host);
+        (u, saved, cleaned)
+    }
+
+    fn pending(version: &str, at: &str) -> String {
+        let entry = format!(r#"{{"version": {version}, "from": "1.0.0", "at": {at}, "log": "x"}}"#);
+        format!(r#"{{"update_check": false, "update_pending": {entry}}}"#)
+    }
+
+    fn cleared(saved: &Saved) -> bool {
+        saved.borrow().iter().filter(|(k, _)| k == "update_pending").collect::<Vec<_>>()
+            == [&("update_pending".to_string(), PyValue::Null)]
+    }
+
+    #[test]
+    fn the_next_start_reports_the_update_once_and_clears_it() {
+        let now = epoch();
+        let (mut u, saved, _) = started(&pending(&format!("\"{VERSION}\""), &now.to_string()), true);
+        u.tick(true);
+        assert_eq!(u.take_start_note(), Some(format!("Updated to {VERSION}")));
+        assert!(cleared(&saved));
+        u.tick(true);
+        assert_eq!(u.take_start_note(), None, "once");
+        assert!(cleared(&saved), "cleared once");
+
+        let (mut u, saved, _) = started(&pending(r#""99.0.0""#, &now.to_string()), true);
+        u.tick(true);
+        assert_eq!(u.take_start_note().as_deref(),
+                   Some("Update to 99.0.0 did not install · Details: updates\\install.log"));
+        assert!(cleared(&saved));
+
+        let week_ago = now - 8.0 * 86400.0;
+        let (mut u, saved, _) = started(&pending(r#""99.0.0""#, &week_ago.to_string()), true);
+        u.tick(true);
+        assert_eq!(u.take_start_note(), None, "older than a week: cleared silently");
+        assert!(cleared(&saved));
+        for bad in [r#""abc""#, r#"{"x": 1}"#, "[1]", "null"] {
+            let (mut u, saved, _) = started(&pending(r#""99.0.0""#, bad), true);
+            u.tick(true);
+            assert_eq!(u.take_start_note(), None, "a damaged 'at' ({bad}): cleared silently");
+            assert!(cleared(&saved), "{bad}");
+        }
+        let (mut u, saved, _) = started(&pending(r#""99.0.0""#, &format!("\"{now}\"")), true);
+        u.tick(true);
+        assert!(u.take_start_note().is_some(), "'at' as text that is a number counts (float(value))");
+        assert!(cleared(&saved));
+
+        for nothing in [r#"{"update_check": false}"#, r#"{"update_check": false, "update_pending": null}"#,
+                        r#"{"update_check": false, "update_pending": "x"}"#] {
+            let (mut u, saved, _) = started(nothing, true);
+            u.tick(true);
+            assert_eq!(u.take_start_note(), None, "{nothing}");
+            assert!(!saved.borrow().iter().any(|(k, _)| k == "update_pending"), "nothing to clear: {nothing}");
+        }
+    }
+
+    #[test]
+    fn old_installers_are_cleaned_once_only_by_an_installed_build_with_the_daily_check_on() {
+        let (mut u, _, cleaned) = started("{}", true);
+        u.tick(true);
+        u.tick(true);
+        assert_eq!(*cleaned.borrow(), [VERSION.to_string()], "once, for this version");
+        let (mut u, _, cleaned) = started("{}", false);
+        u.tick(true);
+        assert!(cleaned.borrow().is_empty(), "a workspace build never touches the updates folder");
+        let (mut u, _, cleaned) = started(r#"{"update_check": false}"#, true);
+        u.tick(true);
+        assert!(cleaned.borrow().is_empty(), "daily check off: no clean-up (update_controller.first_tick)");
     }
 
     #[test]

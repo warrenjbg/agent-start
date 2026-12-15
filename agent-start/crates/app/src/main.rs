@@ -1419,6 +1419,9 @@ fn main() -> Result<(), slint::PlatformError> {
             {
                 let mut u = updates.borrow_mut();
                 ui.set_update_note(u.tick(quiet).into());
+                if let Some(n) = u.take_start_note() {
+                    c.note = Some(n); // the previous run's update: "Updated to X" / "did not install"
+                }
                 ui.set_update_action(
                     match u.action() {
                         update_ctl::UpdateAction::Install => "Install",

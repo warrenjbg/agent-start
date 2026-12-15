@@ -21,9 +21,7 @@ Still open (a user would notice; nothing breaks):
 1. **`autostart::refresh`** exists but is not called at start. The installer keeps the exe name `AgentStart.exe`, so
    the Run value the Python app wrote stays valid; refresh only matters if the folder ever moves.
 2. **No version resource or icon in the exe.** Shortcuts, Apps and the protocol use `app.ico` installed next to it.
-3. **The "Updated to X / did not install" note on the next start** is not ported: `update_pending` is written before
-   Setup starts, but nothing reads it yet. Old downloaded installers are not cleaned up yet either.
-4. **Try once by hand:** an in-app update from an installed Rust build to a newer signed one. The tests use a fake
+3. **Try once by hand:** an in-app update from an installed Rust build to a newer signed one. The tests use a fake
    server and never start a real installer.
 
 ## Build

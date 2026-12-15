@@ -37,6 +37,7 @@ pub(super) fn inert_host() -> InstallHost {
         acquire_singleton: Box::new(|| {}),
         exit_later: Box::new(|_| {}),
         install_dir: None,
+        cleanup: Box::new(|_| {}),
     }
 }
 
@@ -233,6 +234,7 @@ fn rig(available: bool, keys: Vec<[u8; 32]>, spawn_error: Option<&'static str>) 
         acquire_singleton: Box::new(move || l3.borrow_mut().push("acquire".into())),
         exit_later: Box::new(move |ms| l4.borrow_mut().push(format!("exit:{ms}"))),
         install_dir: Some(INSTALL_DIR.into()),
+        cleanup: Box::new(|_| {}),
     };
     let save: SaveState = Box::new(move |k, v| {
         let what = if v == PyValue::Null { "null" } else { "set" };
