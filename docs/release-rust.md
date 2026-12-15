@@ -15,12 +15,12 @@ Done in the app (`rust-port`):
 - **`agentstart://`.** A second start hands the link to the running copy, which acts only on its fixed actions
   (game off, resume on, not a game) for the alert that is showing; anything else just opens the window.
 - **`--tray`.** "Start with Windows" starts it hidden in the tray.
+- **`autostart::refresh`** runs at start in an installed build (never in a workspace or test-folder run), as Python's
+  first refresh does: Start with Windows, when on, follows the program if its folder moved.
 
 Still open (a user would notice; nothing breaks):
 
-1. **`autostart::refresh`** exists but is not called at start. The installer keeps the exe name `AgentStart.exe`, so
-   the Run value the Python app wrote stays valid; refresh only matters if the folder ever moves.
-2. **Try once by hand:** an in-app update from an installed Rust build to a newer signed one. The tests use a fake
+1. **Try once by hand:** an in-app update from an installed Rust build to a newer signed one. The tests use a fake
    server and never start a real installer.
 
 ## Build

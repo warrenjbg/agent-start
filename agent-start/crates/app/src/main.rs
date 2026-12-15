@@ -696,6 +696,21 @@ fn review_home() -> bool {
     std::env::var_os("AGENT_START_HOME").is_some_and(|v| !v.is_empty())
 }
 
+/// main._first_refresh: Start with Windows, when on, is pointed at this program again if it moved (autostart::refresh:
+/// only the Run value, never a Task-Manager-disabled entry). Only an installed build, never a review run on a test
+/// data folder (a build run from the workspace must not take the PC's entry over); on a worker thread.
+fn refresh_autostart() {
+    if review_home() || !update_ctl::installed() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("autostart".into()).spawn(|| {
+        use agent_start_system::autostart;
+        if let Some(exe) = autostart::own_exe() {
+            let _ = autostart::refresh(&exe, &autostart::Keys::default());
+        }
+    });
+}
+
 /// Start with Windows as the registry says now: on, and whether the entry starts this program.
 fn autostart_now() -> settings_ctl::AutostartNow {
     use agent_start_system::autostart;
@@ -1858,6 +1873,7 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.window().set_minimized(true);
         }
     }
+    refresh_autostart();
     keep_on_screen_soon(); // the expanded look saved last time may not fit below where Windows put the window
     let res = slint::run_event_loop_until_quit();
     ctl.borrow_mut().final_flush(); // the last minute of serving time and energy into usage.json
