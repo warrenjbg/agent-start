@@ -602,8 +602,13 @@ mod tests {
         let answer = link.read(&Read::ActiveList).unwrap();
         assert!(answer.contains("\"sessions\":[]"));
         assert!(link.connected(), "one connection serves many reads");
-        std::thread::sleep(Duration::from_millis(100));
-        link.keepalive();
+        // the server sends its close after it read our pong: under a loaded test run that can take longer than a
+        // fixed sleep, so keep checking (as the app's idle tick does) until it arrives or 5 s pass
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while link.connected() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            link.keepalive();
+        }
         assert!(!link.connected(), "a close from Hermes ends the connection");
         let req = server.join().unwrap();
         assert!(req.contains("Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.tick-ET_1\r\n"));
