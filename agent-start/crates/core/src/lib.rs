@@ -14,6 +14,7 @@ pub mod folder_flow;
 pub mod fit_watch;
 pub mod game_watch;
 pub mod hermes_alias;
+pub mod hf_download;
 pub mod idle_watch;
 pub mod launcher_bat;
 pub mod load_progress;
