@@ -1763,3 +1763,26 @@ fn hermes_not_found_is_told_once_and_nothing_runs() {
     assert_eq!(pc.toast_titles(), vec!["Hermes not found".to_string()]);
     assert!(pc.hermes_jobs.lock().unwrap().is_empty());
 }
+
+#[test]
+fn the_apps_section_rows_while_off() {
+    let names = |v: &[&str]| super::names_row(v.iter().copied());
+    assert_eq!(names(&["Brave"]), "Brave", "the case as the source gives it");
+    assert_eq!(names(&["Brave", "Discord", "Spotify", "Steam"]), "Brave, Discord +2 more");
+    let apps = vec![app(1, "Cyberpunk2077", r"C:\g.exe"), app(2, "Chat", r"C:\Apps\chat.exe")];
+    let (n, mb) = super::preview_row(&apps, None).unwrap();
+    assert!(n == "Cyberpunk2077, Chat" && (mb - 1800.0).abs() < 0.1);
+    assert_eq!(super::preview_row(&[], None), None, "no apps: no row");
+    // after a turn-off that freed RAM and left an app closed: "Closed last time" with Reopen
+    let (mut c, pc, _h) = ctl(None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")],
+                      vec![record("Editor", r"C:\Apps\editor.exe", None)]);
+    c.set_reopen_after(false);
+    c.toggle();
+    pc.sup().fire_stopped(released(3686.4));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_eq!(c.closed_row(), Some(("Editor · freed 3.6 GB".to_string(), true)));
+    c.reopen_now();
+    pump(&mut c, "reopened", |c| c.reopening == 0);
+    assert_eq!(c.closed_row(), None, "nothing left closed: the row goes");
+}

@@ -502,7 +502,9 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_mem_number("11.4 of 32 GB".into());
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6".into());
-    ui.set_idle_preview("2 apps to close · 4.1 GB · Google Chrome, Discord".into());
+    // the Apps section: only the preview row
+    ui.set_apps_close_names("Google Chrome, Discord +1 more".into());
+    ui.set_apps_close_gb("4.1 GB".into());
     ui.set_legend_need("Needs about 9.6".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
     // the fit badge under the name while off, in its four words
@@ -515,7 +517,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
     }
     ui.set_fit_badge("".into());
-    ui.set_idle_preview("".into());
+    ui.set_apps_close_names("".into());
     ui.set_legend_need("".into());
     // the engine stopped by itself: the state, the run log's telling lines, Open log, Restart
     ui.set_state_title("Stopped unexpectedly".into());
@@ -525,21 +527,30 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
                     process ended (code 3221225477)".into());
     ui.set_message_link("Open strata-20261216-101500.log".into());
     ui.set_main_label("Restart".into());
-    ui.set_offer("Reopen 2 closed apps".into());
+    ui.set_apps_closed_text("Brave, Discord".into());
+    ui.set_apps_can_reopen(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-crashed-{t}.bmp")));
-    ui.set_offer("".into());
+    ui.set_apps_closed_text("".into());
+    ui.set_apps_can_reopen(false);
     ui.set_message("".into());
     ui.set_message_link("".into());
     ui.set_main_label("".into());
     ui.set_state_title("Off".into());
     ui.set_state_tone(0);
     ui.set_status_detail("· Strata".into());
-    // the apps closed for it that did not come back by themselves: one click
-    ui.set_message("Freed 9.6 GB".into());
-    ui.set_offer("Reopen 3 closed apps".into());
+    // the Apps section: only the reopen row (what the last turn-off closed and freed), then both rows, then a
+    // reopen running (its progress, no button)
+    ui.set_apps_closed_text("Brave · freed 3.6 GB".into());
+    ui.set_apps_can_reopen(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-reopen-{t}.bmp")));
-    ui.set_offer("".into());
-    ui.set_message("".into());
+    ui.set_apps_close_names("Cyberpunk2077".into());
+    ui.set_apps_close_gb("3.6 GB".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-apps-both-{t}.bmp")));
+    ui.set_apps_close_names("".into());
+    ui.set_apps_closed_text("Reopening apps 1/2 · Brave started".into());
+    ui.set_apps_can_reopen(false);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-apps-reopening-{t}.bmp")));
+    ui.set_apps_closed_text("".into());
     // nothing set up yet: the button opens the model picker
     ui.set_state_title("Not set up".into());
     ui.set_model_name("Strata".into());

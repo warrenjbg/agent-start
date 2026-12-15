@@ -239,7 +239,7 @@ pub enum Ev {
     ReopenProgress(String),
     /// the read-only preview while off: what Turn on would offer to close, what the engine needs (MB), and how
     /// much the apps that could close hold (MB; None: no scan)
-    Preview(Option<String>, Option<f64>, Option<f64>),
+    Preview(Option<String>, Option<f64>, Option<f64>, Option<(String, f64)>),
     /// one Hermes alias update finished: (the model it was for, its result)
     Alias(String, agent_start_core::hermes_alias::AliasResult),
     /// one update of Hermes' default model finished: (the model it was for, its result)
@@ -305,6 +305,28 @@ const PREVIEW_S: f64 = 30.0;
 
 /// app_workers.format_preview: "2 apps to close · 4.1 GB · Chrome, Discord" (the apps the RAM plan would tick, else
 /// all that could close), the names cut to one line with "+2 more".
+/// The Apps section's "To close at start" row: the apps Turn on would close (the RAM plan's ticks, else all that
+/// could close) as "Chrome, Discord +2 more" (names as the scan gives them) and their RAM in MB. None: nothing.
+pub fn preview_row(apps: &[App], plan: Option<&RamPlan>) -> Option<(String, f64)> {
+    let ticked: Vec<&App> = match plan {
+        Some(p) => apps.iter().filter(|a| p.preticked_pids.contains(&i64::from(a.pid))).collect(),
+        None => apps.iter().filter(|a| a.preselect).collect(),
+    };
+    let pool: Vec<&App> = if ticked.is_empty() { apps.iter().collect() } else { ticked };
+    if pool.is_empty() {
+        return None;
+    }
+    Some((names_row(pool.iter().map(|a| a.name.as_str())), pool.iter().map(|a| a.ram_mb).sum()))
+}
+
+/// "Brave" / "Brave, Discord" / "Brave, Discord +3 more": two names at most, each short, case kept.
+pub fn names_row<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let all: Vec<&str> = names.collect();
+    let shown: Vec<String> = all.iter().take(2).map(|n| agent_start_core::text_util::short(n, 20)).collect();
+    let more = if all.len() > 2 { format!(" +{} more", all.len() - 2) } else { String::new() };
+    format!("{}{more}", shown.join(", "))
+}
+
 pub fn format_preview(apps: &[App], plan: Option<&RamPlan>) -> String {
     if apps.is_empty() {
         return "Nothing to close".into();
@@ -427,6 +449,11 @@ pub struct EngineCtl {
     /// the fit badge: the models' needs as read (one short-lived worker) and what the apps that could close hold
     pub fits: crate::fit_read::FitCache,
     pub closable_mb: Option<f64>,
+    /// the Apps section while off: what Turn on would close (names, MB), what the last turn-off freed (MB), and the
+    /// reopen's progress line while it runs
+    pub preview_apps: Option<(String, f64)>,
+    pub last_freed_mb: Option<f64>,
+    reopen_progress: Option<String>,
     /// a launcher or program saved in Settings while the engine runs: it applies at the next start (the file name)
     pub applies_next: Option<String>,
     /// while off: what Turn on would close ("2 apps to close · 4.1 GB · Chrome, Discord"), what the engine needs
@@ -628,6 +655,9 @@ impl EngineCtl {
             reply_tokens: None,
             fits: Default::default(),
             closable_mb: None,
+            preview_apps: None,
+            last_freed_mb: None,
+            reopen_progress: None,
             applies_next: None,
             preview: None,
             need_mb: None,
@@ -859,7 +889,8 @@ impl EngineCtl {
             let plan = apps.as_deref().and_then(|a| me.ram_plan(a));
             let need = me.pc.avail_mb().and_then(|a| crate::fit_read::strata_need_now(&me.cfg, a)).map(|n| n.0 * 1024.0);
             let closable = apps.as_ref().map(|a| a.iter().map(|a| a.ram_mb).sum::<f64>());
-            let _ = me.tx.send(Ev::Preview(apps.map(|a| format_preview(&a, plan.as_ref())), need, closable));
+            let row = apps.as_deref().and_then(|a| preview_row(a, plan.as_ref()));
+            let _ = me.tx.send(Ev::Preview(apps.map(|a| format_preview(&a, plan.as_ref())), need, closable, row));
         });
         if spawned.is_err() {
             self.preview_busy = false;
@@ -883,6 +914,23 @@ impl EngineCtl {
             }
             n => format!("Reopen {n} closed apps"),
         })
+    }
+
+    /// The Apps section's "Closed last time" row while off: (text, Reopen button shown). The apps the Reopen offer
+    /// would start ("Brave · freed 3.6 GB"), or the reopen's progress while it runs; None: nothing to say.
+    pub fn closed_row(&self) -> Option<(String, bool)> {
+        if self.ui != Ui::Idle || self.exit_pending {
+            return None;
+        }
+        if self.reopening > 0 {
+            return self.reopen_progress.clone().map(|p| (p, false));
+        }
+        self.reopen_offer()?;
+        let host = self.pc.host();
+        let (auto, manual, _) = classify(&self.records, host.as_ref());
+        let names = names_row(auto.iter().chain(manual.iter()).map(|r| r.name.strip_suffix(".exe").unwrap_or(&r.name)));
+        let freed = self.last_freed_mb.map(|mb| format!(" · freed {:.1} GB", mb / 1024.0)).unwrap_or_default();
+        Some((format!("{names}{freed}"), true))
     }
 
     /// The offer was clicked: exactly these apps start again, games included (the user asked), one per second.
@@ -1520,6 +1568,7 @@ impl EngineCtl {
                 }
                 Ev::Reopened(text, left, token) => {
                     self.reopening = self.reopening.saturating_sub(1);
+                    self.reopen_progress = None;
                     if !text.is_empty() && self.ui == Ui::Idle {
                         self.note = Some(text);
                     }
@@ -1528,13 +1577,15 @@ impl EngineCtl {
                         self.records.extend(left); // the games: one click away (started meanwhile: dropped)
                     }
                 }
-                Ev::Preview(text, need, closable) => {
+                Ev::Preview(text, need, closable, row) => {
                     self.preview_busy = false;
                     (self.preview, self.need_mb) = if self.ui == Ui::Idle { (text, need) } else { (None, None) };
                     self.closable_mb = closable;
+                    self.preview_apps = row.filter(|_| self.ui == Ui::Idle);
                 }
                 Ev::ReopenProgress(text) => {
                     if self.ui == Ui::Idle {
+                        self.reopen_progress = Some(text.clone());
                         self.note = Some(text);
                     }
                 }
@@ -1632,6 +1683,7 @@ impl EngineCtl {
                         self.engine_mb = 0.0;
                         let freed = r.ram_freed_mb / 1024.0;
                         self.note = (r.ram_freed_mb >= 100.0).then(|| format!("Freed {freed:.1} GB"));
+                        self.last_freed_mb = (r.ram_freed_mb >= 100.0).then_some(r.ram_freed_mb);
                         if let Some((write, label)) = switch {
                             // a model switch: the closed apps stay closed, the new model starts (main._switch_start)
                             if self.write_config(&write, &label) {
@@ -1920,6 +1972,7 @@ impl EngineCtl {
         // a start discards the apps kept closed by a game / idle stop (Python: the Reopen offer goes), and a reopen
         // still running stops: the apps it has not started yet would take the memory back from the engine
         self.records.clear();
+        self.last_freed_mb = None;
         self.reopen_stop.store(true, Ordering::SeqCst);
     }
 

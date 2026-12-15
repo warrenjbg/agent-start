@@ -2356,6 +2356,12 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 (String::new(), false)
             };
+            // the Apps section says what was freed and how the reopen goes: not again as a loose line
+            let closed_now = c.closed_row();
+            let message = match &closed_now {
+                Some((text, _)) if !is_error && (message.starts_with("Freed ") || *text == message) => String::new(),
+                _ => message,
+            };
             ui.set_message(message.into());
             // a failed start: its own log opens from the line under it
             let log_name = c.problem_log()
@@ -2367,12 +2373,16 @@ fn main() -> Result<(), slint::PlatformError> {
             let (why, fix) = c.slow_why();
             ui.set_warning_why(why.unwrap_or_default().into());
             ui.set_warning_fix(fix.unwrap_or_default().into());
-            ui.set_offer(c.reopen_offer().unwrap_or_default().into());
+            // the Apps section while off: what Turn on would close, what the last turn-off closed (Reopen)
+            let closed = c.closed_row();
+            ui.set_apps_closed_text(closed.as_ref().map(|r| r.0.clone()).unwrap_or_default().into());
+            ui.set_apps_can_reopen(closed.as_ref().is_some_and(|r| r.1));
             // what Turn on would close (a read-only scan while off), under any note
-            let preview = c.preview.clone().filter(|_| {
+            let close = c.preview_apps.clone().filter(|_| {
                 c.ui == Ui::Idle && c.failed.is_none() && c.crashed.is_none() && c.setup_error.is_none()
             });
-            ui.set_idle_preview(preview.unwrap_or_default().into());
+            ui.set_apps_close_names(close.as_ref().map(|r| r.0.clone()).unwrap_or_default().into());
+            ui.set_apps_close_gb(close.map(|r| format!("{:.1} GB", r.1 / 1024.0)).unwrap_or_default().into());
             ui.set_message_link(log_name.map(|f| format!("Open {f}")).unwrap_or_default().into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
             // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the
