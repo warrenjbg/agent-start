@@ -8,6 +8,7 @@
 mod engine_ctl;
 mod fit_probe;
 mod models_ctl;
+mod panels;
 mod picker_ctl;
 mod settings_ctl;
 #[cfg(test)]
@@ -1160,7 +1161,39 @@ fn main() -> Result<(), slint::PlatformError> {
     // screenshot / review flags: open the app in a given look without clicking
     let args: Vec<String> = std::env::args().collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
-    ui.set_expanded(flag("--expanded"));
+    // the pinned panels and the expanded look, as the Python app saved them (state.json pinned / stats_expanded)
+    let state_path = agent_start_system::engine_sys::data_dir().join("state.json");
+    let saved = agent_start_core::config_store::load_state(&state_path);
+    let pinned = Rc::new(RefCell::new(panels::pinned_of(&saved)));
+    let show_pins = {
+        let weak = ui.as_weak();
+        move |pins: &[String]| {
+            let Some(ui) = weak.upgrade() else { return };
+            let has = |k: &str| pins.iter().any(|p| p == k);
+            ui.set_pin_memory(has("memory"));
+            ui.set_pin_vram(has("vram"));
+            ui.set_pin_decode(has("decode"));
+            ui.set_pin_prompt(has("prompt"));
+        }
+    };
+    show_pins(&pinned.borrow());
+    ui.set_expanded(flag("--expanded") || panels::expanded_of(&saved));
+    ui.on_toggle_pin({
+        let (pinned, path) = (pinned.clone(), state_path.clone());
+        move |key| {
+            let now = panels::toggle(&pinned.borrow(), key.as_str());
+            show_pins(&now);
+            let _ = agent_start_core::config_store::save_state(&path, &[("pinned", panels::to_state(&now))]);
+            *pinned.borrow_mut() = now;
+        }
+    });
+    ui.on_expanded_toggled({
+        let path = state_path.clone();
+        move |on| {
+            let v = agent_start_core::pyjson::PyValue::Bool(on);
+            let _ = agent_start_core::config_store::save_state(&path, &[("stats_expanded", v)]);
+        }
+    });
     ui.set_ram_open(flag("--ram-open"));
     // review only: show the message panel with a long error, to check it wraps (no engine is touched)
     let demo_message = flag("--demo-message");

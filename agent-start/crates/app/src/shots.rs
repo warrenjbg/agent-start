@@ -179,6 +179,39 @@ fn main_window(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     shoot(win, &ui, 420, 300, &dir.join("main-gpu-fit.bmp"));
 }
 
+/// Pinned panels: memory and decode pinned (collapsed), then everything shown (expanded, vram pinned too).
+fn main_pins(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
+    let ui = AppWindow::new().unwrap();
+    ui.set_state_title("Ready".into());
+    ui.set_state_color(slint::Color::from_rgb_u8(0x3e, 0xcf, 0x8e));
+    ui.set_summary("Qwen3-30B-A3B-Q4_K_M".into());
+    ui.set_mem_title("Memory · 32 GB".into());
+    ui.set_mem_engine(0.3);
+    ui.set_mem_apps(0.35);
+    ui.set_legend_engine("Strata ~9.6 GB".into());
+    ui.set_legend_apps("Apps 11.2 GB".into());
+    ui.set_legend_free("Free 11.2 GB".into());
+    ui.set_vram_value("15.6 / 16.0 GB".into());
+    ui.set_vram_line("M 0 60 L 200 40 L 400 30 L 600 20".into());
+    ui.set_vram_area("M 0 60 L 200 40 L 400 30 L 600 20 L 600 100 L 0 100 Z".into());
+    let bars: Vec<f32> = (0..30).map(|i| if i < 18 { 0.0 } else { 0.4 + (i % 4) as f32 * 0.15 }).collect();
+    ui.set_decode(ModelRc::new(VecModel::from(bars.clone())));
+    ui.set_decode_value("41 tok/s".into());
+    ui.set_prompt(ModelRc::new(VecModel::from(bars)));
+    ui.set_prompt_value("880 tok/s".into());
+    ui.set_pin_memory(true);
+    ui.set_pin_decode(true);
+    shoot(win, &ui, 376, 420, &dir.join("main-pinned.bmp"));
+    ui.set_pin_vram(true);
+    ui.set_expanded(true);
+    shoot(win, &ui, 376, 560, &dir.join("main-pinned-expanded.bmp"));
+    ui.set_pin_memory(false);
+    ui.set_pin_vram(false);
+    ui.set_pin_decode(false);
+    ui.set_expanded(false);
+    shoot(win, &ui, 376, 200, &dir.join("main-nothing-pinned.bmp"));
+}
+
 #[test]
 #[ignore]
 fn window_pictures() {
@@ -190,4 +223,5 @@ fn window_pictures() {
     settings(&win, &dir);
     history(&win, &dir);
     main_window(&win, &dir);
+    main_pins(&win, &dir);
 }

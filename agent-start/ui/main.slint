@@ -158,6 +158,191 @@ component StatHeader inherits HorizontalLayout {
     }
 }
 
+component Hair inherits Rectangle {
+    height: 1px;
+    background: Theme.hair;
+}
+
+// a panel's pin (main_view._style_pin): filled while pinned; an outline only while the pointer is on the panel
+component Pin inherits Rectangle {
+    in property <bool> pinned;
+    in property <bool> panel-hover;
+    callback clicked();
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: ta.has-hover ? Theme.raised : transparent;
+    Text {
+        text: root.pinned ? "\u{E842}" : (root.panel-hover || ta.has-hover ? "\u{E718}" : "");
+        font-family: Theme.icon-font;
+        font-size: 10px;
+        color: root.pinned ? Theme.text2 : Theme.muted;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// memory: the calm 3-part bar, its legend and the click-open list of what uses the RAM
+component MemPanel inherits TouchArea {
+    in property <string> mem-title;
+    in property <float> mem-engine;
+    in property <float> mem-apps;
+    in property <string> legend-engine;
+    in property <string> legend-apps;
+    in property <string> legend-free;
+    in property <string> ram-caption;
+    in property <string> ram-total;
+    in property <[RamRow]> ram-rows;
+    in-out property <bool> ram-open;
+    in property <bool> pinned;
+    callback toggle-pin();
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 18px;
+                Text {
+                    x: 0;
+                    width: parent.width;
+                    text: root.mem-title;
+                    color: Theme.text2;
+                    font-size: Theme.fs-body;
+                }
+                // the title row also opens/closes the list (the bar has its own area below)
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.ram-open = !root.ram-open; }
+                }
+            }
+            Text {
+                text: root.ram-open ? Theme.chevron-up : Theme.chevron-down;
+                font-family: Theme.icon-font;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Pin { pinned: root.pinned; panel-hover: root.has-hover; clicked => { root.toggle-pin(); } }
+        }
+        Rectangle {
+            height: 10px;
+            MemBar {
+                width: parent.width;
+                engine: root.mem-engine;
+                apps: root.mem-apps;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.ram-open = !root.ram-open; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            LegendItem { swatch: Theme.accent; label: root.legend-engine; }
+            LegendItem { swatch: Theme.apps; label: root.legend-apps; }
+            LegendItem { outlined: true; label: root.legend-free; }
+        }
+        if root.ram-open: VerticalLayout {
+            spacing: 0px;
+            HorizontalLayout {
+                height: 22px;
+                Text {
+                    text: root.ram-caption;
+                    color: Theme.muted;
+                    font-size: Theme.fs-caption;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.ram-total;
+                    color: Theme.muted;
+                    font-size: Theme.fs-caption;
+                    vertical-alignment: center;
+                }
+            }
+            for r in root.ram-rows: RamLine { item: r; }
+        }
+    }
+}
+
+// VRAM over the last 5 minutes
+component VramPanel inherits TouchArea {
+    in property <string> value;
+    in property <string> line;      // SVG path commands in a 600 x 100 box
+    in property <string> area;
+    in property <bool> pinned;
+    callback toggle-pin();
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 6px;
+            StatHeader { title: "VRAM · 5 min"; value: root.value; horizontal-stretch: 1; }
+            Pin { pinned: root.pinned; panel-hover: root.has-hover; clicked => { root.toggle-pin(); } }
+        }
+        Rectangle {
+            height: self.width / 6;
+            // the path's box is 600 x 100 units: the graph's own wide shape (Slint scales a path evenly)
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 600;
+                viewbox-height: 100;
+                commands: root.area;
+                fill: Theme.accent.with-alpha(0.14);
+            }
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 600;
+                viewbox-height: 100;
+                commands: root.line;
+                stroke: Theme.accent;
+                stroke-width: 2px;
+            }
+        }
+    }
+}
+
+// one bar per finished request (decode or prompt-reading speed), newest last
+component BarsPanel inherits TouchArea {
+    in property <string> title;
+    in property <string> value;
+    in property <[float]> bars;
+    in property <bool> serving;
+    in property <bool> pinned;
+    callback toggle-pin();
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 6px;
+            StatHeader {
+                horizontal-stretch: 1;
+                title: root.title;
+                tag: root.serving ? "live" : "last";
+                value: root.value;
+                value-color: root.serving ? Theme.accent : Theme.text;
+            }
+            Pin { pinned: root.pinned; panel-hover: root.has-hover; clicked => { root.toggle-pin(); } }
+        }
+        box := Rectangle {
+            height: 44px;
+            for v[i] in root.bars: Rectangle {
+                x: i * (box.width / 30);
+                y: box.height - max(2px, box.height * v);
+                width: box.width / 30 - 2px;
+                height: max(2px, box.height * v);
+                border-radius: 2px;
+                background: i == root.bars.length - 1 && root.serving ? Theme.accent : Theme.apps;
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Agent Start";
     background: Theme.bg;
@@ -185,6 +370,15 @@ export component AppWindow inherits Window {
     in property <[RamRow]> ram-rows;
     in-out property <bool> ram-open;
     in-out property <bool> expanded;
+    // pinned panels (state.json "pinned"): always shown; the others only while expanded
+    in property <bool> pin-memory: true;
+    in property <bool> pin-vram;
+    in property <bool> pin-decode;
+    in property <bool> pin-prompt;
+    property <bool> any-pinned: pin-memory || pin-vram || pin-decode || pin-prompt;
+    property <bool> all-pinned: pin-memory && pin-vram && pin-decode && pin-prompt;
+    callback toggle-pin(string);
+    callback expanded-toggled(bool);
     in property <string> vram-value;
     in property <string> vram-line;      // SVG path commands in a 0..100 x 0..100 box
     in property <string> vram-area;
@@ -546,144 +740,70 @@ export component AppWindow inherits Window {
             }
         }
 
-        // memory card
-        Card {
-            VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
-                HorizontalLayout {
-                    Text {
-                        text: root.mem-title;
-                        color: Theme.text2;
-                        font-size: Theme.fs-body;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: root.ram-open ? Theme.chevron-up : Theme.chevron-down;
-                        font-family: Theme.icon-font;
-                        color: Theme.muted;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                }
-                Rectangle {
-                    height: 10px;
-                    MemBar {
-                        width: parent.width;
-                        engine: root.mem-engine;
-                        apps: root.mem-apps;
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.ram-open = !root.ram-open; }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 16px;
-                    alignment: start;
-                    LegendItem { swatch: Theme.accent; label: root.legend-engine; }
-                    LegendItem { swatch: Theme.apps; label: root.legend-apps; }
-                    LegendItem { outlined: true; label: root.legend-free; }
-                }
-                if root.ram-open: VerticalLayout {
-                    spacing: 0px;
-                    HorizontalLayout {
-                        height: 22px;
-                        Text {
-                            text: root.ram-caption;
-                            color: Theme.muted;
-                            font-size: Theme.fs-caption;
-                            font-weight: 600;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: root.ram-total;
-                            color: Theme.muted;
-                            font-size: Theme.fs-caption;
-                            vertical-alignment: center;
-                        }
-                    }
-                    for r in root.ram-rows: RamLine { item: r; }
-                }
-            }
-            TouchArea {
-                // the card's title row also opens/closes the list (the bar has its own area above)
-                y: 0;
-                height: 30px;
-                mouse-cursor: pointer;
-                clicked => { root.ram-open = !root.ram-open; }
-            }
-        }
-
-        // stats card (expanded)
-        if root.expanded: Card {
+        // the pinned panels (always shown), then the others (shown while expanded): main_view._apply_expanded
+        if root.any-pinned: Card {
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;
-                StatHeader { title: "VRAM · 5 min"; value: root.vram-value; }
-                Rectangle {
-                    height: self.width / 6;
-                    // the path's box is 600 x 100 units: the graph's own wide shape (Slint scales a path evenly)
-                    Path {
-                        width: parent.width;
-                        height: parent.height;
-                        viewbox-width: 600;
-                        viewbox-height: 100;
-                        commands: root.vram-area;
-                        fill: Theme.accent.with-alpha(0.14);
-                    }
-                    Path {
-                        width: parent.width;
-                        height: parent.height;
-                        viewbox-width: 600;
-                        viewbox-height: 100;
-                        commands: root.vram-line;
-                        stroke: Theme.accent;
-                        stroke-width: 2px;
-                    }
+                if root.pin-memory: MemPanel {
+                    mem-title: root.mem-title; mem-engine: root.mem-engine; mem-apps: root.mem-apps;
+                    legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
+                    ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
+                    ram-open <=> root.ram-open; pinned: true;
+                    toggle-pin => { root.toggle-pin("memory"); }
                 }
-                Rectangle { height: 1px; background: Theme.hair; }
-                StatHeader {
-                    title: "Decode · per request";
-                    tag: root.serving ? "live" : "last";
-                    value: root.decode-value;
-                    value-color: root.serving ? Theme.accent : Theme.text;
+                if root.pin-vram && root.pin-memory: Hair { }
+                if root.pin-vram: VramPanel {
+                    value: root.vram-value; line: root.vram-line; area: root.vram-area; pinned: true;
+                    toggle-pin => { root.toggle-pin("vram"); }
                 }
-                bars := Rectangle {
-                    height: 44px;
-                    for v[i] in root.decode: Rectangle {
-                        x: i * (bars.width / 30);
-                        y: bars.height - max(2px, bars.height * v);
-                        width: bars.width / 30 - 2px;
-                        height: max(2px, bars.height * v);
-                        border-radius: 2px;
-                        background: i == root.decode.length - 1 && root.serving ? Theme.accent : Theme.apps;
-                    }
+                if root.pin-decode && (root.pin-memory || root.pin-vram): Hair { }
+                if root.pin-decode: BarsPanel {
+                    title: "Decode · per request"; value: root.decode-value; bars: root.decode;
+                    serving: root.serving; pinned: true;
+                    toggle-pin => { root.toggle-pin("decode"); }
                 }
-                Rectangle { height: 1px; background: Theme.hair; }
-                StatHeader {
-                    title: "Prompt · per request";
-                    tag: root.serving ? "live" : "last";
-                    value: root.prompt-value;
-                    value-color: root.serving ? Theme.accent : Theme.text;
+                if root.pin-prompt && (root.pin-memory || root.pin-vram || root.pin-decode): Hair { }
+                if root.pin-prompt: BarsPanel {
+                    title: "Prompt · per request"; value: root.prompt-value; bars: root.prompt;
+                    serving: root.serving; pinned: true;
+                    toggle-pin => { root.toggle-pin("prompt"); }
                 }
-                pbars := Rectangle {
-                    height: 44px;
-                    for v[i] in root.prompt: Rectangle {
-                        x: i * (pbars.width / 30);
-                        y: pbars.height - max(2px, pbars.height * v);
-                        width: pbars.width / 30 - 2px;
-                        height: max(2px, pbars.height * v);
-                        border-radius: 2px;
-                        background: i == root.prompt.length - 1 && root.serving ? Theme.accent : Theme.apps;
-                    }
+            }
+        }
+        if root.expanded && !root.all-pinned: Card {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                if !root.pin-memory: MemPanel {
+                    mem-title: root.mem-title; mem-engine: root.mem-engine; mem-apps: root.mem-apps;
+                    legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
+                    ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
+                    ram-open <=> root.ram-open;
+                    toggle-pin => { root.toggle-pin("memory"); }
+                }
+                if !root.pin-vram && !root.pin-memory: Hair { }
+                if !root.pin-vram: VramPanel {
+                    value: root.vram-value; line: root.vram-line; area: root.vram-area;
+                    toggle-pin => { root.toggle-pin("vram"); }
+                }
+                if !root.pin-decode && (!root.pin-memory || !root.pin-vram): Hair { }
+                if !root.pin-decode: BarsPanel {
+                    title: "Decode · per request"; value: root.decode-value; bars: root.decode;
+                    serving: root.serving;
+                    toggle-pin => { root.toggle-pin("decode"); }
+                }
+                if !root.pin-prompt && (!root.pin-memory || !root.pin-vram || !root.pin-decode): Hair { }
+                if !root.pin-prompt: BarsPanel {
+                    title: "Prompt · per request"; value: root.prompt-value; bars: root.prompt;
+                    serving: root.serving;
+                    toggle-pin => { root.toggle-pin("prompt"); }
                 }
             }
         }
 
-        // expand / collapse
-        Rectangle {
+        // expand / collapse (hidden when every panel is pinned: nothing left to show)
+        if !root.all-pinned: Rectangle {
             height: 22px;
             border-radius: 6px;
             background: more.has-hover ? Theme.card : transparent;
@@ -695,7 +815,10 @@ export component AppWindow inherits Window {
             }
             more := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.expanded = !root.expanded; }
+                clicked => {
+                    root.expanded = !root.expanded;
+                    root.expanded-toggled(root.expanded);
+                }
             }
         }
     }
