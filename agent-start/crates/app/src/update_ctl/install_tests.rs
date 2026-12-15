@@ -244,6 +244,13 @@ fn rig(available: bool, keys: Vec<[u8; 32]>, spawn_error: Option<&'static str>) 
     Rig { u, log, argv, downloads, dir, srv }
 }
 
+/// The rig's temporary download folder goes with it.
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 impl Rig {
     /// Serve release `version` (listing and installer); the installer's listed digest is `sha` (None: the real one).
     fn serve(&self, version: &str, body: &[u8], sha: Option<&str>, chunk: usize, sleep_ms: u64) {
