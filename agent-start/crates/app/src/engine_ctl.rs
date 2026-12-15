@@ -1672,6 +1672,16 @@ impl EngineCtl {
         }
     }
 
+    /// Windows signs out or shuts down (main_tray._end_session_save): what was collected is booked and usage.json
+    /// saved now; serving goes on being counted (a cancelled sign-out loses nothing). state.json needs nothing here:
+    /// every choice is written when it is made.
+    pub fn session_save(&mut self) {
+        self.flush_served();
+        if let Some(u) = self.usage.as_mut() {
+            u.flush();
+        }
+    }
+
     /// The app is closing: the last minute of serving time and energy.
     pub fn final_flush(&mut self) {
         self.usage_idle();

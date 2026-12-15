@@ -1105,6 +1105,68 @@ fn open_history(slot: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {
     *slot.borrow_mut() = Some((w, range));
 }
 
+/// Keep the main window on the screen once its new size is in place (main_view._keep_on_screen): after it grew
+/// (expanded, the RAM list opened, a pin moved a panel) or was shown again.
+fn keep_on_screen_soon() {
+    Timer::single_shot(Duration::from_millis(150), || {
+        if let Some(h) = agent_start_system::singleton::own_window("Agent Start") {
+            agent_start_system::session::keep_on_screen(h);
+        }
+    });
+}
+
+/// What the hidden session window asks of the UI thread.
+enum SessionReq {
+    /// save now; then answer (the window waits END_SESSION_WAIT_S at most). final: then exit quietly.
+    EndSession(bool, mpsc::Sender<()>),
+    Event(agent_start_system::session::SessionEvent),
+}
+
+/// main_tray.END_SESSION_WAIT_S: the session window waits this long for the save.
+const END_SESSION_WAIT_S: f64 = 3.0;
+
+/// tray.READD_INTERVAL_S / READD_TIMEOUT_S / READD_SLOW_INTERVAL_S: after Explorer came back, the icon is checked
+/// and asked to re-add itself every second for a minute; then the window is shown, and it is tried every 30 s.
+const READD_INTERVAL_S: f64 = 1.0;
+const READD_TIMEOUT_S: f64 = 60.0;
+const READD_SLOW_INTERVAL_S: f64 = 30.0;
+
+/// The tray icon's way back after Explorer restarted (tray-icon re-adds once on TaskbarCreated; this retries while
+/// Explorer is still starting, as tray.py does).
+#[derive(Default)]
+struct Readd {
+    /// (when it started, the next check)
+    run: Option<(Instant, Instant)>,
+    lost_reported: bool,
+}
+
+impl Readd {
+    fn start(&mut self, now: Instant, first_check_s: f64) {
+        self.run = Some((now, now + Duration::from_secs_f64(first_check_s)));
+        self.lost_reported = false;
+    }
+
+    /// One check: `present` = the icon is in the shell now. (re-add now, report the icon lost now)
+    fn step(&mut self, now: Instant, present: bool) -> (bool, bool) {
+        let Some((t0, next)) = self.run else { return (false, false) };
+        if now < next {
+            return (false, false);
+        }
+        if present {
+            self.run = None;
+            return (false, false);
+        }
+        let past = now.duration_since(t0).as_secs_f64() >= READD_TIMEOUT_S;
+        let lost = past && !self.lost_reported;
+        if lost {
+            self.lost_reported = true;
+        }
+        let wait = if past { READD_SLOW_INTERVAL_S } else { READD_INTERVAL_S };
+        self.run = Some((t0, now + Duration::from_secs_f64(wait)));
+        (true, lost)
+    }
+}
+
 /// A model picked in the tray's "Switch model": checked against the list as it is now, then the picker's switch
 /// path (off: saved; serving: a safe stop, then the new model starts). A refusal goes to the window's note.
 fn tray_model_pick(ctl: &Rc<RefCell<EngineCtl>>, now: &tray_models::TrayModels, key: &str) {
@@ -1184,10 +1246,12 @@ fn main() -> Result<(), slint::PlatformError> {
         move |key| {
             let now = panels::toggle(&pinned.borrow(), key.as_str());
             show_pins(&now);
+            keep_on_screen_soon(); // a pin can move a panel into the always-shown card
             let _ = agent_start_core::config_store::save_state(&path, &[("pinned", panels::to_state(&now))]);
             *pinned.borrow_mut() = now;
         }
     });
+    ui.on_layout_changed(keep_on_screen_soon);
     ui.on_expanded_toggled({
         let path = state_path.clone();
         move |on| {
@@ -1261,6 +1325,23 @@ fn main() -> Result<(), slint::PlatformError> {
                 &state,
                 &[("tray_enabled", agent_start_core::pyjson::PyValue::Bool(on))],
             );
+        })
+    };
+    // the hidden session window: sign-out / shutdown saves, a close request, Explorer coming back
+    let (session_tx, session_rx) = mpsc::channel::<SessionReq>();
+    let _session = {
+        use agent_start_system::session::{Hooks, start};
+        let (etx, stx) = (Mutex::new(session_tx.clone()), Mutex::new(session_tx));
+        start(Hooks {
+            event: Box::new(move |e| {
+                let _ = etx.lock().unwrap().send(SessionReq::Event(e));
+            }),
+            end_session: Box::new(move |final_| {
+                let (done_tx, done_rx) = mpsc::channel();
+                let _ = stx.lock().unwrap().send(SessionReq::EndSession(final_, done_tx));
+                // Windows ends the process soon after this returns: wait for the save, but not for ever
+                let _ = done_rx.recv_timeout(Duration::from_secs_f64(END_SESSION_WAIT_S));
+            }),
         })
     };
     let installing = ctl.borrow().update_installing.clone();
@@ -1363,11 +1444,48 @@ fn main() -> Result<(), slint::PlatformError> {
         let (open_id, toggle_id, quit_id) = (open_item.id().clone(), toggle_item.id().clone(), quit_item.id().clone());
         let toggle = toggle.clone();
         let (tray_pick, tray_state, ctl_t) = (tray_pick.clone(), tray_state.clone(), ctl.clone());
+        let (tray_r, tray_on_r) = (tray.clone(), tray_on.clone());
+        let mut readd = Readd::default();
+        if tray_on.get() {
+            readd.start(Instant::now(), 5.0); // not in the shell 5 s after the start (Explorer not up at login)?
+        }
         tray_timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+            while let Ok(req) = session_rx.try_recv() {
+                use agent_start_system::session::SessionEvent;
+                match req {
+                    SessionReq::EndSession(final_, done) => {
+                        let mut c = ctl_t.borrow_mut();
+                        c.session_save(); // usage history; nothing is asked, nothing stopped
+                        let _ = done.send(());
+                        // final: exit quietly (Windows ends the engine itself) - not while the user chooses apps or
+                        // an update installs (the session end takes the app down anyway)
+                        if final_ && c.sweep.is_none() && !c.update_installing.get() {
+                            let _ = slint::quit_event_loop();
+                        }
+                    }
+                    SessionReq::Event(SessionEvent::Close) => {
+                        let _ = slint::quit_event_loop();
+                    }
+                    SessionReq::Event(SessionEvent::TaskbarCreated) => readd.start(Instant::now(), READD_INTERVAL_S),
+                }
+            }
+            if let Some(t) = tray_r.as_ref().as_ref()
+                && tray_on_r.get()
+            {
+                let (again, lost) = readd.step(Instant::now(), t.rect().is_some());
+                if again {
+                    agent_start_system::session::readd_tray_icon(t.window_handle() as isize);
+                }
+                if lost && let Some(ui) = weak.upgrade() {
+                    let _ = ui.show(); // the tray is no way back to a hidden window now
+                    ui.window().set_minimized(false);
+                }
+            }
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if ev.id == open_id {
                     if let Some(ui) = weak.upgrade() {
                         let _ = ui.show();
+                        keep_on_screen_soon(); // a monitor may have gone while the window was hidden
                     }
                 } else if ev.id == toggle_id {
                     toggle();
@@ -1386,6 +1504,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     && let Some(ui) = weak.upgrade()
                 {
                     let _ = ui.show();
+                    keep_on_screen_soon();
                 }
             }
         });
@@ -1419,6 +1538,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.window().set_minimized(false); // a second start finds the window minimised: it comes back
                 let _ = ui.show(); // the controller asked for the window (an old toast's button, a question)
                 agent_start_system::singleton::bring_forward("Agent Start");
+                keep_on_screen_soon();
             }
             *engine_mb_shared.lock().unwrap() = c.engine_mb;
             let name = c.name.clone();
@@ -1619,7 +1739,31 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.window().set_minimized(true);
         }
     }
+    keep_on_screen_soon(); // the expanded look saved last time may not fit below where Windows put the window
     let res = slint::run_event_loop_until_quit();
     ctl.borrow_mut().final_flush(); // the last minute of serving time and energy into usage.json
     res
+}
+
+#[cfg(test)]
+mod readd_tests {
+    use super::*;
+
+    #[test]
+    fn the_icon_is_re_added_until_it_is_there_then_reported_lost() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut r = Readd::default();
+        assert_eq!(r.step(at(0.0), false), (false, false), "nothing runs before a TaskbarCreated");
+        r.start(t0, READD_INTERVAL_S);
+        assert_eq!(r.step(at(0.5), false), (false, false), "not before the first check");
+        assert_eq!(r.step(at(1.0), false), (true, false), "missing: re-add");
+        assert_eq!(r.step(at(1.5), false), (false, false), "once a second");
+        assert_eq!(r.step(at(2.0), true), (false, false), "there: done");
+        assert_eq!(r.step(at(9.0), false), (false, false), "and nothing after");
+        r.start(t0, READD_INTERVAL_S);
+        assert_eq!(r.step(at(60.0), false), (true, true), "a minute without: reported lost, once");
+        assert_eq!(r.step(at(61.0), false), (false, false), "then every 30 s");
+        assert_eq!(r.step(at(90.0), false), (true, false));
+    }
 }

@@ -379,6 +379,10 @@ export component AppWindow inherits Window {
     property <bool> all-pinned: pin-memory && pin-vram && pin-decode && pin-prompt;
     callback toggle-pin(string);
     callback expanded-toggled(bool);
+    // the window grew (or may have): main.rs keeps it on the screen
+    callback layout-changed();
+    changed expanded => { root.layout-changed(); }
+    changed ram-open => { root.layout-changed(); }
     in property <string> vram-value;
     in property <string> vram-line;      // SVG path commands in a 0..100 x 0..100 box
     in property <string> vram-area;

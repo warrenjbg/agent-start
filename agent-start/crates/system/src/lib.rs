@@ -14,6 +14,7 @@ pub mod host;
 pub mod nvml;
 pub mod proc_table;
 pub mod scan;
+pub mod session;
 pub mod singleton;
 pub mod sweep;
 pub mod toasts;
