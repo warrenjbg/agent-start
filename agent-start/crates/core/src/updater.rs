@@ -298,6 +298,12 @@ pub fn expected_asset_url(policy: &Policy, tag: &str, asset_name: &str) -> Optio
     Some(format!("{}/{}/releases/download/{tag}/{asset_name}", policy.download_base, policy.repo))
 }
 
+/// Lower-case hex SHA-256 of `data` (the form a release listing's "sha256:<hex>" digest takes).
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 // ------------------------------------------------------------------------------------------------ names
 
 /// `AgentStart-Setup-<version>.exe` -> the version text.
@@ -617,6 +623,12 @@ mod tests {
 
     fn hexv(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn sha256_hex_known_digests() {
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     fn strs(v: &Value) -> Vec<String> {
