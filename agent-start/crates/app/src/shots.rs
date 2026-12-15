@@ -183,6 +183,20 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ])));
     ui.set_note(agent_start_core::history_view::NOTE.into());
     shoot(win, &ui, 744, 640, &dir.join("history.bmp"));
+    // a bar under the pointer: its day in the caption's place, the other bars dimmed
+    let caps: Vec<String> = (0..30).map(|i| format!("Day {i}: {} tokens out", 1000 + i)).collect();
+    ui.set_captions(ModelRc::new(VecModel::from(caps.into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    win.set_size(slint::PhysicalSize::new(744, 640));
+    ui.show().unwrap();
+    let pos = slint::LogicalPosition::new(300.0, 120.0);
+    win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: pos });
+    let mut buf = vec![Rgb565Pixel(0); 744 * 640];
+    win.request_redraw();
+    win.draw_if_needed(|r| {
+        r.render(&mut buf, 744);
+    });
+    std::fs::write(dir.join("history-hover.bmp"), bmp(&buf, 744, 640)).unwrap();
+    ui.hide().unwrap();
 }
 
 /// The main window serving, with the live GPU-fit check's amber line.

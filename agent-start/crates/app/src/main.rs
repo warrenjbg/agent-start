@@ -1161,6 +1161,7 @@ fn draw_history(w: &HistoryWindow, range_index: usize, ctl: &EngineCtl) {
     w.set_range_index(range_index as i32);
     w.set_bars(ModelRc::new(VecModel::from(bars)));
     w.set_axis(strings(v.axis.to_vec()));
+    w.set_captions(strings(hv::hover_captions(&v, &today)));
     w.set_columns(strings(hv::COLUMNS.iter().map(|c| c.to_string()).collect()));
     w.set_total_label(v.total_label.into());
     w.set_total(strings(v.total.to_vec()));

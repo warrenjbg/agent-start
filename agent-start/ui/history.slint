@@ -59,6 +59,7 @@ export component HistoryWindow inherits Window {
     in property <int> range-index: 1;
     in property <[float]> bars;            // 0..1, oldest first
     in property <[string]> axis;           // left, caption, right
+    in property <[string]> captions;       // per bar, shown in the caption's place while it is hovered
     in property <[string]> columns;
     in property <string> total-label;
     in property <[string]> total;
@@ -82,31 +83,38 @@ export component HistoryWindow inherits Window {
         }
         chart := Rectangle {
             height: 88px;
+            // the bar under the pointer (history_dialog._chart_motion): -1 when none
+            property <int> hover: hover-area.has-hover && root.captions.length > 0 && root.bars.length > 0
+                ? floor(hover-area.mouse-x / (self.width / root.bars.length)) : -1;
+            hover-area := TouchArea { }
             for b[i] in root.bars: Rectangle {
                 x: i * (chart.width / max(1, root.bars.length));
                 width: max(1px, chart.width / max(1, root.bars.length) - 2px);
                 height: max(b > 0 ? 2px : 0px, b * (chart.height - 1px));
                 y: chart.height - 1px - self.height;
                 border-radius: 2px;
-                background: Theme.accent;
+                background: chart.hover >= 0 && chart.hover != i ? Theme.accent.with-alpha(0.35) : Theme.accent;
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.hair; }
         }
-        HorizontalLayout {
-            Text { text: root.axis[0]; color: Theme.muted; font-size: Theme.fs-caption; horizontal-stretch: 1; }
+        // the line under the chart: placed, not laid out, so the hovered day's caption never resizes the window
+        Rectangle {
+            height: 16px;
             Text {
-                text: root.axis[1];
+                x: 0; width: parent.width; height: parent.height;
+                text: root.axis[0]; color: Theme.muted; font-size: Theme.fs-caption;
+            }
+            Text {
+                x: 0; width: parent.width; height: parent.height;
+                text: chart.hover >= 0 && chart.hover < root.captions.length ? root.captions[chart.hover]
+                    : root.axis[1];
                 color: Theme.text2;
                 font-size: Theme.fs-caption;
                 horizontal-alignment: center;
-                horizontal-stretch: 1;
             }
             Text {
-                text: root.axis[2];
-                color: Theme.muted;
-                font-size: Theme.fs-caption;
-                horizontal-alignment: right;
-                horizontal-stretch: 1;
+                x: 0; width: parent.width; height: parent.height;
+                text: root.axis[2]; color: Theme.muted; font-size: Theme.fs-caption; horizontal-alignment: right;
             }
         }
         Cells {

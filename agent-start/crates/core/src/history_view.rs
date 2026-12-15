@@ -166,6 +166,22 @@ pub struct View {
     pub axis: [String; 3],
 }
 
+/// history_dialog._show_axis: the caption under the chart while bar `i` is hovered ("Mon 8 Dec: 12.3K tokens out",
+/// "Today: no requests"); one per bar, oldest first. Empty without data (nothing to hover).
+pub fn hover_captions(v: &View, today: &str) -> Vec<String> {
+    if !v.has_data {
+        return Vec::new();
+    }
+    let t = parse_day(today).unwrap_or(0);
+    v.bars
+        .iter()
+        .map(|(d, val)| {
+            let what = if *val != 0.0 { format!("{} tokens out", fmt_count(*val)) } else { "no requests".into() };
+            format!("{}: {what}", fmt_day(*d, t))
+        })
+        .collect()
+}
+
 /// Read the history once for one range (build_view).
 pub fn build_view(h: &History, range: Option<i64>, today: &str) -> View {
     let t = parse_day(today).unwrap_or(0);
@@ -230,6 +246,19 @@ pub fn build_view(h: &History, range: Option<i64>, today: &str) -> View {
 mod tests {
     use super::*;
     use crate::golden;
+
+    #[test]
+    fn hover_captions_name_the_day_and_its_tokens() {
+        let today = "2026-12-15";
+        let t = parse_day(today).unwrap();
+        let mut v = build_view(&History::default(), Some(7), today);
+        v.bars = vec![(t - 1, 12345.0), (t, 0.0)];
+        assert!(hover_captions(&v, today).is_empty(), "no data: nothing to hover");
+        v.has_data = true;
+        let c = hover_captions(&v, today);
+        assert_eq!(c[0], format!("{}: {} tokens out", fmt_day(t - 1, t), fmt_count(12345.0)));
+        assert_eq!(c[1], format!("{}: no requests", fmt_day(t, t)));
+    }
 
     #[test]
     fn golden_formatters() {
