@@ -56,9 +56,9 @@ Type: Segoe UI Variable (fallback Segoe UI), tabular numerals for every changing
 
 | Role | Size | Weight |
 |---|---|---|
-| model name, page titles | 15 px | 600 (semibold) |
-| numbers | 14 px | 400 |
-| body / buttons | 13 px | 400 (buttons 600) |
+| model name, page titles | 14 px | 600 (semibold) |
+| numbers | 13 px | 400 |
+| body / buttons | 12 px | 400 (buttons 600) |
 | labels, legends, status line, second lines | 12 px | 400 |
 | nav labels | 11 px | 400 (active 600) |
 
@@ -107,7 +107,7 @@ area at least 28 px. Saved in `state.json` `pinned` (same field and values as to
 
 Same tokens and rules. Lists are rows with dividers, not cards: name on one line, a quieter second line, a small muted
 badge for "in use" / "current". No dense run-on lines: a second line holds two or three facts at most. Sub-pages
-open in place with a back chevron and the page title (15 px semibold); a click on the bottom bar returns to a view's
+open in place with a back chevron and the page title (14 px semibold); a click on the bottom bar returns to a view's
 first page.
 
 **Models.** Header line: folder name · count · total size (Strata: "Strata · N launchers"), "Download" at the right
