@@ -2159,8 +2159,15 @@ fn main() -> Result<(), slint::PlatformError> {
         let updates = updates.clone();
         let settings = settings.clone();
         let models = models.clone();
+        let mut tray_trim = TrayTrim::default();
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            // closed to the tray (or minimised): the window's pages go back to Windows once it has been out of
+            // sight a moment, and again now and then while it stays hidden (the tick touches a few); they come back
+            // from the standby list when the window is shown again
+            if tray_trim.step(Instant::now(), ui.window().is_visible() && !ui.window().is_minimized()) {
+                agent_start_system::trim_own_working_set();
+            }
             // the Models view on screen follows the engine (its state, an engine switch) once a second
             if ui.get_view() == 1
                 && let Some((mc, _)) = models.borrow().as_ref()
@@ -2605,6 +2612,54 @@ fn main() -> Result<(), slint::PlatformError> {
     let res = slint::run_event_loop_until_quit();
     ctl.borrow_mut().final_flush(); // the last minute of serving time and energy into usage.json
     res
+}
+
+/// When to hand the hidden window's pages back (smaller in the tray): TRIM_AFTER_S after it went out of sight,
+/// then every TRIM_EVERY_S while it stays hidden; never while it is on screen.
+#[derive(Default)]
+struct TrayTrim {
+    hidden_since: Option<Instant>,
+    trimmed_at: Option<Instant>,
+}
+
+const TRIM_AFTER_S: f64 = 1.5;
+const TRIM_EVERY_S: f64 = 120.0;
+
+impl TrayTrim {
+    fn step(&mut self, now: Instant, shown: bool) -> bool {
+        if shown {
+            *self = Self::default();
+            return false;
+        }
+        let since = *self.hidden_since.get_or_insert(now);
+        if (now - since).as_secs_f64() < TRIM_AFTER_S {
+            return false;
+        }
+        let due = self.trimmed_at.is_none_or(|t| (now - t).as_secs_f64() >= TRIM_EVERY_S);
+        if due {
+            self.trimmed_at = Some(now);
+        }
+        due
+    }
+}
+
+#[cfg(test)]
+mod tray_trim_tests {
+    use super::*;
+
+    #[test]
+    fn the_hidden_window_is_trimmed_after_a_moment_then_now_and_then() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut t = TrayTrim::default();
+        assert!(!t.step(at(0.0), true), "on screen: never");
+        assert!(!t.step(at(1.0), false), "just hidden: not yet");
+        assert!(t.step(at(3.0), false), "a moment later: once");
+        assert!(!t.step(at(4.0), false) && !t.step(at(100.0), false));
+        assert!(t.step(at(124.0), false), "again while hidden");
+        assert!(!t.step(at(125.0), true), "shown again");
+        assert!(!t.step(at(126.0), false) && t.step(at(128.0), false), "hidden again: a fresh moment");
+    }
 }
 
 #[cfg(test)]
