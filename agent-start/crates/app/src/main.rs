@@ -15,7 +15,7 @@ mod shots;
 mod update_ctl;
 mod watchers;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -589,7 +589,16 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
     *slot.borrow_mut() = Some((w, c, timer));
 }
 
-type SettingsSlot = Rc<RefCell<Option<(SettingsWindow, Rc<RefCell<settings_ctl::SettingsCtl>>)>>>;
+type SettingsSlot = Rc<RefCell<Option<(SettingsWindow, Rc<RefCell<settings_ctl::SettingsCtl>>, Timer)>>>;
+
+/// What Settings reaches outside its own window: the update schedule, the tray icon, the history window.
+#[derive(Clone)]
+struct AppHooks {
+    updates: Rc<RefCell<update_ctl::UpdateCtl>>,
+    tray_on: Rc<Cell<bool>>,
+    set_tray: Rc<dyn Fn(bool)>,
+    open_history: Rc<dyn Fn()>,
+}
 
 /// A run on a throwaway data folder (AGENT_START_HOME): the PC's real Start with Windows entry is not changed.
 fn review_home() -> bool {
@@ -612,7 +621,7 @@ fn strings(v: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
 }
 
-fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl) {
+fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl, hooks: &AppHooks) {
     let b = ctl.behaviour();
     let rows: Vec<ChoiceRow> = settings_ctl::behaviour_rows(&b)
         .into_iter()
@@ -646,6 +655,57 @@ fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &Engine
     w.set_models_folder(c.models_folder.clone().into());
     w.set_message(c.message.clone().into());
     w.set_message_error(c.error);
+    w.set_browsing(c.browse.is_some());
+    w.set_running_open(c.running.is_some());
+    w.set_running_busy(c.running_job.is_some());
+    w.set_running(strings(c.running.clone().unwrap_or_default()));
+    w.set_tray(hooks.tray_on.get());
+    let u = hooks.updates.borrow();
+    w.set_updates_daily(u.daily());
+    w.set_updates_available(u.available());
+    w.set_checking(u.checking());
+    w.set_update_text(u.manual_text.clone().into());
+    w.set_version(format!("v{}", update_ctl::VERSION).into());
+    w.set_data_folder(agent_start_system::engine_sys::data_dir().display().to_string().into());
+    let api = ctl.cfg().get("endpoint_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    w.set_api_url(api.into());
+}
+
+/// A path the user typed and saved, or chose with Browse…: checked, then written (config.json, or state.json for
+/// the models folder).
+fn save_path(
+    which: settings_ctl::Browse,
+    path: &str,
+    ctl: &Rc<RefCell<EngineCtl>>,
+    cc: &Rc<RefCell<settings_ctl::SettingsCtl>>,
+) {
+    use settings_ctl::Browse;
+    let engine = cc.borrow().engine_id.clone();
+    match which {
+        Browse::Launcher => {
+            let write = cc.borrow_mut().set_launcher(path, &agent_start_system::launchers::read_launcher);
+            if let Some(write) = write {
+                settings_write(ctl, cc, write, Some(engine));
+            }
+        }
+        Browse::Program => {
+            let write = cc.borrow_mut().set_program(path, &|p| std::path::Path::new(p).is_file());
+            if let Some(write) = write {
+                settings_write(ctl, cc, write, Some(engine));
+            }
+        }
+        Browse::ModelsFolder => {
+            let value = cc.borrow_mut().set_models_folder(path, &|p| std::path::Path::new(p).is_dir());
+            if let Some(v) = value {
+                let state = agent_start_system::engine_sys::data_dir().join("state.json");
+                let key = settings_ctl::MODELS_FOLDER_KEY;
+                if let Err(e) = agent_start_core::config_store::save_state(&state, &[(key, v)]) {
+                    let mut c = cc.borrow_mut();
+                    (c.message, c.error) = (format!("Save failed: {e}"), true);
+                }
+            }
+        }
+    }
 }
 
 enum SaveErr {
@@ -689,7 +749,7 @@ fn settings_write(
 }
 
 /// "Settings…": the choices the Rust app acts on. Read again at every open.
-fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>) {
+fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppHooks) {
     let home = agent_start_system::engine_sys::data_dir();
     let load = {
         let home = home.clone();
@@ -701,22 +761,139 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>) {
             settings_ctl::SettingsCtl::load(&cfg, &state, folder, autostart_now())
         }
     };
-    if let Some((w, c)) = slot.borrow().as_ref() {
+    if let Some((w, c, _)) = slot.borrow().as_ref() {
         *c.borrow_mut() = load();
-        draw_settings(w, &c.borrow(), &ctl.borrow());
+        hooks.updates.borrow_mut().manual_text.clear();
+        draw_settings(w, &c.borrow(), &ctl.borrow(), hooks);
         let _ = w.show();
         return;
     }
     let Ok(w) = SettingsWindow::new() else { return };
     let c = Rc::new(RefCell::new(load()));
     let redraw = {
-        let (ww, cc, ctl) = (w.as_weak(), c.clone(), ctl.clone());
+        let (ww, cc, ctl, hooks) = (w.as_weak(), c.clone(), ctl.clone(), hooks.clone());
         move || {
             if let Some(w) = ww.upgrade() {
-                draw_settings(&w, &cc.borrow(), &ctl.borrow());
+                draw_settings(&w, &cc.borrow(), &ctl.borrow(), &hooks);
             }
         }
     };
+    // Browse… (Windows' own dialog, on a thread of its own) and "Add a running app" (a read-only scan on a worker)
+    macro_rules! browse_cb {
+        ($set:ident, $which:expr) => {{
+            let (cc, rd) = (c.clone(), redraw.clone());
+            w.$set(move || {
+                let mut c = cc.borrow_mut();
+                if c.browse.is_none() {
+                    let (title, kind, start) = $which.dialog(&c);
+                    c.browse = Some(($which, agent_start_system::file_dialog::pick(title, kind, start)));
+                }
+                drop(c);
+                rd();
+            });
+        }};
+    }
+    browse_cb!(on_browse_launcher, settings_ctl::Browse::Launcher);
+    browse_cb!(on_browse_program, settings_ctl::Browse::Program);
+    browse_cb!(on_browse_models, settings_ctl::Browse::ModelsFolder);
+    {
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_show_running(move || {
+            let job = ctl.borrow().running_apps_job();
+            let (tx, rx) = mpsc::channel();
+            let spawned = std::thread::Builder::new().name("running-apps".into()).spawn(move || {
+                let _ = tx.send(job());
+            });
+            let mut c = cc.borrow_mut();
+            c.running = Some(Vec::new());
+            c.running_job = spawned.is_ok().then_some(rx);
+            drop(c);
+            rd();
+        });
+    }
+    {
+        let (cc, rd) = (c.clone(), redraw.clone());
+        w.on_hide_running(move || {
+            let mut c = cc.borrow_mut();
+            (c.running, c.running_job) = (None, None);
+            drop(c);
+            rd();
+        });
+    }
+    {
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_protect_running(move |i| {
+            let write = cc.borrow_mut().protect_running(i.max(0) as usize);
+            if let Some(write) = write {
+                settings_write(&ctl, &cc, write, None);
+            }
+            rd();
+        });
+    }
+    {
+        let (hooks, rd) = (hooks.clone(), redraw.clone());
+        w.on_tray_toggled(move |on| {
+            (hooks.set_tray)(on);
+            rd();
+        });
+    }
+    {
+        let (hooks, rd) = (hooks.clone(), redraw.clone());
+        w.on_updates_toggled(move |on| {
+            hooks.updates.borrow_mut().set_daily(on);
+            rd();
+        });
+    }
+    {
+        let (hooks, rd) = (hooks.clone(), redraw.clone());
+        w.on_check_updates(move || {
+            hooks.updates.borrow_mut().check_now();
+            rd();
+        });
+    }
+    {
+        let hooks = hooks.clone();
+        w.on_open_history(move || (hooks.open_history)());
+    }
+    // the dialog's and the scan's answers, and the update check's, are taken on the UI thread
+    let timer = Timer::default();
+    {
+        let (cc, rd, ctl, hooks) = (c.clone(), redraw.clone(), ctl.clone(), hooks.clone());
+        let mut shown_update = String::new();
+        timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
+            let mut changed = false;
+            let picked = match &cc.borrow().browse {
+                Some((which, rx)) => match rx.try_recv() {
+                    Ok(path) => Some((*which, path)),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => Some((*which, None)),
+                },
+                None => None,
+            };
+            if let Some((which, path)) = picked {
+                cc.borrow_mut().browse = None;
+                if let Some(path) = path {
+                    save_path(which, &path, &ctl, &cc);
+                }
+                changed = true;
+            }
+            let names = cc.borrow().running_job.as_ref().and_then(|rx| rx.try_recv().ok());
+            if let Some(names) = names {
+                let mut c = cc.borrow_mut();
+                c.running = Some(settings_ctl::running_candidates(&names, &c.protected));
+                c.running_job = None;
+                changed = true;
+            }
+            let u = hooks.updates.borrow().manual_text.clone();
+            if u != shown_update {
+                shown_update = u;
+                changed = true;
+            }
+            if changed {
+                rd();
+            }
+        });
+    }
     {
         let (ctl, rd) = (ctl.clone(), redraw.clone());
         w.on_choice(move |row, i| {
@@ -794,46 +971,21 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>) {
     list_cb!(on_remove_protected, remove_protected, i32);
     list_cb!(on_add_not_game, add_not_game, SharedString);
     list_cb!(on_remove_not_game, remove_not_game, i32);
-    {
-        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
-        w.on_save_launcher(move |path| {
-            let write = cc.borrow_mut().set_launcher(&path, &agent_start_system::launchers::read_launcher);
-            if let Some(write) = write {
-                let engine = cc.borrow().engine_id.clone();
-                settings_write(&ctl, &cc, write, Some(engine));
-            }
-            rd();
-        });
+    macro_rules! save_cb {
+        ($set:ident, $which:expr) => {{
+            let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+            w.$set(move |path| {
+                save_path($which, &path, &ctl, &cc);
+                rd();
+            });
+        }};
     }
-    {
-        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
-        w.on_save_program(move |path| {
-            let write = cc.borrow_mut().set_program(&path, &|p| std::path::Path::new(p).is_file());
-            if let Some(write) = write {
-                let engine = cc.borrow().engine_id.clone();
-                settings_write(&ctl, &cc, write, Some(engine));
-            }
-            rd();
-        });
-    }
-    {
-        let (cc, rd, home) = (c.clone(), redraw.clone(), home.clone());
-        w.on_save_models(move |path| {
-            let value = cc.borrow_mut().set_models_folder(&path, &|p| std::path::Path::new(p).is_dir());
-            if let Some(v) = value {
-                let state = home.join("state.json");
-                let key = settings_ctl::MODELS_FOLDER_KEY;
-                if let Err(e) = agent_start_core::config_store::save_state(&state, &[(key, v)]) {
-                    let mut c = cc.borrow_mut();
-                    (c.message, c.error) = (format!("Save failed: {e}"), true);
-                }
-            }
-            rd();
-        });
-    }
+    save_cb!(on_save_launcher, settings_ctl::Browse::Launcher);
+    save_cb!(on_save_program, settings_ctl::Browse::Program);
+    save_cb!(on_save_models, settings_ctl::Browse::ModelsFolder);
     redraw();
     let _ = w.show();
-    *slot.borrow_mut() = Some((w, c));
+    *slot.borrow_mut() = Some((w, c, timer));
 }
 
 /// A Settings callback's argument as the controller takes it (a typed name, or a row index).
@@ -954,8 +1106,39 @@ fn main() -> Result<(), slint::PlatformError> {
         .build()
         .expect("tray icon");
 
-    // closing the window keeps the app in the tray
-    ui.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+    // "Keep running in the tray" (state.json tray_enabled, the Python app's key; on by default): closing the window
+    // keeps the app in the tray; off, the icon is hidden and closing the window exits, as in Python
+    let tray = Rc::new(tray);
+    let tray_on = Rc::new(Cell::new(
+        agent_start_core::config_store::load_state(&agent_start_system::engine_sys::data_dir().join("state.json"))
+            .get("tray_enabled")
+            != Some(&agent_start_core::pyjson::PyValue::Bool(false)),
+    ));
+    if !tray_on.get() {
+        let _ = tray.set_visible(false);
+    }
+    ui.window().on_close_requested({
+        let tray_on = tray_on.clone();
+        move || {
+            if !tray_on.get() {
+                let _ = slint::quit_event_loop();
+            }
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    let set_tray: Rc<dyn Fn(bool)> = {
+        let (tray, tray_on) = (tray.clone(), tray_on.clone());
+        Rc::new(move |on: bool| {
+            tray_on.set(on);
+            let _ = tray.set_visible(on);
+            let state = agent_start_system::engine_sys::data_dir().join("state.json");
+            let _ = agent_start_core::config_store::save_state(
+                &state,
+                &[("tray_enabled", agent_start_core::pyjson::PyValue::Bool(on))],
+            );
+        })
+    };
+    let updates = Rc::new(RefCell::new(update_ctl::UpdateCtl::new()));
 
     let toggle = {
         let ctl = ctl.clone();
@@ -1010,21 +1193,30 @@ fn main() -> Result<(), slint::PlatformError> {
         let (picker, ctl) = (picker.clone(), ctl.clone());
         move || open_picker(&picker, &ctl)
     });
-    let settings: SettingsSlot = Rc::default();
-    ui.on_open_settings({
-        let (settings, ctl) = (settings.clone(), ctl.clone());
-        move || open_settings(&settings, &ctl)
-    });
     let history: HistorySlot = Rc::default();
     ui.on_open_history({
         let (history, ctl) = (history.clone(), ctl.clone());
         move || open_history(&history, &ctl)
     });
+    let hooks = AppHooks {
+        updates: updates.clone(),
+        tray_on: tray_on.clone(),
+        set_tray,
+        open_history: {
+            let (history, ctl) = (history.clone(), ctl.clone());
+            Rc::new(move || open_history(&history, &ctl))
+        },
+    };
+    let settings: SettingsSlot = Rc::default();
+    ui.on_open_settings({
+        let (settings, ctl, hooks) = (settings.clone(), ctl.clone(), hooks.clone());
+        move || open_settings(&settings, &ctl, &hooks)
+    });
     if flag("--open-history") {
         open_history(&history, &ctl); // review: the history without a click
     }
     if flag("--open-settings") {
-        open_settings(&settings, &ctl); // review: Settings without a click
+        open_settings(&settings, &ctl, &hooks); // review: Settings without a click
     }
     if flag("--open-picker") {
         open_picker(&picker, &ctl); // review: the picker without a click
@@ -1064,7 +1256,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ctl = ctl.clone();
         let engine_mb_shared = engine_mb_shared.clone();
         let mut last_scan_ask: Option<Instant> = None;
-        let mut updates = update_ctl::UpdateCtl::new();
+        let updates = updates.clone();
         move || {
             let Some(ui) = weak.upgrade() else { return };
             // ask for a breakdown scan only while the window is on screen, at most every SCAN_S
@@ -1136,7 +1328,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 (String::new(), false)
             };
             ui.set_message(message.into());
-            ui.set_update_note(updates.tick().into());
+            ui.set_update_note(updates.borrow_mut().tick().into());
             ui.set_message_is_error(is_error);
             ui.set_state_title(title.into());
             ui.set_state_color(color);

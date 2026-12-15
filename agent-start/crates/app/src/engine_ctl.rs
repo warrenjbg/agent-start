@@ -888,6 +888,17 @@ impl EngineCtl {
     }
 
     /// Off and nothing in between (the picker may change the engine itself only then).
+    /// Settings' "Add a running app": the apps the detector would offer for closing, with the protected list
+    /// ignored (detector.list_whitelist_candidates), as a job for a worker thread. A read-only scan: nothing is
+    /// closed. Empty when no supervisor is built (no settings).
+    pub fn running_apps_job(&self) -> impl FnOnce() -> Vec<String> + Send + 'static {
+        let mut view = self.worker_view();
+        if let Some(m) = view.cfg.as_object_mut() {
+            m.insert("user_whitelist".into(), serde_json::Value::Array(Vec::new()));
+        }
+        move || view.scan().map(|(apps, _)| apps.into_iter().map(|a| a.name).collect()).unwrap_or_default()
+    }
+
     /// One poll of the live GPU-fit check (metrics_worker._FitProbe): llama.cpp only, while serving.
     fn fit_step(&mut self, epoch: u64) {
         if agent_start_core::engines::backend_of(&self.cfg) != "llama_cpp" {

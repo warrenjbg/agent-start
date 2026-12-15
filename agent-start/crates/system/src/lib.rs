@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod engine_sys;
+pub mod file_dialog;
 pub mod fit_run;
 pub mod hermes;
 pub mod hf_download;

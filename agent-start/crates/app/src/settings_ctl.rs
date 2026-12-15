@@ -51,6 +51,66 @@ pub struct SettingsCtl {
     pub autostart: AutostartNow,
     pub message: String,
     pub error: bool,
+    /// "Add a running app": None while the list is closed, Some(names) once the scan answered (protected ones left
+    /// out); `running_job` is the scan under way (read-only, on a worker thread)
+    pub running: Option<Vec<String>>,
+    pub running_job: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    /// a Browse… dialog that is open: which field it fills, and its answer to come
+    pub browse: Option<(Browse, std::sync::mpsc::Receiver<Option<String>>)>,
+}
+
+/// The field a Browse… dialog fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browse {
+    Launcher,
+    Program,
+    ModelsFolder,
+}
+
+impl Browse {
+    /// The dialog's title, kind and the folder it opens in (the current value's folder).
+    pub fn dialog(self, c: &SettingsCtl) -> (&'static str, agent_start_system::file_dialog::Kind, Option<String>) {
+        use agent_start_system::file_dialog::Kind;
+        let dir_of = |p: &str| (!p.is_empty()).then(|| ntpath::dirname(p));
+        let files = |a: (&str, &str), b: (&str, &str)| {
+            Kind::File(vec![(a.0.into(), a.1.into()), (b.0.into(), b.1.into())])
+        };
+        match self {
+            Browse::Launcher => (
+                "Choose the Strata launcher (run-*.bat)",
+                files(("Strata launcher", "run-*.bat"), ("Batch files", "*.bat")),
+                dir_of(&c.launcher),
+            ),
+            Browse::Program => (
+                "Choose llama-server.exe",
+                files(("llama-server", "llama-server.exe"), ("Programs", "*.exe")),
+                dir_of(&c.program),
+            ),
+            Browse::ModelsFolder => {
+                let start = (!c.models_folder.is_empty()).then(|| c.models_folder.clone());
+                ("Choose the models folder", Kind::Folder, start)
+            }
+        }
+    }
+}
+
+/// The running apps offered for protection: the detector's candidates (.exe names), each once, without those
+/// already protected, sorted (whitelist_modal: the list the user picks from).
+pub fn running_candidates(names: &[String], protected: &[String]) -> Vec<String> {
+    let have: Vec<String> = protected.iter().map(|p| norm(p.trim())).collect();
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let base = ntpath::basename(n.trim());
+        if !base.to_lowercase().ends_with(".exe") || base.chars().count() <= 4 {
+            continue;
+        }
+        let k = norm(&base);
+        if !have.contains(&k) && !out.iter().any(|o| norm(o) == k) {
+            out.push(base);
+        }
+    }
+    out.sort_by_key(|s| s.to_lowercase());
+    out
 }
 
 fn strs(v: Option<&PyValue>) -> Vec<String> {
@@ -169,7 +229,22 @@ impl SettingsCtl {
             autostart,
             message: String::new(),
             error: false,
+            running: None,
+            running_job: None,
+            browse: None,
         }
+    }
+
+    /// One of the running apps (the list "Add a running app" shows) protected.
+    pub fn protect_running(&mut self, i: usize) -> Option<ConfigWrite> {
+        let name = self.running.as_ref()?.get(i)?.clone();
+        let write = self.add_protected(&name);
+        if write.is_some()
+            && let Some(list) = self.running.as_mut()
+        {
+            list.retain(|n| norm(n) != norm(&name));
+        }
+        write
     }
 
     fn say(&mut self, text: impl Into<String>, error: bool) {
@@ -322,6 +397,33 @@ mod tests {
         let w = c.remove_protected(0).unwrap();
         w(&mut cfg);
         assert_eq!(strs(cfg.get("user_whitelist")), vec!["obs64.exe", "Steam.exe"]);
+    }
+
+    #[test]
+    fn running_apps_offered_for_protection() {
+        let names: Vec<String> = ["chrome.exe", "OBS64.EXE", r"C:\x\Discord.exe", "Chrome.exe", "System", ".exe"]
+            .map(String::from)
+            .to_vec();
+        let mut c = ctl();
+        c.running = Some(running_candidates(&names, &c.protected));
+        assert_eq!(c.running.as_deref(), Some(&["chrome.exe".to_string(), "Discord.exe".to_string()][..]));
+        let w = c.protect_running(1).expect("protected");
+        let mut cfg = loads(r#"{"user_whitelist": ["obs64.exe"]}"#).unwrap();
+        w(&mut cfg);
+        assert_eq!(strs(cfg.get("user_whitelist")), vec!["Discord.exe", "obs64.exe"]);
+        assert_eq!(c.running.as_deref(), Some(&["chrome.exe".to_string()][..]), "gone from the offer");
+        assert!(c.protect_running(5).is_none());
+    }
+
+    #[test]
+    fn browse_opens_where_the_value_is() {
+        let c = ctl();
+        let (title, _, start) = Browse::Program.dialog(&c);
+        assert_eq!((title, start.as_deref()), ("Choose llama-server.exe", Some(r"C:\L")));
+        let (_, kind, start) = Browse::ModelsFolder.dialog(&c);
+        assert!(matches!(kind, agent_start_system::file_dialog::Kind::Folder));
+        assert_eq!(start.as_deref(), Some(r"C:\M"));
+        assert_eq!(Browse::Launcher.dialog(&c).2, None, "no launcher yet: Windows chooses");
     }
 
     #[test]

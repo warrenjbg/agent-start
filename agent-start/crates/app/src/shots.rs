@@ -126,7 +126,21 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.set_program(r"C:\llama.cpp\llama-server.exe".into());
     ui.set_models_folder(r"C:\Users\me\Downloads\llama-models".into());
     ui.set_message("Discord.exe is protected: it is never closed for the engine".into());
-    shoot(win, &ui, 500, 900, &dir.join("settings.bmp"));
+    ui.set_tray(true);
+    ui.set_updates_daily(true);
+    ui.set_updates_available(true);
+    ui.set_version("v1.9.0".into());
+    ui.set_update_text("Up to date · v1.9.0".into());
+    ui.set_api_url("http://127.0.0.1:9931/v1".into());
+    ui.set_data_folder(r"C:\Users\me\AppData\Roaming\AgentStart".into());
+    shoot(win, &ui, 500, 1180, &dir.join("settings.bmp"));
+    // "Add a running app…" open, the tray switched off
+    ui.set_running_open(true);
+    ui.set_running(strs(&["chrome.exe", "Code.exe", "Spotify.exe", "steamwebhelper.exe"]));
+    ui.set_tray(false);
+    ui.set_updates_available(false);
+    ui.set_update_text("".into());
+    shoot(win, &ui, 500, 1340, &dir.join("settings-running.bmp"));
 }
 
 fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {

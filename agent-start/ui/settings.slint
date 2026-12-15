@@ -1,6 +1,7 @@
 // Settings: the choices the Rust app acts on (settings_dialog.py's Behaviour rows, Protected apps, Not a game, the
-// engine's files, Start with Windows). All behaviour lives in Rust (app::settings_ctl, engine_ctl); this file only
-// draws and forwards. One scrolling column of plain rows: no tabs, no per-row windows.
+// engine's files, the tray, Start with Windows, the daily update check, About). All behaviour lives in Rust
+// (app::settings_ctl, engine_ctl, update_ctl); this file only draws and forwards. One scrolling column of plain
+// rows: no tabs, no per-row windows.
 import { Theme } from "theme.slint";
 import { Btn } from "models.slint";
 import { ComboBox, LineEdit, ScrollView, Switch } from "std-widgets.slint";
@@ -71,15 +72,45 @@ component NameList inherits VerticalLayout {
 
 component PathRow inherits VerticalLayout {
     in property <string> label;
-    in property <string> value;
+    in-out property <string> value;     // two-way: a path chosen with Browse… shows in the box
     in property <string> placeholder;
+    in property <bool> browsing;
     callback save(string);
+    callback browse();
     spacing: 4px;
     Text { text: root.label; color: Theme.text2; }
     HorizontalLayout {
         spacing: 8px;
-        path := LineEdit { text: root.value; placeholder-text: root.placeholder; horizontal-stretch: 1; }
+        path := LineEdit { text <=> root.value; placeholder-text: root.placeholder; horizontal-stretch: 1; }
+        Btn { label: "Browse…"; enabled: !root.browsing; clicked => { root.browse(); } }
         Btn { label: "Save"; clicked => { root.save(path.text); } }
+    }
+}
+
+component Link inherits Text {
+    in property <bool> enabled: true;
+    callback clicked();
+    color: !root.enabled ? Theme.muted : ta.has-hover ? Theme.accent-hover : Theme.accent;
+    font-size: Theme.fs-caption;
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 10px;
+    Text { text: root.label; color: Theme.text; vertical-alignment: center; }
+    Text {
+        text: root.value;
+        color: Theme.text2;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
     }
 }
 
@@ -101,9 +132,21 @@ export component SettingsWindow inherits Window {
     in property <[string]> not-game;
     in property <string> engine-name;
     in property <bool> is-llama;
-    in property <string> launcher;
-    in property <string> program;
-    in property <string> models-folder;
+    in-out property <string> launcher;
+    in-out property <string> program;
+    in-out property <string> models-folder;
+    in property <bool> browsing;            // a Browse… dialog is open
+    in property <bool> running-open;        // "Add a running app": the list is shown
+    in property <bool> running-busy;        // ... and its scan runs
+    in property <[string]> running;
+    in property <bool> tray;
+    in property <bool> updates-daily;
+    in property <bool> updates-available;   // an installed build (only that checks GitHub)
+    in property <string> version;
+    in property <string> update-text;       // the answer to "Check for updates"
+    in property <bool> checking;
+    in property <string> data-folder;
+    in property <string> api-url;
     in property <string> message;
     in property <bool> message-error;
     callback choice(int, int);
@@ -117,6 +160,16 @@ export component SettingsWindow inherits Window {
     callback save-launcher(string);
     callback save-program(string);
     callback save-models(string);
+    callback browse-launcher();
+    callback browse-program();
+    callback browse-models();
+    callback show-running();
+    callback hide-running();
+    callback protect-running(int);
+    callback tray-toggled(bool);
+    callback updates-toggled(bool);
+    callback check-updates();
+    callback open-history();
 
     VerticalLayout {
         ScrollView {
@@ -150,6 +203,46 @@ export component SettingsWindow inherits Window {
                     remove(i) => { root.remove-protected(i); }
                     add(t) => { root.add-protected(t); }
                 }
+                if !root.running-open: Link {
+                    text: "Add a running app…";
+                    clicked => { root.show-running(); }
+                }
+                if root.running-open: Rectangle {
+                    background: Theme.card;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            Text {
+                                text: root.running-busy ? "Looking at what runs…"
+                                    : root.running.length == 0 ? "No other running app to protect"
+                                    : "Running apps · click one to protect it";
+                                color: Theme.muted;
+                                font-size: Theme.fs-caption;
+                                horizontal-stretch: 1;
+                            }
+                            Link { text: "Close"; clicked => { root.hide-running(); } }
+                        }
+                        for n[i] in root.running: Rectangle {
+                            height: 24px;
+                            border-radius: 5px;
+                            background: rr.has-hover ? Theme.raised : transparent;
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                Text { text: n; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                Text {
+                                    text: "Protect";
+                                    color: rr.has-hover ? Theme.accent : Theme.muted;
+                                    font-size: Theme.fs-caption;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            rr := TouchArea { mouse-cursor: pointer; clicked => { root.protect-running(i); } }
+                        }
+                    }
+                }
                 Heading { text: "NOT A GAME"; }
                 NameList {
                     names: root.not-game;
@@ -161,23 +254,35 @@ export component SettingsWindow inherits Window {
                 Heading { text: "ENGINE · " + root.engine-name; }
                 if !root.is-llama: PathRow {
                     label: "Launcher (run-*.bat, read, never run)";
-                    value: root.launcher;
+                    value <=> root.launcher;
                     placeholder: "C:\\Strata\\run-model.bat";
+                    browsing: root.browsing;
                     save(t) => { root.save-launcher(t); }
+                    browse => { root.browse-launcher(); }
                 }
                 if root.is-llama: PathRow {
                     label: "llama-server.exe";
-                    value: root.program;
+                    value <=> root.program;
                     placeholder: "C:\\llama.cpp\\llama-server.exe";
+                    browsing: root.browsing;
                     save(t) => { root.save-program(t); }
+                    browse => { root.browse-program(); }
                 }
                 if root.is-llama: PathRow {
                     label: "Models folder";
-                    value: root.models-folder;
+                    value <=> root.models-folder;
                     placeholder: "C:\\Users\\me\\Downloads\\llama-models";
+                    browsing: root.browsing;
                     save(t) => { root.save-models(t); }
+                    browse => { root.browse-models(); }
                 }
                 Heading { text: "AGENT START"; }
+                SwitchRow {
+                    label: "Keep running in the tray";
+                    hint: root.tray ? "" : "Closing the window exits Agent Start";
+                    checked: root.tray;
+                    toggled(on) => { root.tray-toggled(on); }
+                }
                 SwitchRow {
                     label: "Start with Windows (in the tray)";
                     hint: root.autostart-hint;
@@ -189,6 +294,34 @@ export component SettingsWindow inherits Window {
                     checked: root.alias;
                     toggled(on) => { root.alias-toggled(on); }
                 }
+                SwitchRow {
+                    label: root.updates-available ? "Check for updates daily"
+                        : "Check for updates daily (installed app only)";
+                    checked: root.updates-daily;
+                    enabled: root.updates-available;
+                    toggled(on) => { root.updates-toggled(on); }
+                }
+                Heading { text: "ABOUT"; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Version"; color: Theme.text; vertical-alignment: center; }
+                    Text {
+                        text: root.update-text != "" ? root.update-text : root.version;
+                        color: Theme.text2;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Btn {
+                        label: root.updates-available ? "Check for updates" : "Check (installed app only)";
+                        enabled: root.updates-available && !root.checking;
+                        clicked => { root.check-updates(); }
+                    }
+                }
+                InfoRow { label: "API address"; value: root.api-url; }
+                InfoRow { label: "Data folder"; value: root.data-folder; }
+                Link { text: "Usage history…"; clicked => { root.open-history(); } }
             }
         }
         if root.message != "": Rectangle {
