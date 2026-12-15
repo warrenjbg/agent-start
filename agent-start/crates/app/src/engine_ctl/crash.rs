@@ -64,6 +64,7 @@ impl EngineCtl {
         });
         self.pc.toast(&title, &msg, &buttons, on_action);
         self.crashed = Some(Crash { title, code, lines, log, auto });
+        self.reply.reset();
         self.auto_restart_due = auto;
     }
 

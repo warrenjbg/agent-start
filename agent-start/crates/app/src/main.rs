@@ -965,6 +965,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_choices(ModelRc::new(VecModel::from(rows)));
     w.set_reopen_after(b.reopen_after);
     w.set_crash_restart(ctl.crash_restart_once);
+    w.set_reply_toast(ctl.reply_toast);
     w.set_autostart(c.autostart.on);
     w.set_autostart_hint(
         if c.autostart.on && !c.autostart.here {
@@ -1318,6 +1319,13 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
         let (ctl, rd) = (ctl.clone(), redraw.clone());
         w.on_crash_restart_toggled(move |on| {
             ctl.borrow_mut().set_crash_restart_once(on);
+            rd();
+        });
+    }
+    {
+        let (ctl, rd) = (ctl.clone(), redraw.clone());
+        w.on_reply_toast_toggled(move |on| {
+            ctl.borrow_mut().set_reply_toast(on);
             rd();
         });
     }
@@ -2192,6 +2200,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 show_ram_rows(&ui, ram_scan.lock().unwrap().as_ref(), &mem, *engine_mb_shared.lock().unwrap());
             }
             let mut c = ctl.borrow_mut();
+            // the "Reply finished" toast is for a window hidden or behind another one
+            c.window_front = ui.window().is_visible()
+                && !ui.window().is_minimized()
+                && agent_start_system::singleton::own_window("Agent Start")
+                    .is_some_and(agent_start_system::singleton::is_foreground);
             c.drain();
             if ui.window().is_visible() && !ui.window().is_minimized() {
                 c.request_preview(); // while off: what Turn on would close (read-only, at most every 15 s)

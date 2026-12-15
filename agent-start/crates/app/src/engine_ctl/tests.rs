@@ -1490,7 +1490,7 @@ fn turn_on_stops_a_reopen_that_is_still_starting_apps() {
     assert_eq!(pc.launched.lock().unwrap().len(), 1, "the rest are not started over the engine");
 }
 
-// ---------------------------------------------------------------- crash recovery, fit badge
+// ---------------------------------------------------------------- crash recovery, reply toast, fit badge
 
 /// The status poll after the engine went away (its port closed), naming the run's own log.
 fn gone(c: &EngineCtl, log: Option<&std::path::Path>) {
@@ -1599,6 +1599,44 @@ fn a_stop_of_ours_is_never_a_crash() {
         c.drain();
     }
     assert!(c.crashed.is_none() && pc.sup().starts.load(Ordering::SeqCst) == 1);
+}
+
+#[test]
+fn a_long_reply_tells_when_the_window_is_not_in_front() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.polled = true;
+    let back = |c: &mut EngineCtl, s: f64| {
+        let now = c.t0.elapsed().as_secs_f64();
+        c.reply.busy(now - s, None); // the reply began s seconds ago
+    };
+    // in front: nothing
+    c.window_front = true;
+    back(&mut c, 30.0);
+    poll(&mut c, "generating", None, None);
+    poll(&mut c, "idle", None, Some(RequestEnd::default()));
+    assert!(pc.toast_titles().is_empty());
+    // behind another window: told, with the tokens
+    c.window_front = false;
+    back(&mut c, 42.0);
+    poll(&mut c, "generating", None, None);
+    poll(&mut c, "idle", None, Some(RequestEnd::default()));
+    assert_eq!(pc.toast_titles(), vec!["Reply finished · 312 tokens in 42 s".to_string()]);
+    // a short reply: nothing
+    poll(&mut c, "generating", None, None);
+    poll(&mut c, "idle", None, Some(RequestEnd::default()));
+    assert_eq!(pc.toast_titles().len(), 1);
+    // a tool call: the agent comes back, the reply is not finished
+    back(&mut c, 42.0);
+    poll(&mut c, "generating", Some("web_search"), None);
+    poll(&mut c, "idle", None, Some(RequestEnd { tool_call: true, tool: None }));
+    assert_eq!(pc.toast_titles().len(), 1);
+    // switched off in Settings
+    c.set_reply_toast(false);
+    back(&mut c, 42.0);
+    poll(&mut c, "generating", None, None);
+    poll(&mut c, "idle", None, Some(RequestEnd::default()));
+    assert_eq!(pc.toast_titles().len(), 1);
 }
 
 #[test]

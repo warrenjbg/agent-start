@@ -227,10 +227,17 @@ impl EngineCtl {
                 self.req_end = Some(RequestEnd { tool_call: act.tool_call, tool: act.tool.clone() });
             }
             self.was_busy = true;
+            let generated = act.tokens.filter(|_| act.kind == "generating");
+            self.reply.busy(self.t0.elapsed().as_secs_f64(), generated);
             return;
         }
         if last_end.is_some() || self.was_busy {
             let end = last_end.cloned().or_else(|| self.req_end.clone()).unwrap_or_default();
+            // a long reply finished (not a tool call the agent comes back from): told when the window is not in front
+            let now = self.t0.elapsed().as_secs_f64();
+            if let Some(f) = self.reply.ended(now, self.reply_tokens.take(), end.tool_call) {
+                self.reply_finished(&f);
+            }
             self.tool_wait = if end.tool_call {
                 let sampled = self.req_end.as_ref().filter(|s| s.tool_call).and_then(|s| s.tool.clone());
                 Some((end.tool.or(sampled).unwrap_or_else(|| "a tool".into()), Instant::now()))
@@ -249,6 +256,22 @@ impl EngineCtl {
     pub(super) fn clear_busy_state(&mut self) {
         (self.busy_ask, self.stop_pending, self.pending_idle_since) = (None, None, None);
         (self.tool_wait, self.req_end, self.was_busy) = (None, None, false);
+        self.reply.reset();
+        self.reply_tokens = None;
+    }
+
+    /// "Reply finished · 1,234 tokens in 42 s" while the window is hidden or another window is in front (Settings
+    /// can turn it off). The toast itself opens the window.
+    fn reply_finished(&mut self, f: &agent_start_core::reply_notice::Finished) {
+        if !self.reply_toast || self.window_front {
+            return;
+        }
+        let model = self.model.clone().or_else(|| self.metrics.model.clone()).unwrap_or_else(|| self.name.clone());
+        let tx = self.toast_tx.clone();
+        let on_action: agent_start_system::toasts::OnAction = std::sync::Arc::new(move |a| {
+            let _ = tx.send(a); // the app has exited: nothing receives it
+        });
+        self.pc.toast(&agent_start_core::reply_notice::text(f), &model, &[], on_action);
     }
 }
 

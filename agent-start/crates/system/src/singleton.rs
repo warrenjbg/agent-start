@@ -187,6 +187,19 @@ pub fn own_window(title: &str) -> Option<isize> {
     f.hit.map(|h| h.0 as isize)
 }
 
+/// This window is the one in front (the "Reply finished" toast is for when it is not). Read-only.
+#[cfg(windows)]
+pub fn is_foreground(hwnd: isize) -> bool {
+    // SAFETY: GetForegroundWindow takes nothing and only returns a handle, compared here and never used
+    let h = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    !h.is_invalid() && h.0 as isize == hwnd
+}
+
+#[cfg(not(windows))]
+pub fn is_foreground(_hwnd: isize) -> bool {
+    false
+}
+
 #[cfg(not(windows))]
 pub fn bring_forward(_title: &str) {}
 

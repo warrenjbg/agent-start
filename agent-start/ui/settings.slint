@@ -20,6 +20,7 @@ export global SettingsData {
     in-out property <[ChoiceRow]> choices;
     in-out property <bool> reopen-after;
     in-out property <bool> crash-restart;
+    in-out property <bool> reply-toast;
     in-out property <bool> autostart;
     in-out property <string> autostart-hint;
     in-out property <bool> alias-supported;
@@ -69,6 +70,7 @@ export global SettingsData {
     callback choice(int, int);
     callback reopen-toggled(bool);
     callback crash-restart-toggled(bool);
+    callback reply-toast-toggled(bool);
     callback autostart-toggled(bool);
     callback alias-toggled(bool);
     callback add-protected(string);
@@ -613,6 +615,12 @@ export component SettingsView inherits Rectangle {
                         hint: "Once, automatically, when the engine stops unexpectedly";
                         checked: SettingsData.crash-restart;
                         toggled(on) => { SettingsData.crash-restart-toggled(on); }
+                    }
+                    SwitchRow {
+                        label: "Tell me when a reply finishes";
+                        hint: "A notification for replies over 20 s while the window is not in front";
+                        checked: SettingsData.reply-toast;
+                        toggled(on) => { SettingsData.reply-toast-toggled(on); }
                     }
                     Group {
                         name: "Not a game";

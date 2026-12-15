@@ -377,6 +377,13 @@ pub struct EngineCtl {
     pub crash_restart_once: bool,
     auto_restart_run: bool,
     auto_restart_due: bool,
+    /// Settings: "Reply finished" toast for a long reply while the window is not in front (state.json
+    /// "reply_toast", on by default); the window is in front (main's tick sets it); the reply being timed
+    pub reply_toast: bool,
+    pub window_front: bool,
+    reply: agent_start_core::reply_notice::ReplyWatch,
+    /// the newest finished request's generated tokens, from the poll that added it (for the reply toast)
+    reply_tokens: Option<i64>,
     /// the fit badge: the models' needs as read (one short-lived worker) and what the apps that could close hold
     pub fits: crate::fit_read::FitCache,
     pub closable_mb: Option<f64>,
@@ -569,6 +576,10 @@ impl EngineCtl {
             crash_restart_once: saved.get("crash_restart_once").and_then(serde_json::Value::as_bool).unwrap_or(false),
             auto_restart_run: false,
             auto_restart_due: false,
+            reply_toast: saved.get("reply_toast").and_then(serde_json::Value::as_bool).unwrap_or(true),
+            window_front: false,
+            reply: Default::default(),
+            reply_tokens: None,
             fits: Default::default(),
             closable_mb: None,
             applies_next: None,
@@ -1199,6 +1210,12 @@ impl EngineCtl {
         self.save_state("crash_restart_once", serde_json::Value::Bool(on));
     }
 
+    /// Settings: the "Reply finished" toast (on by default).
+    pub fn set_reply_toast(&mut self, on: bool) {
+        self.reply_toast = on;
+        self.save_state("reply_toast", serde_json::Value::Bool(on));
+    }
+
     /// Settings: reopen the apps closed for the engine after Turn off (main.set_reopen_pref).
     pub fn set_reopen_after(&mut self, on: bool) {
         self.reopen_after = on;
@@ -1478,8 +1495,11 @@ impl EngineCtl {
                     // ported), so nothing can cost the sample
                     match &sample {
                         Some(s) => {
-                            self.metrics.ingest(Some(s), None);
+                            let added = self.metrics.ingest(Some(s), None);
                             self.metrics_fails = 0;
+                            if added > 0 {
+                                self.reply_tokens = s.requests.last().and_then(|r| r.generated_tokens);
+                            }
                         }
                         None => {
                             self.metrics_fails += 1;
