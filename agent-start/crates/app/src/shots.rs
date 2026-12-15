@@ -95,9 +95,8 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_vision_possible(true);
     w.set_vision_on(true);
     w.set_vision_label("Pictures · mmproj-gemma-3-12b-f16".into());
-    w.set_message("llama.cpp is on: switching turns it off and starts the new model".into());
     w.set_can_apply(true);
-    w.set_apply_label("Switch (restarts it)".into());
+    w.set_apply_label("Switch and restart".into());
     w.set_can_search(true);
     ui.set_picker_open(true);
     shoot(win, &ui, 330, 600, &dir.join(format!("picker-{t}.bmp")));
@@ -113,14 +112,14 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_apply_label("Wait until it has stopped".into());
     shoot(win, &ui, 330, 640, &dir.join(format!("picker-busy-stopping-{t}.bmp")));
     w.set_busy("".into());
-    w.set_apply_label("Switch (restarts it)".into());
+    w.set_apply_label("Switch and restart".into());
     // the engine block while a pick waits for the start
     ui.set_picker_open(false);
     ui.set_serving(false);
     ui.set_busy(true);
     ui.set_state_title("Loading".into());
     ui.set_state_tone(2);
-    ui.set_status_detail("· Loading experts into RAM · 0:42".into());
+    ui.set_status_detail("· experts into RAM · 0:42".into());
     ui.set_load_frac(0.55);
     ui.set_load_line("about 45 GB · usually 1:05".into());
     ui.set_pending_line("Switching to gemma-3-12b-it-Q… when ready".into());
@@ -139,7 +138,6 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_apply_label("Restart with these settings".into());
     shoot(win, &ui, 330, 600, &dir.join(format!("picker-current-changed-{t}.bmp")));
     w.set_chosen(1);
-    w.set_message("llama.cpp is on: switching turns it off and starts the new model".into());
     // after "Search this PC": the builds found
     w.set_builds(strs(&["CUDA · b5123 · llama-b5123-bin-win-cuda-x64", "Vulkan · winget", "CPU · b4800 · bin"]));
     w.set_build_index(0);
@@ -153,7 +151,7 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_ctx_labels(strs(&[]));
     w.set_vision_possible(false);
     w.set_searching(true);
-    w.set_message("Searching this PC for Strata launchers…".into());
+    w.set_message("".into());
     w.set_can_apply(false);
     shoot(win, &ui, 330, 600, &dir.join(format!("picker-empty-{t}.bmp")));
 }
@@ -587,7 +585,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_busy(true);
     ui.set_state_title("Loading".into());
     ui.set_state_tone(2);
-    ui.set_status_detail("· Loading experts into RAM · 0:42".into());
+    ui.set_status_detail("· experts into RAM · 0:42".into());
     ui.set_load_frac(0.55);
     ui.set_load_line("about 45 GB · usually 1:05".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-loading-{t}.bmp")));
@@ -624,7 +622,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_stopping(true);
     ui.set_settings_locked(true);
     ui.set_state_title("Stopping".into());
-    ui.set_status_detail("· turning Strata off".into());
+    ui.set_status_detail("· Strata".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-stopping-{t}.bmp")));
     ui.set_stopping(false);
     ui.set_settings_locked(false);
@@ -683,7 +681,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_state_tone(3);
     ui.set_status_detail("· exit code 0xC0000005".into());
     ui.set_message("RuntimeError: CUDA error: an illegal memory access was encountered\nstrata serve: the engine \
-                    process ended (code 3221225477)".into());
+                    process ended".into());
     ui.set_message_link("Open strata-20261216-101500.log".into());
     ui.set_main_label("Restart".into());
     ui.set_apps_closed_text("Brave, Discord were closed last time".into());
@@ -781,8 +779,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     // Turn off while a reply runs: the busy question, in place (busy_dialog.py)
     ui.set_status_detail("· 312 tokens · 41.2 tok/s".into());
     ui.set_state_title("Generating".into());
-    ask(&ui, ["Strata is busy", "Writing a reply · 312 tokens · 41 tok/s",
-              "Stopping now cuts this reply off. Turn off after it finishes instead?", "Turn off when it's done",
+    ask(&ui, ["Strata is busy", "", "Stopping now cuts this reply off.", "Turn off when it's done",
               "Turn off now", "Keep running"], true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-busy-{t}.bmp")));
     // "when it's done": the line with its Cancel, and the button stops now

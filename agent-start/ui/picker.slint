@@ -33,7 +33,7 @@ export global PickerData {
     // starts, why a model can't change now, "Cancel the start", and the button queues the pick (Switch when ready)
     in-out property <string> busy;
     in-out property <bool> busy-starting;
-    // the chosen row is the model in use, settings unchanged: the button is a status ("Current model · in use")
+    // the chosen row is the model in use, settings unchanged: the button is a status ("Current model")
     in-out property <bool> current-same;
     in-out property <bool> can-search;             // "Search this PC" for launchers, builds and .gguf models
     in-out property <bool> searching;
@@ -154,7 +154,8 @@ export component PickerPanel inherits Rectangle {
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
-            if PickerData.can-search: Link {
+            // while it searches the empty list says so; a list already shown keeps "Searching…" here
+            if PickerData.can-search && !(PickerData.searching && PickerData.rows.length == 0): Link {
                 text: PickerData.searching ? "Searching…" : "Search this PC";
                 enabled: !PickerData.searching;
                 clicked => { PickerData.search(); }
@@ -178,7 +179,9 @@ export component PickerPanel inherits Rectangle {
             border-radius: Theme.radius-button;
             clip: true;
             if PickerData.rows.length == 0: Text {
-                text: PickerData.searching ? "Looking…" : "No models here yet";
+                text: !PickerData.searching ? "No models here yet"
+                    : PickerData.engines[PickerData.engine-index] == "Strata" ? "Looking for Strata launchers…"
+                    : "Looking for models…";
                 color: Theme.muted;
                 font-size: Theme.fs-label;
             }
@@ -269,7 +272,7 @@ export component PickerPanel inherits Rectangle {
             border-width: 1px;
             border-color: Theme.divider;
             accessible-role: text;
-            accessible-label: "Current model, in use";
+            accessible-label: "Current model";
             HorizontalLayout {
                 alignment: center;
                 spacing: 8px;
@@ -281,7 +284,7 @@ export component PickerPanel inherits Rectangle {
                     vertical-alignment: center;
                 }
                 Text {
-                    text: "Current model · in use";
+                    text: "Current model";
                     color: Theme.text-2;
                     font-size: Theme.fs-body;
                     vertical-alignment: center;

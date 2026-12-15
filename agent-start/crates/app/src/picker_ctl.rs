@@ -256,7 +256,7 @@ impl PickerCtl {
         });
         if spawned.is_ok() {
             self.search = Some((rx, stop));
-            self.message = "Searching this PC for llama.cpp and .gguf models…".into();
+            self.message = String::new(); // the list (or the Search link) says it is looking
         }
     }
 
@@ -274,7 +274,7 @@ impl PickerCtl {
         });
         if spawned.is_ok() {
             self.strata_job = Some((rx, stop));
-            self.message = "Looking for Strata on this PC…".into();
+            self.message = String::new(); // the list (or the Search link) says it is looking
         }
     }
 

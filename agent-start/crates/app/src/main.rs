@@ -716,12 +716,9 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     w.set_vision_possible(v.vision_possible);
     w.set_vision_on(v.vision_on);
     w.set_vision_label(v.vision_label.into());
-    let mut msg = v.message;
+    let mut msg = v.message; // the button says what a switch does while it serves ("Switch and restart")
     // starting means launched: a pick while the start is still prepared (nothing launched) switches at once
     let starting = matches!(ctl.ui, Ui::Starting(_));
-    if ctl.ui == Ui::Serving && msg.is_empty() && v.can_apply {
-        msg = format!("{} is on: switching turns it off and starts the new model", ctl.name);
-    }
     let ask = c.engine_ask.and_then(|i| picker_ctl::ENGINES.get(i)).filter(|_| ctl.ui == Ui::Serving);
     if let Some((_, new)) = ask {
         msg = format!("{} is running. Turn it off and switch to {new}? Its apps come back; {new} is not started.",
@@ -746,7 +743,7 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
         } else if v.current_changed {
             "Use these settings"
         } else if ctl.ui == Ui::Serving {
-            "Switch (restarts it)"
+            "Switch and restart"
         } else {
             "Use this model"
         }
@@ -2415,7 +2412,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 // the phase and the time so far ("· Loading experts into RAM · 0:42")
                 Ui::Starting(_) if load.is_some() => {
                     let l = load.as_ref().expect("matched");
-                    ("Loading", 2, format!("· {} · {}", l.label, l.elapsed))
+                    // "Loading experts into RAM" after the state word "Loading": "· experts into RAM · 0:42"
+                    let phase = l.label.strip_prefix("Loading ").unwrap_or(&l.label);
+                    ("Loading", 2, format!("· {phase} · {}", l.elapsed))
                 }
                 Ui::Starting(t0) => ("Loading", 2, format!("· {name} · {} s", t0.elapsed().as_secs())),
                 // adopted mid-load, or unloaded: the supervisor says no model is loaded yet
@@ -2445,7 +2444,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         ("Serving", 1, format!("· {name}{}", up.unwrap_or_default()))
                     }
                 },
-                Ui::Stopping => ("Stopping", 2, format!("· turning {name} off")),
+                Ui::Stopping => ("Stopping", 2, format!("· {name}")),
                 Ui::Preparing => {
                     let s = if c.sweep.is_some() { "· choose apps to close" } else { "· checking open apps" };
                     ("Preparing", 2, s.to_string())
@@ -2475,7 +2474,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 // the engine stopped by itself: the run log's telling lines under it, Restart as the main button
                 let code = agent_start_core::crash_note::code_text(cr.code);
                 (title, tone, detail) = ("Stopped unexpectedly", 3, format!("· {code}"));
-                (cr.lines.join("\n"), false)
+                // the code is in the status line: the log's "(code 3221225477)" is not said again
+                let lines: Vec<String> = cr.lines.iter().map(|l| agent_start_core::crash_note::without_code(l, cr.code)).collect();
+                (lines.join("\n"), false)
             } else if let Some((why, _)) = c.failed.as_ref().filter(|_| c.ui == Ui::Idle) {
                 (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
                 (why.clone(), true)
@@ -2575,8 +2576,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 };
                 Ask {
                     title: format!("{name} is busy"),
-                    line: c.busy_line(),
-                    note: format!("Stopping now cuts this reply off. {verb}{what} after it finishes instead?"),
+                    // what it is doing is the status line above: the question says only what stopping costs
+                    line: String::new(),
+                    note: match (c.tool_running().is_some(), what.is_empty()) {
+                        (true, true) => "Stopping now interrupts the agent's work.".to_string(),
+                        (true, false) => format!("Switching{what} now interrupts the agent's work."),
+                        (false, true) => "Stopping now cuts this reply off.".to_string(),
+                        (false, false) => format!("Switching{what} now cuts this reply off."),
+                    },
                     a: format!("{verb} when it's done"),
                     b: format!("{verb} now"),
                     b_danger: true,

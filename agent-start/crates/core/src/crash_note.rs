@@ -37,6 +37,16 @@ pub fn code_text(code: i64) -> String {
     }
 }
 
+/// A log line without the " (code N)" that repeats `code` (the status line already says it, in hex).
+pub fn without_code(line: &str, code: i64) -> String {
+    let mut out = line.to_string();
+    let codes = [code.to_string(), (code as i32 as u32).to_string()];
+    for c in codes {
+        out = out.replace(&format!(" (code {c})"), "").replace(&format!("(code {c})"), "");
+    }
+    out.trim_end().to_string()
+}
+
 fn strip_ansi(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut it = line.chars().peekable();
@@ -79,5 +89,16 @@ mod tests {
         assert_eq!(code_text(3), "exit code 3");
         assert_eq!(code_text(-1073741819), "exit code 0xC0000005");
         assert_eq!(title("Strata"), "Strata stopped unexpectedly");
+    }
+}
+
+#[cfg(test)]
+mod without_code_tests {
+    #[test]
+    fn the_code_said_in_the_status_line_is_not_repeated() {
+        let l = "strata serve: the engine process ended (code 3221225477)";
+        assert_eq!(super::without_code(l, -1073741819), "strata serve: the engine process ended");
+        assert_eq!(super::without_code(l, 3221225477), "strata serve: the engine process ended");
+        assert_eq!(super::without_code("ended (code 3)", 4), "ended (code 3)", "another code stays");
     }
 }
