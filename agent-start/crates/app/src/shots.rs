@@ -598,28 +598,15 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     shoot(win, &ui, 330, 900, &dir.join(format!("vram-off-{t}.bmp")));
 }
 
-/// Pins or unpins one stat as its pin button does (unpinning closes it), or opens / closes an unpinned one as its
-/// chevron does.
-fn set_flag(ui: &AppWindow, key: &str, pin: Option<bool>, open: Option<bool>) {
-    let k = crate::panels::DEFAULT_ORDER.iter().position(|d| *d == key).unwrap();
-    let mut pinned: Vec<bool> = ui.get_stat_pinned().iter().collect();
-    let mut opened: Vec<bool> = ui.get_stat_open().iter().collect();
-    if let Some(on) = pin {
-        (pinned[k], opened[k]) = (on, false);
-    }
-    if let Some(on) = open {
-        opened[k] = on;
-    }
-    ui.set_stat_pinned(ModelRc::new(VecModel::from(pinned)));
-    ui.set_stat_open(ModelRc::new(VecModel::from(opened)));
-}
-
+/// Pins or unpins one stat as its pin button does (pinned: last above the group's header; unpinned: first in it).
 fn set_pin(ui: &AppWindow, key: &str, on: bool) {
-    set_flag(ui, key, Some(on), None);
-}
-
-fn set_open(ui: &AppWindow, key: &str, on: bool) {
-    set_flag(ui, key, None, Some(on));
+    let now: Vec<i32> = ui.get_stat_slots().iter().collect();
+    let pinned = now.iter().position(|s| *s == crate::panels::MORE).is_some_and(|more| {
+        now[..more].contains(&(crate::panels::DEFAULT_ORDER.iter().position(|d| *d == key).unwrap() as i32))
+    });
+    if pinned != on {
+        crate::show_stat_slots(ui, &crate::panels::toggle(&now, key));
+    }
 }
 
 /// Draws the window as it is now, without hiding it (a pointer held down stays down).
@@ -635,8 +622,8 @@ fn frame(win: &Rc<MinimalSoftwareWindow>, w: u32, h: u32, path: &std::path::Path
 
 /// Overview's stats dragged with the pointer, as the user does it: a still press is a click on the
 /// label, then a press anywhere on the stat that moves: mid-drag (the stat
-/// lifted, the drop line in the gap), and the order after the drop (Video memory moved between Generating and
-/// Reading prompt). The window's callback does what main.rs does.
+/// lifted, the drop line in the gap), and the order after the drop (Video memory dragged across the group's header,
+/// unpinned, between Generating and Reading prompt). The window's callback does what main.rs does.
 fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     use slint::platform::{PointerEventButton, WindowEvent};
     let t = if light { "light" } else { "dark" };
@@ -645,16 +632,14 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     overview_figures(&ui);
     serving(&ui);
     set_pin(&ui, "vram", true);
-    for k in ["context", "decode", "prompt"] {
-        set_open(&ui, k, true);
-    }
+    ui.set_expanded(true);
     let weak = ui.as_weak();
     ui.on_stat_move(move |from, to| {
         let Some(ui) = weak.upgrade() else { return };
         let now: Vec<i32> = ui.get_stat_slots().iter().collect();
         crate::show_stat_slots(&ui, &crate::panels::move_slot(&now, from as usize, to as usize).0);
     });
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 5, 2, 3, 4]);
     let (w, h) = (330u32, 900u32);
     win.set_size(slint::PhysicalSize::new(w, h));
     ui.show().unwrap();
@@ -669,7 +654,7 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     };
     click(40.0, VRAM_LABEL_Y);
     assert!(ui.get_vram_open(), "a still press on the label is the label's click");
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4], "a click moves nothing");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 5, 2, 3, 4], "a click moves nothing");
     click(40.0, VRAM_LABEL_Y);
     assert!(!ui.get_vram_open());
     // pressed on the label (anywhere on the stat would do) and moved down to the lower half of Generating
@@ -683,10 +668,11 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     win.dispatch_event(WindowEvent::PointerReleased { position: at(60.0, DROP_Y), button: PointerEventButton::Left });
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 2, 3, 1, 4], "vram dropped after Generating");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "vram dropped after Generating: across the header, unpinned");
     assert!(!ui.get_vram_open(), "the drag was no click");
     frame(win, w, h, &dir.join(format!("stats-reordered-{t}.bmp")));
-    // from the keys: Tab reaches Memory (a ring around it); Down moves it under Context, and the focus follows it
+    // from the keys: Tab reaches Memory (a ring around it); Down moves it past the group's header (unpinned), and the
+    // focus follows it
     let key = |k: slint::platform::Key| {
         win.dispatch_event(WindowEvent::KeyPressed { text: k.into() });
         win.dispatch_event(WindowEvent::KeyReleased { text: k.into() });
@@ -694,17 +680,17 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     };
     key(slint::platform::Key::Tab);
     key(slint::platform::Key::DownArrow);
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![2, 0, 3, 1, 4], "Down moved it one place");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![5, 0, 2, 3, 1, 4], "Down crossed the header");
     frame(win, w, h, &dir.join(format!("stats-keys-{t}.bmp")));
     key(slint::platform::Key::UpArrow);
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 2, 3, 1, 4], "Up moved it back");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "Up pinned it again");
     ui.hide().unwrap();
 }
 
-/// Where stats_drag points (logical px, from the picture stats-drag: Video memory pinned, the others opened): Video memory's
+/// Where stats_drag points (logical px, from the picture overview-fold with Video memory pinned): Video memory's
 /// label row (its first 60 px: the label and its fold chevron), and the lower half of the Generating row under More stats.
 const VRAM_LABEL_Y: f32 = 244.0;
-const DROP_Y: f32 = 421.0;
+const DROP_Y: f32 = 458.0;
 
 fn serving(ui: &AppWindow) {
     ui.set_state_title("Serving".into());
@@ -727,17 +713,22 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         set_pin(&ui, k, true);
     }
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-serving-{t}.bmp")));
-    // the default pins (memory only): the others as their header rows; then two of them opened by their chevrons
+    // the default pins (memory only): the others in the group, closed ("4 more"), then open
     set_pin(&ui, "vram", false);
     set_pin(&ui, "context", false);
     set_pin(&ui, "decode", false);
     set_pin(&ui, "prompt", false);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-default-{t}.bmp")));
-    set_open(&ui, "vram", true);
-    set_open(&ui, "decode", true);
+    ui.set_expanded(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-fold-{t}.bmp")));
-    set_open(&ui, "vram", false);
-    set_open(&ui, "decode", false);
+    // nothing pinned: every stat in the group, closed then open
+    set_pin(&ui, "memory", false);
+    ui.set_expanded(false);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-none-pinned-{t}.bmp")));
+    ui.set_expanded(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-none-pinned-open-{t}.bmp")));
+    ui.set_expanded(false);
+    set_pin(&ui, "memory", true);
     // loading: Cancel, the waiting line
     set_pin(&ui, "vram", true);
     set_pin(&ui, "decode", true);

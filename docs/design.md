@@ -20,7 +20,7 @@ which one, how much room is left" at a glance, follows the Windows light/dark se
 | Density | Comfortable |
 | Navigation | Bottom bar with icon + label: Overview, Models, History, Settings. One window with four views, instead of separate windows |
 | Theme | Follow the Windows app theme (light/dark) by default, both designed, switching live; Settings > Theme can fix Light or Dark (state.json `theme`) |
-| Pins | Each stat can be pinned (shown open); an unpinned stat is its header row with a dropdown chevron and opens on its own. Every stat is always shown, in the user's order (drag a stat anywhere on it) |
+| Pins | Each stat can be pinned (always shown, open); the unpinned ones sit together in one group under a quiet "3 more" row with a chevron that opens and closes the whole group. Drag a stat anywhere on it; across that row it pins or unpins |
 
 Impeccable (impeccable.style) was used as the critique; it agreed with all of the above except the centered engine
 block (it prefers one left alignment line). The owner chose centered; keep it centered.
@@ -75,7 +75,7 @@ follows the theme, caption colour `bg`, border `border`, caption text `text-2`, 
 Applied again when the theme changes.
 
 Motion: 150 ms ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) for hover, press and colour changes; 200 ms for the
-a stat opening by its chevron and view changes (fade only, no sliding); exits faster than entrances. Nothing pulses or loops;
+the unpinned stats' group opening and view changes (fade only, no sliding); exits faster than entrances. Nothing pulses or loops;
 the status dot never blinks. Honour Windows' "Animation effects" off: no motion, only the state change.
 
 ## Overview
@@ -94,9 +94,12 @@ Top to bottom:
    one "used" segment where it doesn't. Legend "Prompt 78.9k · Replies 17.5k".
 5. **Speeds**: two inline rows, "Generating" and "Reading prompt", 7-bar recent history (newest in
    accent), number "41 tok/s".
-Every stat is always shown, in the user's order: pinned ones open, unpinned ones as their header row (label,
-number, pin, dropdown chevron) until the chevron opens that one stat (state.json `stats_open`). Off and loading:
-Context and the speeds keep their header with a muted "—" (Context also an empty bar), not a sentence.
+
+The pinned stats come first, in the user's order, always open. Under them one quiet header row, muted "3 more"
+(the count of stats in it, not a sentence) with a chevron at the right, opens and closes the group of unpinned
+stats (state.json `stats_expanded`); inside it each stat shows in full with its pin. No pinned stat: everything sits
+in the group; all pinned: no header. Dragging a stat across the header pins or unpins it. Off and loading: Context
+and the speeds keep their header with a muted "—" (Context also an empty bar), not a sentence.
 
 Warnings (GPU fit, errors, update available) appear as one line under the engine block in `warn` / `danger`
 text with a word, not as banners or extra boxes.
