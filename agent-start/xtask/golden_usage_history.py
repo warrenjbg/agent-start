@@ -115,5 +115,27 @@ def generate():
         took = list(em.take()) if rnd.random() < 0.2 else None
         meter.append([None if j is None or j == float("inf") else j, j == float("inf"), now, serving, busy, added,
                       em.metering, took])
-    return {"today": uh.day_key(T0), "days_of": days_of, "parse": parse, "steps": steps, "final": final,
+    import datetime as dt
+    import history_dialog as hd
+    nums = [0, -1, 0.4, 1, 999, 1902, 9999.4, 9999.5, 10000, 99949, 99950, 186000, 999499, 999500, 999999, 3.42e6,
+            1.37e9, 9.995e11, 2.5e12, float("nan")] + [rnd.random() * 10 ** rnd.randrange(0, 12) for _ in range(200)]
+    fnum = [x for x in nums if x == x]
+    today = dt.date.fromisoformat(uh.day_key(T0))
+    fmt = {
+        "count": [[x, hd.fmt_count(x)] for x in fnum],
+        "tps": [[x, hd.fmt_tps(x)] for x in fnum] + [[None, hd.fmt_tps(None)]],
+        "served": [[x, hd.fmt_served(x)] for x in fnum + [29.9, 30.0, 89.9, 3599, 3600, 222000]],
+        "wh": [[x, hd.fmt_wh(x)] for x in fnum + [0.0049, 0.005, 9.994, 9.995, 99.94, 99.95, 1234.5]],
+        "tpw": [[x, hd.fmt_tok_per_wh(x)] for x in fnum] + [[None, hd.fmt_tok_per_wh(None)]],
+        "day": [[(d := today - dt.timedelta(days=k)).isoformat(), hd.fmt_day(d, today), hd.fmt_date(d)]
+                for k in [*range(0, 800, 7), 1]],
+    }
+    views = []
+    for rng in (7, 30, None, 1):
+        v = hd.build_view(h, rng, today)
+        views.append({"range": rng, "total_label": v.total_label, "total": list(v.total), "bars": list(v.bars),
+                      "rows": [[r.kind == "day", r.label, list(r.cells)] for r in v.rows], "note": v.table_note,
+                      "axis": list(v.axis)})
+    return {"fmt": fmt, "views": views, "today": uh.day_key(T0), "days_of": days_of, "parse": parse,
+            "steps": steps, "final": final,
             "view": view, "meter": meter}

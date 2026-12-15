@@ -22,6 +22,7 @@ export { Theme }
 export { ModelsWindow, FileRow } from "models.slint";
 export { PickerWindow, PickRow } from "picker.slint";
 export { SettingsWindow, ChoiceRow } from "settings.slint";
+export { HistoryWindow, HistRow } from "history.slint";
 
 component Card inherits Rectangle {
     background: Theme.card;
@@ -201,6 +202,7 @@ export component AppWindow inherits Window {
     callback open-models();
     callback open-picker();
     callback open-settings();
+    callback open-history();
     // closing apps before a start: the list the scan found, ticked as planned; the user decides
     in property <bool> sweep-open;
     in property <[SweepRow]> sweep-rows;
@@ -368,6 +370,15 @@ export component AppWindow inherits Window {
                 settings-link := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.open-settings(); }
+                }
+            }
+            Text {
+                text: "History…";
+                color: history-link.has-hover ? Theme.text : Theme.muted;
+                font-size: Theme.fs-caption;
+                history-link := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-history(); }
                 }
             }
         }

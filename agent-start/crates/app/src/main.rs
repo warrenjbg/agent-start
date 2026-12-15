@@ -59,7 +59,7 @@ fn vram_paths(points: &[(f64, f64)], now: f64, window: f64) -> (String, String) 
 
 /// The VRAM worker: one NVML reading every INTERVAL_S (5 minutes kept), each handed to the window through the event
 /// loop. Without an NVIDIA driver the graph says "unavailable" and NVML is looked for again every RETRY_S.
-fn start_vram_worker(ui: slint::Weak<AppWindow>) {
+fn start_vram_worker(ui: slint::Weak<AppWindow>, energy_j: Arc<Mutex<Option<f64>>>) {
     std::thread::Builder::new()
         .name("vram".into())
         .spawn(move || {
@@ -69,6 +69,7 @@ fn start_vram_worker(ui: slint::Weak<AppWindow>) {
             loop {
                 let now = t0.elapsed().as_secs_f64();
                 sampler.sample_once(now);
+                *energy_j.lock().unwrap() = sampler.energy_j(); // the card's joules, for the usage history
                 if !trimmed && now >= 4.0 {
                     // start-up (the first frames, NVML's init) touched pages it will not need again
                     trimmed = true;
@@ -808,6 +809,65 @@ impl ArgOf for i32 {
     }
 }
 
+type HistorySlot = Rc<RefCell<Option<(HistoryWindow, Rc<RefCell<usize>>)>>>;
+
+/// The history window's figures for one range (core::history_view on the live history).
+fn draw_history(w: &HistoryWindow, range_index: usize, ctl: &EngineCtl) {
+    use agent_start_core::history_view as hv;
+    let range = hv::RANGES[range_index.min(2)];
+    let today = agent_start_system::usage_file::today();
+    let empty = agent_start_core::usage_history::History::default();
+    let hist = ctl.usage.as_ref().map_or(&empty, |u| &u.hist);
+    let v = hv::build_view(hist, range, &today);
+    let top = v.bars.iter().map(|b| b.1).fold(0.0f64, f64::max);
+    let bars: Vec<f32> = v.bars.iter().map(|b| if top > 0.0 { (b.1 / top) as f32 } else { 0.0 }).collect();
+    w.set_range_index(range_index as i32);
+    w.set_bars(ModelRc::new(VecModel::from(bars)));
+    w.set_axis(strings(v.axis.to_vec()));
+    w.set_columns(strings(hv::COLUMNS.iter().map(|c| c.to_string()).collect()));
+    w.set_total_label(v.total_label.into());
+    w.set_total(strings(v.total.to_vec()));
+    let rows: Vec<HistRow> = v
+        .rows
+        .into_iter()
+        .map(|r| HistRow { is_day: r.is_day, label: r.label.into(), cells: strings(r.cells.to_vec()) })
+        .collect();
+    w.set_rows(ModelRc::new(VecModel::from(rows)));
+    w.set_table_note(v.table_note.into());
+    w.set_note(hv::NOTE.into());
+}
+
+/// "History…": the usage history (read from memory, as the Python window reads its UsageHistory).
+fn open_history(slot: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {
+    if let Some((w, range)) = slot.borrow().as_ref() {
+        draw_history(w, *range.borrow(), &ctl.borrow());
+        let _ = w.show();
+        return;
+    }
+    let Ok(w) = HistoryWindow::new() else { return };
+    let range = Rc::new(RefCell::new(1usize)); // 30 days, as Python opens it
+    {
+        let (ww, range, ctl) = (w.as_weak(), range.clone(), ctl.clone());
+        w.on_pick_range(move |i| {
+            *range.borrow_mut() = i.clamp(0, 2) as usize;
+            if let Some(w) = ww.upgrade() {
+                draw_history(&w, *range.borrow(), &ctl.borrow());
+            }
+        });
+    }
+    {
+        let ww = w.as_weak();
+        w.on_close_window(move || {
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    draw_history(&w, 1, &ctl.borrow());
+    let _ = w.show();
+    *slot.borrow_mut() = Some((w, range));
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let mem = WinMemory;
@@ -828,7 +888,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
     let ram_tx = start_ram_worker(ui.as_weak(), ram_scan.clone(), ctl.borrow().pids.clone(), engine_mb_shared.clone());
     ui.set_ram_caption("BY APP".into());
-    start_vram_worker(ui.as_weak());
+    start_vram_worker(ui.as_weak(), ctl.borrow().energy_j.clone());
     show_ram_rows(&ui, None, &mem, 0.0);
 
     // tray icon + menu
@@ -906,6 +966,14 @@ fn main() -> Result<(), slint::PlatformError> {
         let (settings, ctl) = (settings.clone(), ctl.clone());
         move || open_settings(&settings, &ctl)
     });
+    let history: HistorySlot = Rc::default();
+    ui.on_open_history({
+        let (history, ctl) = (history.clone(), ctl.clone());
+        move || open_history(&history, &ctl)
+    });
+    if flag("--open-history") {
+        open_history(&history, &ctl); // review: the history without a click
+    }
     if flag("--open-settings") {
         open_settings(&settings, &ctl); // review: Settings without a click
     }
@@ -1101,5 +1169,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     ui.show()?;
-    slint::run_event_loop_until_quit()
+    let res = slint::run_event_loop_until_quit();
+    ctl.borrow_mut().final_flush(); // the last minute of serving time and energy into usage.json
+    res
 }

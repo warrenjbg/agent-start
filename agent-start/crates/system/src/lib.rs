@@ -14,6 +14,7 @@ pub mod scan;
 pub mod sweep;
 pub mod toasts;
 pub mod updater;
+pub mod usage_file;
 
 pub use host::WinHost;
 pub use nvml::Nvml;

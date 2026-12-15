@@ -142,6 +142,15 @@ pub struct EngineCtl {
     keep_records: bool,
     /// Settings changed config.json while the engine ran: reload once it is off
     reload_when_idle: bool,
+    /// usage history (usage.json) and the GPU energy meter: the joules come from the VRAM worker
+    pub usage: Option<agent_start_system::usage_file::UsageFile>,
+    pub energy_j: Arc<Mutex<Option<f64>>>,
+    meter: agent_start_core::usage_history::EnergyMeter,
+    /// serving seconds not yet in the history, the poll they were last counted at, the model they belong to
+    served_acc: f64,
+    served_last: Option<f64>,
+    served_model: Option<String>,
+    served_epoch: u64,
     /// the watcher threads' resume watch: handed to the next set when the supervisor is rebuilt
     resume_handle: Option<crate::watchers::ResumeHandle>,
     /// when a refused reload was last retried (Settings changed config.json while the old engine still held on)
@@ -245,6 +254,15 @@ impl EngineCtl {
             reload_when_idle: false,
             resume_handle,
             reload_retry_at: None,
+            usage: Some(agent_start_system::usage_file::UsageFile::open(
+                home.join(agent_start_core::usage_history::FILE_NAME),
+            )),
+            energy_j: Arc::new(Mutex::new(None)),
+            meter: Default::default(),
+            served_acc: 0.0,
+            served_last: None,
+            served_model: None,
+            served_epoch: 0,
         }
     }
 
@@ -834,6 +852,7 @@ impl EngineCtl {
                             self.metrics.clear_live();
                         }
                     }
+                    self.usage_step(epoch, sample.as_ref());
                     // then a stop waiting for a game / memory, and the idle auto-off (both only through the normal,
                     // safe Turn off)
                     self.check_game_stop();
@@ -859,6 +878,7 @@ impl EngineCtl {
                         }
                         self.ready_at = None;
                         self.metrics.clear_live(); // the bars stay as "last"; nothing live outlives the engine
+                        self.usage_idle();
                         self.model = None;
                         self.engine_mb = 0.0;
                         let freed = r.ram_freed_mb / 1024.0;
@@ -925,6 +945,9 @@ impl EngineCtl {
                         Phase::Idle => {
                             if self.ui == Ui::Serving {
                                 self.note = Some(format!("{} is no longer running", self.name));
+                            }
+                            if self.ui == Ui::Serving {
+                                self.usage_idle();
                             }
                             self.ui = Ui::Idle;
                             self.ready_at = None;
@@ -1304,6 +1327,83 @@ impl EngineCtl {
             self.ui = Ui::Stopping;
             self.note = Some(format!("No requests for {span}: turning {name} off"));
         }
+    }
+}
+
+/// Serving time and the GPU energy are added to the history this often (metrics_worker.USAGE_FLUSH_S).
+const USAGE_FLUSH_S: f64 = 60.0;
+
+impl EngineCtl {
+    /// One poll's usage steps (metrics_worker._extras): count the finished requests, the serving time (capped at
+    /// 5 s a poll: sleep is not serving) and the card's energy while serving; once a minute, into usage.json.
+    fn usage_step(&mut self, epoch: u64, sample: Option<&MetricsSample>) {
+        if self.usage.is_none() {
+            return;
+        }
+        if epoch != self.served_epoch {
+            self.flush_served(); // another server run: its model is not the last one's
+            (self.served_epoch, self.served_model) = (epoch, None);
+        }
+        let now = self.t0.elapsed().as_secs_f64();
+        let wall = agent_start_system::usage_file::now_s();
+        let today = agent_start_system::usage_file::today();
+        let metered = self.meter.metering();
+        let mut fresh = 0;
+        if let Some(u) = self.usage.as_mut() {
+            fresh = u.hist.record(sample, wall, metered, &today, &agent_start_system::usage_file::day_of);
+        }
+        if let Some(m) = sample.and_then(|s| s.model.clone()).filter(|m| !m.is_empty()) {
+            self.served_model = Some(m);
+        }
+        let serving = self.ui == Ui::Serving && self.loaded != Some(false);
+        if serving {
+            if let Some(last) = self.served_last {
+                self.served_acc += (now - last).clamp(0.0, 5.0);
+            }
+            self.served_last = Some(now);
+        } else {
+            self.served_last = None;
+        }
+        let live = sample.and_then(|s| s.live.as_ref()).and_then(|l| l.state.as_deref());
+        let busy = fresh > 0 || matches!(live, Some("reading" | "generating"));
+        let joules = *self.energy_j.lock().unwrap();
+        self.meter.step(joules, now, serving, busy);
+        if self.served_acc >= USAGE_FLUSH_S {
+            self.flush_served();
+            if let Some(u) = self.usage.as_mut() {
+                u.flush();
+            }
+        }
+    }
+
+    /// Move the serving seconds and energy collected so far into the history (metrics_worker.flush_served).
+    fn flush_served(&mut self) {
+        let acc = std::mem::take(&mut self.served_acc);
+        let (wh, busy) = self.meter.take();
+        let model = self.served_model.clone().or_else(|| self.model.clone());
+        let Some(u) = self.usage.as_mut() else { return };
+        let day = agent_start_system::usage_file::today();
+        if acc > 0.0 {
+            u.hist.add_served(model.as_deref(), acc, &day);
+        }
+        if wh > 0.0 {
+            u.hist.add_energy(model.as_deref(), wh, busy, &day);
+        }
+    }
+
+    /// Not serving any more (a stop, the engine gone): book what was collected and save; the meter pauses.
+    fn usage_idle(&mut self) {
+        self.served_last = None;
+        self.meter.pause();
+        self.flush_served();
+        if let Some(u) = self.usage.as_mut() {
+            u.flush();
+        }
+    }
+
+    /// The app is closing: the last minute of serving time and energy.
+    pub fn final_flush(&mut self) {
+        self.usage_idle();
     }
 }
 

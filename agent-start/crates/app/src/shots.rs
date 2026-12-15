@@ -3,7 +3,7 @@
 //!   AGENT_START_SHOT_DIR=<folder> cargo test -p agent-start window_pictures -- --ignored
 //! One test draws every window in turn (Slint takes one platform per process).
 
-use crate::{ChoiceRow, PickRow, PickerWindow, SettingsWindow};
+use crate::{ChoiceRow, HistRow, HistoryWindow, PickRow, PickerWindow, SettingsWindow};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -111,6 +111,26 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     shoot(win, &ui, 500, 900, &dir.join("settings.bmp"));
 }
 
+fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
+    let ui = HistoryWindow::new().unwrap();
+    let bars: Vec<f32> = (0..30).map(|i| if i % 7 == 3 { 0.0 } else { ((i * 37) % 100) as f32 / 100.0 }).collect();
+    ui.set_bars(ModelRc::new(VecModel::from(bars)));
+    ui.set_axis(strs(&["16 Nov", "Tokens out per day", "Today"]));
+    ui.set_columns(strs(&["Day", "Requests", "Tokens in", "Tokens out", "Tok/s", "Served", "GPU Wh", "Tok/Wh"]));
+    ui.set_total_label("Last 30 days".into());
+    ui.set_total(strs(&["1,204", "3.42 M", "418 K", "41.7", "61 h 05 m", "842", "1,108"]));
+    let row = |d: bool, l: &str, c: &[&str]| HistRow { is_day: d, label: l.into(), cells: strs(c) };
+    ui.set_rows(ModelRc::new(VecModel::from(vec![
+        row(true, "Today", &["38", "120 K", "14.2 K", "44.0", "2 h 10 m", "31.2", "1,240"]),
+        row(false, "Qwen3-30B-A3B-Q4_K_M", &["30", "98.1 K", "11.0 K", "46.3", "1 h 40 m", "24.0", "1,310"]),
+        row(false, "gemma-3-12b-it", &["8", "21.9 K", "3,204", "36.1", "30 m", "7.20", "980"]),
+        row(true, "Yesterday", &["112", "402 K", "38.0 K", "40.2", "6 h 02 m", "–", "–"]),
+        row(true, "Fri 12 Dec", &["0", "–", "–", "–", "< 1 m", "–", "–"]),
+    ])));
+    ui.set_note(agent_start_core::history_view::NOTE.into());
+    shoot(win, &ui, 744, 640, &dir.join("history.bmp"));
+}
+
 #[test]
 #[ignore]
 fn window_pictures() {
@@ -120,4 +140,5 @@ fn window_pictures() {
     slint::platform::set_platform(Box::new(Offscreen(win.clone()))).unwrap();
     picker(&win, &dir);
     settings(&win, &dir);
+    history(&win, &dir);
 }
