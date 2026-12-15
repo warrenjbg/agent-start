@@ -71,6 +71,8 @@ pub struct View {
     /// "212 GB free" beside the folder ('' when unknown)
     pub free: String,
     pub rows: Vec<(String, String, String, bool, bool)>,
+    /// the listed files' total size, in bytes
+    pub total_bytes: u64,
     pub hint: String,
     pub can_delete: bool,
     pub question: String,
@@ -316,6 +318,7 @@ impl ModelsCtl {
         View {
             folder: f.dest_dir().to_string(),
             free: fmt_free(self.free.map(|n| n as i64)),
+            total_bytes: f.rows().iter().map(|r| r.file.size).sum(),
             rows,
             hint: f.hint().to_string(),
             can_delete: f.can_delete(),

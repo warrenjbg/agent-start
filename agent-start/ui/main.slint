@@ -25,8 +25,8 @@ export { Theme }
 import { ModelsView, ModelsData, FileRow } from "models.slint";
 import { PickerPanel, PickerData, PickRow } from "picker.slint";
 import { SettingsView, SettingsData, ChoiceRow } from "settings.slint";
-import { HistoryView, HistoryData, HistRow } from "history.slint";
-export { ModelsData, FileRow, PickerData, PickRow, SettingsData, ChoiceRow, HistoryData, HistRow }
+import { HistoryView, HistoryData, HistDay, HistModel, HistFact } from "history.slint";
+export { ModelsData, FileRow, PickerData, PickRow, SettingsData, ChoiceRow, HistoryData, HistDay, HistModel, HistFact }
 
 // A view fades in when it opens (200 ms; none with Windows' animations off).
 component FadeIn inherits Rectangle {
@@ -347,7 +347,7 @@ component NavItem inherits Rectangle {
         }
         Text {
             text: root.label;
-            font-size: Theme.fs-label;
+            font-size: Theme.fs-nav;
             font-weight: root.on ? 600 : 400;
             horizontal-alignment: center;
             color: root.on ? Theme.accent : ta.has-hover ? Theme.text-2 : Theme.muted;

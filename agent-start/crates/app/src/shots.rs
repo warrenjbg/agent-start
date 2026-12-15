@@ -4,7 +4,7 @@
 //! One test draws every window in turn (Slint takes one platform per process).
 
 use crate::{
-    AppWindow, ChoiceRow, FileRow, HistRow, HistoryData, ModelsData, PickRow, PickerData, RamRow, SettingsData, SweepRow,
+    AppWindow, ChoiceRow, FileRow, HistDay, HistFact, HistModel, HistoryData, ModelsData, PickRow, PickerData, RamRow, SettingsData, SweepRow,
     Theme,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
@@ -51,6 +51,7 @@ fn shoot(win: &Rc<MinimalSoftwareWindow>, ui: &impl ComponentHandle, w: u32, h: 
     win.set_size(slint::PhysicalSize::new(w, h));
     ui.show().unwrap();
     let mut buf = vec![Rgb565Pixel(0); (w * h) as usize];
+    slint::platform::update_timers_and_animations();
     win.request_redraw();
     win.draw_if_needed(|r| {
         r.render(&mut buf, w as usize);
@@ -117,39 +118,51 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     let row = |n: &str, s: &str, note: &str, sel: bool, ch: bool| FileRow {
         name: n.into(), size: s.into(), note: note.into(), selectable: sel, chosen: ch,
     };
+    w.set_header("llama-models · 3 models · 24.9 GB".into());
     w.set_folder(r"C:\Users\me\Downloads\llama-models".into());
     w.set_free("212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(vec![
-        row("Qwen3-30B-A3B-Q4_K_M.gguf", "17.3 GB", "in use", false, false),
-        row("gemma-3-12b-it-Q4_K_M.gguf", "6.8 GB", "", true, true),
-        row("mmproj-gemma-3-12b-f16.gguf", "851 MB", "", true, false),
+        row("Qwen3-30B-A3B-Q4_K_M.gguf", "17.3 GB · 4-bit (Q4_K_M)", "in use", false, false),
+        row("gemma-3-12b-it-Q4_K_M.gguf", "6.8 GB · 4-bit (Q4_K_M)", "", true, true),
+        row("mmproj-gemma-3-12b-f16.gguf", "851 MB · pictures add-on", "", true, false),
     ])));
     w.set_can_delete(true);
+    w.set_can_use(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-{t}.bmp")));
+    // the delete question, in place
+    w.set_question("Delete gemma-3-12b-it-Q4_K_M.gguf (6.8 GB) for good? It does not go to the Recycle Bin.".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-delete-{t}.bmp")));
+    w.set_question("".into());
+    // the download page
+    w.set_page(1);
     w.set_repo("unsloth/gemma-3-4b-it-GGUF".into());
     w.set_hf_rows(ModelRc::new(VecModel::from(vec![
         row("gemma-3-4b-it-Q4_K_M.gguf", "2.5 GB", "", true, true),
         row("gemma-3-4b-it-Q8_0.gguf", "4.1 GB", "", true, false),
+        row("gemma-3-4b-it-BF16-00001-of-00002.gguf", "7.8 GB", "not supported", false, false),
     ])));
-    w.set_can_download(true);
+    w.set_can_download(false);
     w.set_downloading(true);
     w.set_dl_status("1.2 of 2.5 GB · 48% · 41 MB/s · about 32 s left".into());
-    shoot(win, &ui, 330, 700, &dir.join(format!("models-{t}.bmp")));
-    // the delete question, in place
-    w.set_question("Delete gemma-3-12b-it-Q4_K_M.gguf (6.8 GB) for good? It does not go to the Recycle Bin.".into());
-    w.set_downloading(false);
-    w.set_dl_status("Download failed: the repo is private or gated".into());
-    w.set_dl_tone(2);
-    shoot(win, &ui, 330, 700, &dir.join(format!("models-delete-{t}.bmp")));
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-download-{t}.bmp")));
+    // Strata's launchers
+    w.set_page(0);
+    w.set_strata(true);
+    w.set_header("Strata · 3 launchers".into());
+    w.set_rows(ModelRc::new(VecModel::from(vec![
+        row("Qwen3-235B", "run-qwen.bat", "in use", true, false),
+        row("GLM-4.5-Air", "run-glm.bat", "", true, true),
+        row("gpt-oss-120b", "run-oss.bat", "", true, false),
+    ])));
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-{t}.bmp")));
     // empty
-    w.set_question("".into());
+    w.set_strata(false);
+    w.set_header("llama-models · 0 models · 0.0 GB".into());
     w.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
-    w.set_hint("No .gguf files in this folder yet · download one below".into());
-    w.set_hf_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
-    w.set_repo("".into());
+    w.set_hint("No .gguf files in this folder yet · Download one".into());
     w.set_can_delete(false);
-    w.set_can_download(false);
-    w.set_dl_status("".into());
-    shoot(win, &ui, 330, 700, &dir.join(format!("models-empty-{t}.bmp")));
+    w.set_can_use(false);
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-empty-{t}.bmp")));
 }
 
 fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
@@ -188,21 +201,30 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     w.set_update_text("Up to date · v1.9.0".into());
     w.set_api_url("http://127.0.0.1:9931/v1".into());
     w.set_data_folder(r"C:\Users\me\AppData\Roaming\AgentStart".into());
+    w.set_sum_behaviour("Games: turn llama.cpp off · memory: ask".into());
+    w.set_sum_protected("2 apps never closed".into());
+    w.set_sum_engine("llama.cpp · llama-server.exe".into());
+    w.set_sum_about("v1.9.0 · Up to date".into());
     w.set_saved_flash(true);
-    shoot(win, &ui, 330, 700, &dir.join(format!("settings-{t}.bmp")));
-    // scrolled down to the engine, with a refused argument under its field
+    shoot(win, &ui, 330, 900, &dir.join(format!("settings-{t}.bmp")));
+    w.set_saved_flash(false);
+    for page in 1..=4 {
+        w.set_page(page);
+        shoot(win, &ui, 330, 900, &dir.join(format!("settings-p{page}-{t}.bmp")));
+    }
+    // the engine page with a refused argument under its field
+    w.set_page(3);
     w.set_last_field("args".into());
     w.set_message("Not saved: --port needs a number".into());
     w.set_message_error(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("settings-error-{t}.bmp")));
+    // protected apps, "Add a running app" open
+    w.set_message("".into());
+    w.set_message_error(false);
+    w.set_page(2);
     w.set_running_open(true);
     w.set_running(strs(&["chrome.exe", "Code.exe", "Spotify.exe"]));
-    win.set_size(slint::PhysicalSize::new(330, 700));
-    ui.show().unwrap();
-    win.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-        position: slint::LogicalPosition::new(160.0, 300.0), delta_x: 0.0, delta_y: -560.0,
-    });
-    ui.hide().unwrap();
-    shoot(win, &ui, 330, 700, &dir.join(format!("settings-error-{t}.bmp")));
+    shoot(win, &ui, 330, 900, &dir.join(format!("settings-running-{t}.bmp")));
 }
 
 fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
@@ -214,38 +236,77 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) 
     let bars: Vec<f32> = (0..30).map(|i| if i % 7 == 3 { 0.0 } else { ((i * 37) % 100) as f32 / 100.0 }).collect();
     w.set_bars(ModelRc::new(VecModel::from(bars)));
     w.set_axis(strs(&["16 Nov", "Tokens out per day", "Today"]));
-    w.set_total_label("Last 30 days".into());
-    w.set_total(strs(&["1,204", "3.42 M", "418 K", "41.7", "61 h 05 m", "842", "1,108"]));
-    let row = |d: bool, l: &str, c: &[&str]| HistRow { is_day: d, label: l.into(), cells: strs(c) };
-    w.set_rows(ModelRc::new(VecModel::from(vec![
-        row(true, "Today", &["38", "120 K", "14.2 K", "44.0", "2 h 10 m", "31.2", "1,240"]),
-        row(false, "Qwen3-30B-A3B-Q4_K_M", &["30", "98.1 K", "11.0 K", "46.3", "1 h 40 m", "24.0", "1,310"]),
-        row(false, "gemma-3-12b-it", &["8", "21.9 K", "3,204", "36.1", "30 m", "7.20", "980"]),
-        row(true, "Yesterday", &["112", "402 K", "38.0 K", "40.2", "6 h 02 m", "–", "–"]),
-        row(true, "Fri 12 Dec", &["0", "–", "–", "–", "< 1 m", "–", "–"]),
+    w.set_total_out("418 K".into());
+    w.set_total_requests("1,204".into());
+    w.set_total_served("61 h 05 m".into());
+    let fact = |l: &str, v: &str| HistFact { label: l.into(), value: v.into() };
+    let model = |l: &str, line: &str, out: &str| HistModel { label: l.into(), line: line.into(), out: out.into() };
+    let day = |l: &str, line: &str, out: &str, models: Vec<HistModel>| HistDay {
+        label: l.into(), line: line.into(), out: out.into(),
+        facts: ModelRc::new(VecModel::from(vec![
+            fact("Requests", "38"), fact("Tokens in", "120 K"), fact("Speed", "44.0 tok/s"),
+            fact("Time served", "2 h 10 m"), fact("GPU energy", "31.2 Wh"), fact("Tokens per Wh", "1,240"),
+        ])),
+        models: ModelRc::new(VecModel::from(models)),
+    };
+    w.set_days(ModelRc::new(VecModel::from(vec![
+        day("Today", "38 requests · 44.0 tok/s", "14.2 K", vec![
+            model("Qwen3-30B-A3B-Q4_K_M", "30 requests · 46.3 tok/s", "11.0 K"),
+            model("gemma-3-12b-it", "8 requests · 36.1 tok/s", "3,204"),
+        ]),
+        day("Yesterday", "112 requests · 40.2 tok/s", "38.0 K", vec![]),
+        day("Fri 12 Dec", "0 requests", "–", vec![]),
+        day("Thu 11 Dec", "64 requests · 41.9 tok/s", "21.7 K", vec![]),
     ])));
     w.set_note(agent_start_core::history_view::NOTE.into());
-    shoot(win, &ui, 330, 700, &dir.join(format!("history-{t}.bmp")));
-    // a bar under the pointer: its day in the caption's place, the other bars dimmed
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-{t}.bmp")));
+    // the day page
+    w.set_open_day(0);
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-day-{t}.bmp")));
+    w.set_open_day(-1);
+    // a bar under the pointer: its day in the caption's place, lighter
     let caps: Vec<String> = (0..30).map(|i| format!("Day {i}: {} tokens out", 1000 + i)).collect();
     w.set_captions(ModelRc::new(VecModel::from(caps.into_iter().map(SharedString::from).collect::<Vec<_>>())));
     win.set_size(slint::PhysicalSize::new(330, 700));
     ui.show().unwrap();
-    win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(150.0, 90.0) });
+    win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(150.0, 130.0) });
     let mut buf = vec![Rgb565Pixel(0); 330 * 700];
     win.request_redraw();
     win.draw_if_needed(|r| {
         r.render(&mut buf, 330);
     });
     std::fs::write(dir.join(format!("history-hover-{t}.bmp")), bmp(&buf, 330, 700)).unwrap();
+    win.dispatch_event(slint::platform::WindowEvent::PointerExited);
     ui.hide().unwrap();
     // nothing yet
-    w.set_bars(ModelRc::new(VecModel::from(vec![0.0f32; 30])));
-    w.set_rows(ModelRc::new(VecModel::from(Vec::<HistRow>::new())));
-    w.set_total(strs(&["0", "–", "–", "–", "–", "–", "–"]));
-    w.set_table_note("No requests in the last 30 days".into());
     w.set_captions(strs(&[]));
-    shoot(win, &ui, 330, 700, &dir.join(format!("history-empty-{t}.bmp")));
+    w.set_bars(ModelRc::new(VecModel::from(vec![0.0f32; 30])));
+    w.set_days(ModelRc::new(VecModel::from(Vec::<HistDay>::new())));
+    w.set_total_out("–".into());
+    w.set_total_requests("0".into());
+    w.set_total_served("–".into());
+    w.set_table_note("No requests in the last 30 days".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-empty-{t}.bmp")));
+}
+
+/// Overview, a sub-page of Settings and History at 150% (the window scaled up as on a 150% Windows display).
+fn scaled(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
+    win.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, false);
+    overview_figures(&ui);
+    serving(&ui);
+    ui.set_pin_vram(true);
+    ui.set_pin_context(true);
+    ui.set_pin_decode(true);
+    shoot(win, &ui, 495, 1300, &dir.join("scaled150-overview-dark.bmp"));
+    ui.set_view(3);
+    ui.global::<SettingsData>().set_page(1);
+    shoot(win, &ui, 495, 1300, &dir.join("scaled150-settings-dark.bmp"));
+    win.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+    ui.set_view(0);
+    shoot(win, &ui, 413, 1100, &dir.join("scaled125-overview-dark.bmp"));
+    win.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
 }
 
 fn floats(v: &[f32]) -> ModelRc<f32> {
@@ -256,6 +317,10 @@ fn floats(v: &[f32]) -> ModelRc<f32> {
 fn scheme(ui: &AppWindow, light: bool) {
     ui.global::<Theme>().invoke_force_scheme(light);
     ui.global::<Theme>().set_motion(false);
+    // the view made with the window started its fade-in with motion on: let it finish (animations advance only
+    // when the platform is told the time has moved)
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    slint::platform::update_timers_and_animations();
 }
 
 /// The figures every Overview picture shares: 32 GB of RAM, 16 GB of video memory, the last 7 requests.
@@ -407,4 +472,5 @@ fn window_pictures() {
         history(&win, &dir, light);
         settings(&win, &dir, light);
     }
+    scaled(&win, &dir);
 }

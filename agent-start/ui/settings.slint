@@ -1,12 +1,12 @@
-// Settings: the choices the Rust app acts on (settings_dialog.py's Behaviour rows, Protected apps, Not a game, the
-// engine's files, the tray, Start with Windows, the daily update check, About). All behaviour lives in Rust
-// (app::settings_ctl, engine_ctl, update_ctl); this file only draws and forwards. Grouped rows (label left, control
-// right) under plain section names. Everything is saved on change - a choice or a switch at once, a text field when
-// Enter is pressed or the field is left - through the same checks as before (paths, arguments, port); a refusal
-// shows its reason under the field, a save a small "Saved". Its figures and callbacks are the SettingsData global.
+// Settings, as Windows Settings lays it out: a start page (the two everyday switches, then one row per sub-page
+// with a one-line summary) and four sub-pages (when other apps need the PC, protected apps, the engine, updates and
+// about). All behaviour lives in Rust (app::settings_ctl, engine_ctl, update_ctl); this file only draws and
+// forwards. Everything is saved on change - a choice or a switch at once, a text field when Enter is pressed or the
+// field is left - through the same checks as before (paths, arguments, port); a refusal shows its reason under the
+// field, a save a small "Saved". Its figures and callbacks are the SettingsData global.
 import { Theme, Motion } from "theme.slint";
 import { Button, Toggle, Divider, SectionName, LabelRow, Link } from "widgets.slint";
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
 
 export struct ChoiceRow {
     label: string,
@@ -53,6 +53,13 @@ export global SettingsData {
     in-out property <string> last-field;
     // a change was just made: "Saved" shows for a moment (unless it was refused)
     in-out property <bool> saved-flash;
+    // 0 the start page, 1 when other apps need the PC, 2 protected apps, 3 the engine, 4 updates and about
+    in-out property <int> page;
+    // the start page's one-line summaries
+    in-out property <string> sum-behaviour;
+    in-out property <string> sum-protected;
+    in-out property <string> sum-engine;
+    in-out property <string> sum-about;
     callback choice(int, int);
     callback reopen-toggled(bool);
     callback autostart-toggled(bool);
@@ -97,6 +104,178 @@ component FieldError inherits Text {
     wrap: word-wrap;
 }
 
+// A short row: the label (and its description, muted, under it) left; the control right.
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    spacing: 12px;
+    min-height: 44px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.label;
+            color: root.enabled ? Theme.text : Theme.muted;
+            font-size: Theme.fs-body;
+            overflow: elide;
+        }
+        if root.hint != "": Text {
+            text: root.hint;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// A switch row.
+component SwitchRow inherits Row {
+    in property <bool> checked;
+    callback toggled(bool);
+    Toggle {
+        checked: root.checked;
+        enabled: root.enabled;
+        toggled(on) => {
+            SettingsData.changed-from("");
+            root.toggled(on);
+        }
+    }
+}
+
+// A plain-text selector: the current value and a chevron; a click lists the choices under the row.
+component Choice inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> choices;
+    in property <int> index;
+    in property <string> field;
+    callback chosen(int);
+    property <bool> open;
+    Rectangle {
+        min-height: 44px;
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: root.label;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Text {
+                text: root.index >= 0 && root.index < root.choices.length ? root.choices[root.index] : "";
+                color: ta.has-hover ? Theme.text : Theme.text-2;
+                font-size: Theme.fs-body;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                overflow: elide;
+                max-width: 160px;
+            }
+            Text {
+                text: root.open ? Theme.i-chevron-up : Theme.i-chevron-down;
+                font-family: Theme.icon-font;
+                font-size: 9px;
+                color: Theme.muted;
+                vertical-alignment: center;
+            }
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open = !root.open; }
+        }
+        accessible-role: combobox;
+        accessible-label: root.label;
+        accessible-value: root.index >= 0 && root.index < root.choices.length ? root.choices[root.index] : "";
+        accessible-action-default => { root.open = !root.open; }
+    }
+    if root.open: VerticalLayout {
+        padding-bottom: 6px;
+        for c[i] in root.choices: Rectangle {
+            height: 32px;
+            border-radius: 6px;
+            background: i == root.index ? Theme.neutral-fill : ot.has-hover ? Theme.hover : transparent;
+            accessible-role: list-item;
+            accessible-label: c;
+            accessible-item-selected: i == root.index;
+            accessible-action-default => { root.open = false; root.chosen(i); }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text {
+                    text: c;
+                    color: Theme.text;
+                    font-size: Theme.fs-body;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                if i == root.index: Text {
+                    text: Theme.i-check;
+                    font-family: Theme.icon-font;
+                    font-size: 11px;
+                    color: Theme.accent;
+                    vertical-alignment: center;
+                }
+            }
+            ot := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.open = false;
+                    if i != root.index {
+                        SettingsData.changed-from(root.field);
+                        root.chosen(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A row of the start page that opens a sub-page: its title, a one-line summary, a chevron.
+component PageRow inherits Rectangle {
+    in property <string> title;
+    in property <string> summary;
+    callback clicked();
+    min-height: 52px;
+    border-radius: 6px;
+    background: ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; easing: Motion.ease; }
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.summary;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text { text: root.title; color: Theme.text; font-size: Theme.fs-body; overflow: elide; }
+            Text { text: root.summary; color: Theme.muted; font-size: Theme.fs-label; overflow: elide; }
+        }
+        Text {
+            text: Theme.i-chevron-right;
+            font-family: Theme.icon-font;
+            font-size: 10px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // A text field saved on Enter or when it is left (only if it was edited); Browse… beside it when asked.
 component SavedField inherits VerticalLayout {
     in property <string> label;
@@ -109,18 +288,20 @@ component SavedField inherits VerticalLayout {
     callback browse-clicked();
     property <bool> dirty;
     spacing: 4px;
+    padding-top: 6px;
+    padding-bottom: 6px;
     Text {
         text: root.label;
         color: Theme.text;
         font-size: Theme.fs-body;
-        wrap: word-wrap;
     }
     HorizontalLayout {
         spacing: 8px;
-        edit := LineEdit {
+        LineEdit {
             text <=> root.value;
             placeholder-text: root.placeholder;
             horizontal-stretch: 1;
+            font-size: Theme.fs-body;
             edited => { root.dirty = true; }
             accepted => {
                 root.dirty = false;
@@ -147,7 +328,7 @@ component SavedField inherits VerticalLayout {
     FieldError { field: root.field; }
 }
 
-// A list of program names: each with Remove, then a field to add one (Enter or Add).
+// A list of program names: each with a remove ×, then a field to add one (Enter or Add).
 component NameList inherits VerticalLayout {
     in property <[string]> names;
     in property <string> empty;
@@ -160,11 +341,11 @@ component NameList inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.fs-label;
         wrap: word-wrap;
-        height: 28px;
+        height: 36px;
         vertical-alignment: center;
     }
     for n[i] in root.names: HorizontalLayout {
-        height: 32px;
+        height: 36px;
         spacing: 8px;
         Text {
             text: n;
@@ -174,20 +355,37 @@ component NameList inherits VerticalLayout {
             horizontal-stretch: 1;
             overflow: elide;
         }
-        Link {
-            text: "Remove";
-            clicked => {
-                SettingsData.changed-from("");
-                root.remove(i);
+        Rectangle {
+            width: Theme.hit;
+            height: Theme.hit;
+            y: (36px - Theme.hit) / 2;
+            border-radius: 6px;
+            background: xt.pressed ? Theme.press : xt.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Remove " + n;
+            accessible-action-default => { SettingsData.changed-from(""); root.remove(i); }
+            Text {
+                text: Theme.i-close;
+                font-family: Theme.icon-font;
+                font-size: 10px;
+                color: xt.has-hover ? Theme.danger : Theme.muted;
+            }
+            xt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    SettingsData.changed-from("");
+                    root.remove(i);
+                }
             }
         }
     }
     HorizontalLayout {
-        padding-top: 4px;
+        padding-top: 8px;
         spacing: 8px;
         edit := LineEdit {
             placeholder-text: root.placeholder;
             horizontal-stretch: 1;
+            font-size: Theme.fs-body;
             accepted => {
                 if self.text != "" {
                     SettingsData.changed-from("");
@@ -208,15 +406,14 @@ component NameList inherits VerticalLayout {
     }
 }
 
+// A group of rows under a plain, muted name.
 component Group inherits VerticalLayout {
     in property <string> name;
-    in property <bool> first;
-    spacing: 4px;
-    padding-top: root.first ? 0px : 10px;
-    if !root.first: Divider { }
-    SectionName {
+    spacing: 0px;
+    padding-top: 8px;
+    if root.name != "": SectionName {
         text: root.name;
-        height: 28px;
+        height: 26px;
         vertical-alignment: bottom;
     }
     @children
@@ -226,13 +423,49 @@ component InfoRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
     spacing: 12px;
-    min-height: 32px;
+    min-height: 40px;
     Text { text: root.label; color: Theme.text; font-size: Theme.fs-body; vertical-alignment: center; }
     Text {
         text: root.value;
         color: Theme.muted;
         font-size: Theme.fs-label;
         horizontal-alignment: right;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+}
+
+// A sub-page's top line: back, then its title.
+component PageHead inherits HorizontalLayout {
+    in property <string> title;
+    spacing: 4px;
+    height: 40px;
+    Rectangle {
+        width: Theme.hit;
+        height: Theme.hit;
+        y: (40px - Theme.hit) / 2;
+        border-radius: 6px;
+        background: bt.pressed ? Theme.press : bt.has-hover ? Theme.hover : transparent;
+        accessible-role: button;
+        accessible-label: "Back";
+        accessible-action-default => { SettingsData.page = 0; }
+        Text {
+            text: "\u{E76B}";
+            font-family: Theme.icon-font;
+            font-size: 12px;
+            color: bt.has-hover ? Theme.text : Theme.text-2;
+        }
+        bt := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { SettingsData.page = 0; }
+        }
+    }
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.fs-name;
+        font-weight: 600;
         vertical-alignment: center;
         horizontal-stretch: 1;
         overflow: elide;
@@ -253,117 +486,165 @@ export component SettingsView inherits Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Theme.pad-window;
-                padding-top: 6px;
+                padding-top: 8px;
                 spacing: 0px;
                 alignment: start;
-                Group {
-                    first: true;
-                    name: "When other apps need the PC";
-                    for c[i] in SettingsData.choices: LabelRow {
-                        label: c.label;
-                        ComboBox {
-                            width: 150px;
-                            model: c.choices;
-                            current-index: c.index;
-                            selected => {
-                                SettingsData.changed-from("");
-                                SettingsData.choice(i, self.current-index);
-                            }
+
+                // ---- the start page
+                if SettingsData.page == 0: VerticalLayout {
+                    Group {
+                        name: "General";
+                        SwitchRow {
+                            label: "Start with Windows";
+                            hint: SettingsData.autostart-hint != "" ? SettingsData.autostart-hint : "In the tray, at sign-in";
+                            checked: SettingsData.autostart;
+                            toggled(on) => { SettingsData.autostart-toggled(on); }
+                        }
+                        SwitchRow {
+                            label: "Keep running in the tray";
+                            hint: SettingsData.tray ? "Closing the window keeps it in the tray"
+                                : "Closing the window exits Agent Start";
+                            checked: SettingsData.tray;
+                            toggled(on) => { SettingsData.tray-toggled(on); }
                         }
                     }
-                    LabelRow {
-                        label: "Reopen the apps that were closed, after turning off";
-                        Toggle {
-                            checked: SettingsData.reopen-after;
-                            toggled(on) => {
-                                SettingsData.changed-from("");
-                                SettingsData.reopen-toggled(on);
-                            }
+                    Rectangle { height: 8px; }
+                    Divider { }
+                    Group {
+                        name: "More settings";
+                        PageRow {
+                            title: "When other apps need the PC";
+                            summary: SettingsData.sum-behaviour;
+                            clicked => { SettingsData.page = 1; }
+                        }
+                        PageRow {
+                            title: "Protected apps";
+                            summary: SettingsData.sum-protected;
+                            clicked => { SettingsData.page = 2; }
+                        }
+                        PageRow {
+                            title: "Engine";
+                            summary: SettingsData.sum-engine;
+                            clicked => { SettingsData.page = 3; }
+                        }
+                        PageRow {
+                            title: "Updates and about";
+                            summary: SettingsData.sum-about;
+                            clicked => { SettingsData.page = 4; }
                         }
                     }
                 }
-                Group {
-                    name: "Protected apps";
+
+                // ---- when other apps need the PC (and the programs that are not games)
+                if SettingsData.page == 1: VerticalLayout {
+                    PageHead { title: "When other apps need the PC"; }
+                    for c[i] in SettingsData.choices: Choice {
+                        label: c.label;
+                        choices: c.choices;
+                        index: c.index;
+                        chosen(k) => { SettingsData.choice(i, k); }
+                    }
+                    SwitchRow {
+                        label: "Reopen closed apps";
+                        hint: "After turning off, the apps closed for it start again";
+                        checked: SettingsData.reopen-after;
+                        toggled(on) => { SettingsData.reopen-toggled(on); }
+                    }
+                    Group {
+                        name: "Not a game";
+                        Text {
+                            text: "Programs in a game folder count as games, except these.";
+                            color: Theme.muted;
+                            font-size: Theme.fs-label;
+                            wrap: word-wrap;
+                        }
+                        NameList {
+                            names: SettingsData.not-game;
+                            empty: "None";
+                            placeholder: "Add a program, e.g. Vortex.exe";
+                            remove(i) => { SettingsData.remove-not-game(i); }
+                            add(t) => { SettingsData.add-not-game(t); }
+                        }
+                    }
+                }
+
+                // ---- protected apps
+                if SettingsData.page == 2: VerticalLayout {
+                    PageHead { title: "Protected apps"; }
+                    Text {
+                        text: "Never offered for closing to make room for the engine.";
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 4px; }
                     NameList {
                         names: SettingsData.protected;
-                        empty: "None · every app may be offered for closing";
-                        placeholder: "Add a program, e.g. obs64.exe";
+                        empty: "None yet";
+                        placeholder: "Add an app, e.g. obs64.exe";
                         remove(i) => { SettingsData.remove-protected(i); }
                         add(t) => { SettingsData.add-protected(t); }
                     }
                     if !SettingsData.running-open: HorizontalLayout {
                         alignment: start;
-                        height: 28px;
-                        Link { text: "Add a running app…"; clicked => { SettingsData.show-running(); } }
+                        height: 36px;
+                        Link {
+                            text: "Add a running app…";
+                            font-size: Theme.fs-body;
+                            clicked => { SettingsData.show-running(); }
+                        }
                     }
-                    if SettingsData.running-open: Rectangle {
-                        background: Theme.surface;
-                        border-radius: Theme.radius-button;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        VerticalLayout {
-                            padding: 8px;
-                            spacing: 2px;
+                    if SettingsData.running-open: VerticalLayout {
+                        padding-top: 10px;
+                        spacing: 0px;
+                        HorizontalLayout {
+                            height: 28px;
+                            SectionName {
+                                text: SettingsData.running-busy ? "Looking at what runs…"
+                                    : SettingsData.running.length == 0 ? "No other running app to protect"
+                                    : "Running apps · click one to protect it";
+                                horizontal-stretch: 1;
+                            }
+                            Link { text: "Close"; clicked => { SettingsData.hide-running(); } }
+                        }
+                        for n[i] in SettingsData.running: Rectangle {
+                            height: 36px;
+                            border-radius: 6px;
+                            background: rr.has-hover ? Theme.hover : transparent;
                             HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
                                 Text {
-                                    text: SettingsData.running-busy ? "Looking at what runs…"
-                                        : SettingsData.running.length == 0 ? "No other running app to protect"
-                                        : "Running apps · click one to protect it";
-                                    color: Theme.muted;
-                                    font-size: Theme.fs-label;
+                                    text: n;
+                                    color: Theme.text;
+                                    font-size: Theme.fs-body;
+                                    vertical-alignment: center;
                                     horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: "Protect";
+                                    color: rr.has-hover ? Theme.text : Theme.muted;
+                                    font-size: Theme.fs-label;
                                     vertical-alignment: center;
                                 }
-                                Link { text: "Close"; clicked => { SettingsData.hide-running(); } }
                             }
-                            for n[i] in SettingsData.running: Rectangle {
-                                height: 30px;
-                                border-radius: 6px;
-                                background: rr.has-hover ? Theme.hover : transparent;
-                                HorizontalLayout {
-                                    padding-left: 6px;
-                                    padding-right: 6px;
-                                    Text {
-                                        text: n;
-                                        color: Theme.text;
-                                        font-size: Theme.fs-body;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: "Protect";
-                                        color: rr.has-hover ? Theme.text : Theme.muted;
-                                        font-size: Theme.fs-label;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                                rr := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        SettingsData.changed-from("");
-                                        SettingsData.protect-running(i);
-                                    }
+                            rr := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    SettingsData.changed-from("");
+                                    SettingsData.protect-running(i);
                                 }
                             }
                         }
                     }
                 }
-                Group {
-                    name: "Not a game";
-                    NameList {
-                        names: SettingsData.not-game;
-                        empty: "None · programs in a game folder count as games";
-                        placeholder: "Add a program, e.g. Vortex.exe";
-                        remove(i) => { SettingsData.remove-not-game(i); }
-                        add(t) => { SettingsData.add-not-game(t); }
-                    }
-                }
-                Group {
-                    name: "Engine · " + SettingsData.engine-name;
-                    spacing: 10px;
+
+                // ---- the engine's files, arguments and port
+                if SettingsData.page == 3: VerticalLayout {
+                    PageHead { title: "Engine · " + SettingsData.engine-name; }
                     if !SettingsData.is-llama: SavedField {
-                        label: "Launcher (run-*.bat; read, never run)";
+                        label: "Launcher (run-*.bat, read but never run)";
                         field: "launcher";
                         value <=> SettingsData.launcher;
                         placeholder: "C:\\Strata\\run-model.bat";
@@ -381,29 +662,6 @@ export component SettingsView inherits Rectangle {
                         browse-clicked => { SettingsData.browse-program(); }
                     }
                     if SettingsData.is-llama: SavedField {
-                        label: "Arguments (Advanced · checked before they are saved)";
-                        field: "args";
-                        browse: false;
-                        value <=> SettingsData.args;
-                        placeholder: "-m model.gguf --port 9931";
-                        save(t) => { SettingsData.save-args(t); }
-                    }
-                    if SettingsData.is-llama: VerticalLayout {
-                        LabelRow {
-                            label: "Port";
-                            ComboBox {
-                                width: 170px;
-                                model: SettingsData.port-labels;
-                                current-index: SettingsData.port-index;
-                                selected => {
-                                    SettingsData.changed-from("port");
-                                    SettingsData.pick-port(self.current-index);
-                                }
-                            }
-                        }
-                        FieldError { field: "port"; }
-                    }
-                    if SettingsData.is-llama: SavedField {
                         label: "Models folder";
                         field: "models";
                         value <=> SettingsData.models-folder;
@@ -412,57 +670,40 @@ export component SettingsView inherits Rectangle {
                         save(t) => { SettingsData.save-models(t); }
                         browse-clicked => { SettingsData.browse-models(); }
                     }
+                    if SettingsData.is-llama: Choice {
+                        label: "Port";
+                        field: "port";
+                        choices: SettingsData.port-labels;
+                        index: SettingsData.port-index;
+                        chosen(k) => { SettingsData.pick-port(k); }
+                    }
+                    if SettingsData.is-llama: FieldError { field: "port"; }
+                    if SettingsData.is-llama: SavedField {
+                        label: "Arguments (checked before they are saved)";
+                        field: "args";
+                        browse: false;
+                        value <=> SettingsData.args;
+                        placeholder: "-m model.gguf --port 9931";
+                        save(t) => { SettingsData.save-args(t); }
+                    }
+                    if SettingsData.alias-supported: SwitchRow {
+                        label: "Hermes alias";
+                        hint: SettingsData.alias-label;
+                        checked: SettingsData.alias;
+                        toggled(on) => { SettingsData.alias-toggled(on); }
+                    }
                 }
-                Group {
-                    name: "Agent Start";
-                    LabelRow {
-                        label: "Keep running in the tray";
-                        hint: SettingsData.tray ? "" : "Closing the window exits Agent Start";
-                        Toggle {
-                            checked: SettingsData.tray;
-                            toggled(on) => {
-                                SettingsData.changed-from("");
-                                SettingsData.tray-toggled(on);
-                            }
-                        }
-                    }
-                    LabelRow {
-                        label: "Start with Windows (in the tray)";
-                        hint: SettingsData.autostart-hint;
-                        Toggle {
-                            checked: SettingsData.autostart;
-                            toggled(on) => {
-                                SettingsData.changed-from("");
-                                SettingsData.autostart-toggled(on);
-                            }
-                        }
-                    }
-                    if SettingsData.alias-supported: LabelRow {
-                        label: SettingsData.alias-label;
-                        Toggle {
-                            checked: SettingsData.alias;
-                            toggled(on) => {
-                                SettingsData.changed-from("");
-                                SettingsData.alias-toggled(on);
-                            }
-                        }
-                    }
-                    LabelRow {
+
+                // ---- updates and about
+                if SettingsData.page == 4: VerticalLayout {
+                    PageHead { title: "Updates and about"; }
+                    SwitchRow {
                         label: "Check for updates daily";
-                        hint: SettingsData.updates-available ? "" : "Installed app only";
+                        hint: SettingsData.updates-available ? "" : "Only the installed app checks";
                         enabled: SettingsData.updates-available;
-                        Toggle {
-                            checked: SettingsData.updates-daily;
-                            enabled: SettingsData.updates-available;
-                            toggled(on) => {
-                                SettingsData.changed-from("");
-                                SettingsData.updates-toggled(on);
-                            }
-                        }
+                        checked: SettingsData.updates-daily;
+                        toggled(on) => { SettingsData.updates-toggled(on); }
                     }
-                }
-                Group {
-                    name: "About";
                     InfoRow {
                         label: "Version";
                         value: SettingsData.update-text != "" ? SettingsData.update-text : SettingsData.version;
@@ -470,24 +711,29 @@ export component SettingsView inherits Rectangle {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
-                        padding-bottom: 4px;
+                        padding-bottom: 6px;
                         if SettingsData.install-label != "": Button {
                             kind: 0;
                             label: SettingsData.install-label;
                             clicked => { SettingsData.install-update(); }
                         }
                         Button {
-                            label: SettingsData.updates-available ? "Check for updates" : "Check (installed app only)";
+                            label: "Check now";
                             enabled: SettingsData.updates-available && !SettingsData.checking;
                             clicked => { SettingsData.check-updates(); }
                         }
                     }
+                    Divider { }
                     InfoRow { label: "API address"; value: SettingsData.api-url; }
                     InfoRow { label: "Data folder"; value: SettingsData.data-folder; }
                     HorizontalLayout {
                         alignment: start;
-                        height: 28px;
-                        Link { text: "Usage history"; clicked => { SettingsData.open-history(); } }
+                        height: 36px;
+                        Link {
+                            text: "Usage history";
+                            font-size: Theme.fs-body;
+                            clicked => { SettingsData.open-history(); }
+                        }
                     }
                 }
             }

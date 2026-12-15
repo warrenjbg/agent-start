@@ -56,14 +56,23 @@ Type: Segoe UI Variable (fallback Segoe UI), tabular numerals for every changing
 
 | Role | Size | Weight |
 |---|---|---|
-| model name | 16 px | 600 (semibold) |
-| numbers | 15 px | 400 |
-| body / buttons / nav labels on hover | 14 px | 400 (buttons 600) |
-| labels, legends, status line | 12 px | 400 |
+| model name, page titles | 15 px | 600 (semibold) |
+| numbers | 14 px | 400 |
+| body / buttons | 13 px | 400 (buttons 600) |
+| labels, legends, status line, second lines | 12 px | 400 |
+| nav labels | 11 px | 400 (active 600) |
+
+Sizes are logical pixels: at 125% / 150% Windows scaling the window is drawn 1.25x / 1.5x larger (checked in the
+picture test).
 
 Spacing on a 4 px grid: window padding 16, engine block padding 12, gap in the block 12 (name/status 2),
 sections 13 top and bottom with a divider between, legend 6 below its bar. Radii: block 10, buttons 8, bars 2.
-Window width 330 px (logical); height fits the content.
+Window width 330 px (logical); height fits the content on Overview; Models, History and Settings are 560 px
+and scroll.
+
+**Frame:** the native Windows frame stays (snap, drag, minimise, close), recoloured through DWM: dark title-bar mode
+follows the theme, caption colour `bg`, border `border`, caption text `text-2`, rounded corners, no maximise button.
+Applied again when the theme changes.
 
 Motion: 150 ms ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) for hover, press and colour changes; 200 ms for the
 "More stats" fold and view changes (fade only, no sliding); exits faster than entrances. Nothing pulses or loops;
@@ -96,10 +105,32 @@ area at least 28 px. Saved in `state.json` `pinned` (same field and values as to
 
 ## Models, History, Settings
 
-Same tokens and rules. Lists are rows with dividers, not cards; each row: name on one line, quieter details (size,
-folder) on a second; "in use" is a small muted badge. Settings is grouped rows (label left, control right) under
-plain section names in `muted` 12 px (no all caps), saved on change with a small "Saved" confirmation; no per-field
-Save buttons. Destructive actions (delete a model) ask in place, naming the file and size.
+Same tokens and rules. Lists are rows with dividers, not cards: name on one line, a quieter second line, a small muted
+badge for "in use" / "current". No dense run-on lines: a second line holds two or three facts at most. Sub-pages
+open in place with a back chevron and the page title (15 px semibold); a click on the bottom bar returns to a view's
+first page.
+
+**Models.** Header line: folder name · count · total size (Strata: "Strata · N launchers"), "Download" at the right
+(llama.cpp only), which opens the Hugging Face download as a sub-page. Rows: the name; size plus one fact (the
+precision read from the file name, "4-bit (Q4_K_M)", or "pictures add-on"; for Strata, the launcher file). The
+selected row gets the `surface` fill with a border, "Use" (the tray's "Switch model" path, never for the current
+model, not while the engine starts or stops) and, for a .gguf, a red delete icon; delete asks in place, naming the
+file and size.
+
+**History.** The range (7 days / 30 days / All) as a segmented control at the top; three totals in a row (Tokens out,
+Requests, Served); the bar chart (newest bar in the accent, the hovered day lighter and named under the chart);
+"By day": one row per day (day name, muted "42 requests · 41 tok/s", tokens out right, chevron). A day opens its own
+page: requests, tokens in, speed, time served, GPU energy, tokens per Wh, its models as rows, and the "kept on this
+PC / GPU energy is the whole card" note at the bottom of that page only.
+
+**Settings** is a start page plus sub-pages, as Windows Settings: "General" with the two everyday switches (Start
+with Windows, Keep running in the tray), then "More settings": four rows, each with a muted one-line summary and a
+chevron - When other apps need the PC (the four choices, reopen closed apps, and the programs that are not games),
+Protected apps (a list with a remove × per row, "Add an app", "Add a running app"), Engine (paths, models folder,
+port, arguments, the Hermes alias; inline validation), Updates and about. Sub-page rows are short: label left, a
+plain-text selector (the value and a chevron; its choices open as a list under the row) or a switch right; a
+switch's description is a muted second line under its label. Everything saves on change with a small "Saved" line;
+a refusal shows under its field. Destructive actions ask in place.
 
 ## Checks before a window is done
 

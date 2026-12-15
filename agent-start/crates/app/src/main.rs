@@ -316,7 +316,7 @@ fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow
         .map(|(name, size, note, selectable, chosen)| FileRow {
             name: name.into(),
             size: size.into(),
-            // a note is a small badge beside the name ("in use by llama.cpp"), without the old " · " joiner
+            // a note is a small badge beside the name ("not supported"), without the old " · " joiner
             note: note.trim_start_matches("· ").into(),
             selectable,
             chosen,
@@ -325,17 +325,127 @@ fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow
     ModelRc::new(VecModel::from(v))
 }
 
-fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl) {
+/// One useful fact about a .gguf from its name: its precision ("4-bit (Q4_K_M)"), or that it is a pictures add-on.
+fn gguf_fact(name: &str) -> Option<String> {
+    let up = name.to_ascii_uppercase();
+    if up.contains("MMPROJ") {
+        return Some("pictures add-on".into());
+    }
+    let stem = up.strip_suffix(".GGUF").unwrap_or(&up);
+    stem.split(['-', '.']).rev().find_map(|tok| {
+        let bits = match tok {
+            "F32" => Some(32),
+            "F16" | "BF16" => Some(16),
+            t if t.starts_with("IQ") || t.starts_with('Q') => {
+                let digits = t.trim_start_matches('I').trim_start_matches('Q');
+                digits.chars().next().filter(char::is_ascii_digit).and_then(|d| d.to_digit(10))
+                    .filter(|_| digits.len() == 1 || digits[1..].starts_with('_'))
+            }
+            _ => None,
+        }?;
+        Some(format!("{bits}-bit ({tok})"))
+    })
+}
+
+/// The tray's "Switch model" entry for a .gguf file of the models folder (the picker's label starts with its name).
+fn model_key_for(file: &str, items: &[(String, String)]) -> Option<String> {
+    let stem = file.strip_suffix(".gguf").or_else(|| file.strip_suffix(".GGUF")).unwrap_or(file);
+    let prefix = format!("{stem} · ");
+    items.iter().find(|(_, key)| key.starts_with(&prefix)).map(|(_, key)| key.clone())
+}
+
+/// A model may be switched to now (as the tray's submenu: not while the engine starts or stops, apps are being
+/// chosen or an update installs).
+fn switch_enabled(c: &EngineCtl) -> bool {
+    matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !c.update_installing.get()
+}
+
+/// The Models view lists Strata's launchers (not .gguf files): the engine config.json names now.
+fn models_strata(ctl: &EngineCtl) -> bool {
+    agent_start_core::engines::backend_of(ctl.cfg()) != "llama_cpp"
+}
+
+/// The selected row's model key in the tray's list, when Use may switch to it: checked exactly as the tray's
+/// submenu checks a pick (offered now, not current, not while the engine starts or stops, apps are chosen or an
+/// update installs). A Strata launcher is selected by its key, so a changed list cannot shift the selection.
+fn models_use_key(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) -> Option<String> {
+    let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
+    let (items, cur) = picker_ctl::tray_list(&cfg_path);
+    let key = if models_strata(ctl) {
+        Some(ui.global::<ModelsData>().get_strata_key().to_string()).filter(|k| !k.is_empty())
+    } else {
+        let v = c.view();
+        let name = v.rows.iter().find(|r| r.4).map(|r| r.0.clone())?;
+        model_key_for(&name, &items)
+    }?;
+    tray_models::TrayModels::new(items, cur, switch_enabled(ctl)).pick(Some(&key)).ok()
+}
+
+fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     let w = ui.global::<ModelsData>();
+    let strata = models_strata(ctl);
+    w.set_strata(strata);
+    let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
+    let (items, cur) = picker_ctl::tray_list(&cfg_path);
+    let serving = ctl.ui == Ui::Serving;
     let v = c.view();
+    if strata {
+        // Strata's launchers, in the same rows: the name, then the launcher; the configured one marked
+        let chosen = w.get_strata_key();
+        let rows: Vec<FileRow> = items
+            .iter()
+            .map(|(label, key)| {
+                let (name, detail) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
+                let current = Some(key) == cur.as_ref();
+                FileRow {
+                    name: name.trim().into(),
+                    size: detail.trim().into(),
+                    note: if current { if serving { "in use" } else { "current" } } else { "" }.into(),
+                    selectable: true,
+                    chosen: !chosen.is_empty() && key.as_str() == chosen.as_str(),
+                }
+            })
+            .collect();
+        w.set_header(format!("Strata · {} launcher{}", rows.len(), if rows.len() == 1 { "" } else { "s" }).into());
+        w.set_rows(ModelRc::new(VecModel::from(rows)));
+        w.set_hint("No launchers found · choose one in Settings › Engine".into());
+        w.set_can_delete(false);
+        w.set_question("".into());
+        w.set_message("".into());
+    } else {
+        let folder_name = std::path::Path::new(&v.folder)
+            .file_name()
+            .map_or_else(|| v.folder.clone(), |f| f.to_string_lossy().into_owned());
+        let n = v.rows.len();
+        w.set_header(
+            format!("{folder_name} · {n} model{} · {}", if n == 1 { "" } else { "s" },
+                    gb(Some(v.total_bytes as f64 / (1024.0 * 1024.0)), 1))
+                .into(),
+        );
+        let rows: Vec<FileRow> = v
+            .rows
+            .iter()
+            .map(|(name, size, note, selectable, chosen)| {
+                let current = model_key_for(name, &items).is_some_and(|k| Some(&k) == cur.as_ref());
+                let badge = if !note.is_empty() { "in use" } else if current { "current" } else { "" };
+                let second = match gguf_fact(name) {
+                    Some(f) => format!("{size} · {f}"),
+                    None => size.clone(),
+                };
+                FileRow { name: name.into(), size: second.into(), note: badge.into(), selectable: *selectable,
+                          chosen: *chosen }
+            })
+            .collect();
+        w.set_rows(ModelRc::new(VecModel::from(rows)));
+        w.set_hint(v.hint.clone().into());
+        w.set_can_delete(v.can_delete);
+        w.set_question(v.question.clone().into());
+        w.set_message(v.message.clone().into());
+        w.set_message_tone(v.tone);
+    }
+    w.set_can_use(models_use_key(ui, c, ctl).is_some());
     w.set_folder(v.folder.into());
     w.set_free(v.free.into());
-    w.set_rows(file_rows(v.rows));
-    w.set_hint(v.hint.into());
-    w.set_can_delete(v.can_delete);
-    w.set_question(v.question.into());
-    w.set_message(v.message.into());
-    w.set_message_tone(v.tone);
     w.set_hf_rows(file_rows(v.hf_rows));
     w.set_can_download(v.can_download);
     w.set_downloading(v.downloading);
@@ -357,23 +467,25 @@ fn leave_models(slot: &ModelsSlot) -> bool {
 
 /// Models: fills the Models view (the controller is made on first open). A view that was left is opened again
 /// with a fresh flow (its flow ignores every later answer); a running download stays cancellable.
-fn open_models(ui: &AppWindow, slot: &ModelsSlot, cfg: &serde_json::Value, pending: &Rc<Cell<i32>>) {
+fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, pending: &Rc<Cell<i32>>) {
     let existing = slot.borrow().as_ref().map(|(c, _)| c.clone());
     if let Some(c) = existing {
         if c.borrow_mut().flow().closed() {
             c.borrow_mut().reopen(); // the download state is kept: a running download stays cancellable
         }
-        draw_models(ui, &c.borrow());
+        ui.global::<ModelsData>().set_page(0);
+        draw_models(ui, &c.borrow(), &ctl.borrow());
         return;
     }
     let w = ui.global::<ModelsData>();
-    let c = Rc::new(RefCell::new(models_ctl::ModelsCtl::new(&settings_ctl::models_folder(cfg))));
+    let cfg = ctl.borrow().cfg().clone();
+    let c = Rc::new(RefCell::new(models_ctl::ModelsCtl::new(&settings_ctl::models_folder(&cfg))));
     let ua = format!("AgentStart/{}", env!("AGENT_START_VERSION"));
     let redraw = {
-        let (ww, cc) = (ui.as_weak(), c.clone());
+        let (ww, cc, ctl) = (ui.as_weak(), c.clone(), ctl.clone());
         move || {
             if let Some(ui) = ww.upgrade() {
-                draw_models(&ui, &cc.borrow());
+                draw_models(&ui, &cc.borrow(), &ctl.borrow());
             }
         }
     };
@@ -389,7 +501,43 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, cfg: &serde_json::Value, pendi
             });
         }};
     }
-    on!(on_choose, |m, i: i32| m.choose(i.max(0) as usize));
+    {
+        // a .gguf file goes to the folder flow (delete); a Strata launcher is only marked
+        let (cc, rd, ww, ctl) = (c.clone(), redraw.clone(), ui.as_weak(), ctl.clone());
+        w.on_choose(move |i| {
+            let Some(ui) = ww.upgrade() else { return };
+            let m = ui.global::<ModelsData>();
+            if models_strata(&ctl.borrow()) {
+                // the row as drawn: its launcher's key (the list is read again for each draw)
+                let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
+                let (items, _) = picker_ctl::tray_list(&cfg_path);
+                let key = m.get_rows().row_data(i.max(0) as usize).and_then(|row| {
+                    items.iter().find(|(label, _)| {
+                        label.split_once(" · ").map_or(label.as_str(), |p| p.0).trim() == row.name.as_str()
+                    })
+                });
+                m.set_strata_key(key.map(|(_, k)| k.clone()).unwrap_or_default().into());
+            } else {
+                cc.borrow_mut().choose(i.max(0) as usize);
+            }
+            rd();
+        });
+    }
+    {
+        // Use: the tray's "Switch model" path (off: saved; serving: the safe stop, then the new model starts)
+        let (cc, rd, ww, ctl) = (c.clone(), redraw.clone(), ui.as_weak(), ctl.clone());
+        w.on_use_chosen(move || {
+            let Some(ui) = ww.upgrade() else { return };
+            let key = models_use_key(&ui, &cc.borrow(), &ctl.borrow());
+            if let Some(key) = key {
+                let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
+                let (items, cur) = picker_ctl::tray_list(&cfg_path);
+                let enabled = switch_enabled(&ctl.borrow());
+                tray_model_pick(&ctl, &tray_models::TrayModels::new(items, cur, enabled), &key);
+            }
+            rd();
+        });
+    }
     on!(on_ask, |m| m.flow().ask());
     on!(on_keep, |m| m.flow().keep());
     on!(on_confirm, |m| m.flow().confirm());
@@ -726,7 +874,24 @@ fn strings(v: Vec<String>) -> ModelRc<SharedString> {
 fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl, hooks: &AppHooks) {
     let w = ui.global::<SettingsData>();
     let b = ctl.behaviour();
-    let rows: Vec<ChoiceRow> = settings_ctl::behaviour_rows(&b)
+    let behaviour = settings_ctl::behaviour_rows(&b);
+    // the start page's summaries: "Games: turn Strata off · memory: ask", "2 apps never closed", ...
+    let pick = |key: &str| {
+        behaviour.iter().find(|r| r.0 == key).and_then(|r| r.2.get(r.3)).map(|c| c.to_lowercase()).unwrap_or_default()
+    };
+    w.set_sum_behaviour(format!("Games: {} · memory: {}", pick("games"), pick("memory")).into());
+    w.set_sum_protected(
+        match c.protected.len() {
+            0 => "None yet".to_string(),
+            1 => "1 app never closed".to_string(),
+            n => format!("{n} apps never closed"),
+        }
+        .into(),
+    );
+    let file = |p: &str| std::path::Path::new(p).file_name().map(|f| f.to_string_lossy().into_owned());
+    let engine_file = if c.engine_id == "llama_cpp" { file(&c.program) } else { file(&c.launcher) };
+    w.set_sum_engine(format!("{} · {}", b.engine, engine_file.unwrap_or_else(|| "not set up".into())).into());
+    let rows: Vec<ChoiceRow> = behaviour
         .into_iter()
         .map(|(_, label, choices, i)| ChoiceRow { label: label.into(), choices: strings(choices), index: i as i32 })
         .collect();
@@ -782,6 +947,11 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
         .into(),
     );
     w.set_version(format!("v{}", update_ctl::VERSION).into());
+    let about = u.about_text();
+    w.set_sum_about(
+        if about.is_empty() { format!("v{}", update_ctl::VERSION) } else { format!("v{} · {about}", update_ctl::VERSION) }
+            .into(),
+    );
     w.set_data_folder(agent_start_system::engine_sys::data_dir().display().to_string().into());
     let api = ctl.cfg().get("endpoint_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
     w.set_api_url(api.into());
@@ -889,6 +1059,7 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
     if let Some((c, _)) = slot.borrow().as_ref() {
         *c.borrow_mut() = load();
         hooks.updates.borrow_mut().manual_text.clear();
+        ui.global::<SettingsData>().set_page(0); // the start page at each open
         draw_settings(ui, &c.borrow(), &ctl.borrow(), hooks);
         return;
     }
@@ -1167,7 +1338,8 @@ impl ArgOf for i32 {
 /// The History view's range (0 7 days, 1 30 days, 2 all).
 type HistorySlot = Rc<Cell<usize>>;
 
-/// The History view's figures for one range (core::history_view on the live history).
+/// The History view's figures for one range (core::history_view on the live history): three totals, the chart,
+/// and one row per day with its models and figures for its own page.
 fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
     use agent_start_core::history_view as hv;
     let w = ui.global::<HistoryData>();
@@ -1182,14 +1354,50 @@ fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
     w.set_bars(ModelRc::new(VecModel::from(bars)));
     w.set_axis(strings(v.axis.to_vec()));
     w.set_captions(strings(hv::hover_captions(&v, &today)));
-    w.set_total_label(v.total_label.into());
-    w.set_total(strings(v.total.to_vec()));
-    let rows: Vec<HistRow> = v
-        .rows
-        .into_iter()
-        .map(|r| HistRow { is_day: r.is_day, label: r.label.into(), cells: strings(r.cells.to_vec()) })
-        .collect();
-    w.set_rows(ModelRc::new(VecModel::from(rows)));
+    // cells: Requests, Tokens in, Tokens out, Tok/s, Served, GPU Wh, Tok/Wh (history_view::COLUMNS after "Day")
+    w.set_total_out(v.total[2].clone().into());
+    w.set_total_requests(v.total[0].clone().into());
+    w.set_total_served(v.total[4].clone().into());
+    let line = |c: &[String; 7]| {
+        let speed = if c[3] == "–" { String::new() } else { format!(" · {} tok/s", c[3]) };
+        format!("{} requests{speed}", c[0])
+    };
+    let mut days: Vec<HistDay> = Vec::new();
+    let mut models: Vec<HistModel> = Vec::new();
+    let flush = |days: &mut Vec<HistDay>, models: &mut Vec<HistModel>| {
+        if let Some(d) = days.last_mut() {
+            d.models = ModelRc::new(VecModel::from(std::mem::take(models)));
+        }
+    };
+    for r in v.rows {
+        if r.is_day {
+            flush(&mut days, &mut models);
+            let c = &r.cells;
+            let fact = |label: &str, value: &str| HistFact { label: label.into(), value: value.into() };
+            let facts = vec![
+                fact("Requests", &c[0]),
+                fact("Tokens in", &c[1]),
+                fact("Speed", &if c[3] == "–" { c[3].clone() } else { format!("{} tok/s", c[3]) }),
+                fact("Time served", &c[4]),
+                fact("GPU energy", &if c[5] == "–" { c[5].clone() } else { format!("{} Wh", c[5]) }),
+                fact("Tokens per Wh", &c[6]),
+            ];
+            days.push(HistDay {
+                label: r.label.into(),
+                line: line(c).into(),
+                out: c[2].clone().into(),
+                facts: ModelRc::new(VecModel::from(facts)),
+                models: ModelRc::default(),
+            });
+        } else {
+            models.push(HistModel { label: r.label.into(), line: line(&r.cells).into(), out: r.cells[2].clone().into() });
+        }
+    }
+    flush(&mut days, &mut models);
+    if w.get_open_day() >= days.len() as i32 {
+        w.set_open_day(-1);
+    }
+    w.set_days(ModelRc::new(VecModel::from(days)));
     w.set_table_note(v.table_note.into());
     w.set_note(hv::NOTE.into());
 }
@@ -1538,8 +1746,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             match to {
-                1 => open_models(&ui, &models, &ctl.borrow().cfg().clone(), &pending),
-                2 => draw_history(&ui, history.get(), &ctl.borrow()),
+                1 => open_models(&ui, &models, &ctl, &pending),
+                2 => {
+                    ui.global::<HistoryData>().set_open_day(-1); // the list first
+                    draw_history(&ui, history.get(), &ctl.borrow())
+                }
                 3 => open_settings(&ui, &settings, &ctl, &hooks),
                 _ => {}
             }
@@ -1662,13 +1873,40 @@ fn main() -> Result<(), slint::PlatformError> {
         let ctl = ctl.clone();
         let engine_mb_shared = engine_mb_shared.clone();
         let mut last_scan_ask: Option<Instant> = None;
+        // the frame's colours were applied to this window in this theme
+        let mut frame_done: Option<(isize, bool)> = None;
         let updates = updates.clone();
         let settings = settings.clone();
         let models = models.clone();
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            // the Models view on screen follows the engine (its state, an engine switch) once a second
+            if ui.get_view() == 1
+                && let Some((mc, _)) = models.borrow().as_ref()
+            {
+                draw_models(&ui, &mc.borrow(), &ctl.borrow());
+            }
             // Windows' "Animation effects" off: state changes without motion (read again each second: it is live)
             ui.global::<Theme>().set_motion(agent_start_system::ui_prefs::animations_on());
+            // the Windows frame in the theme's colours (again when the theme changes); no maximise button
+            if ui.window().is_visible()
+                && let Some(hwnd) = agent_start_system::singleton::own_window("Agent Start")
+            {
+                let theme = ui.global::<Theme>();
+                let dark = theme.get_dark();
+                if frame_done != Some((hwnd, dark)) {
+                    let rgb = |c: Color| ((c.red() as u32) << 16) | ((c.green() as u32) << 8) | c.blue() as u32;
+                    agent_start_system::ui_prefs::style_frame(hwnd, agent_start_system::ui_prefs::Frame {
+                        dark,
+                        caption: rgb(theme.get_bg()),
+                        border: rgb(theme.get_border()),
+                        text: rgb(theme.get_text_2()),
+                    });
+                    frame_done = Some((hwnd, dark));
+                } else {
+                    agent_start_system::ui_prefs::no_maximize(hwnd);
+                }
+            }
             // ask for a breakdown scan only while the window is on screen, at most every SCAN_S
             if ui.window().is_visible() && !ui.window().is_minimized()
                 && last_scan_ask.is_none_or(|t| t.elapsed().as_secs_f64() >= ram_breakdown::SCAN_S)
@@ -1916,6 +2154,30 @@ fn main() -> Result<(), slint::PlatformError> {
     let res = slint::run_event_loop_until_quit();
     ctl.borrow_mut().final_flush(); // the last minute of serving time and energy into usage.json
     res
+}
+
+#[cfg(test)]
+mod models_view_tests {
+    use super::*;
+
+    #[test]
+    fn a_gguf_says_its_precision() {
+        assert_eq!(gguf_fact("Qwen3-30B-A3B-Q4_K_M.gguf").as_deref(), Some("4-bit (Q4_K_M)"));
+        assert_eq!(gguf_fact("gemma-3-4b-it-Q8_0.gguf").as_deref(), Some("8-bit (Q8_0)"));
+        assert_eq!(gguf_fact("model.IQ3_XXS.gguf").as_deref(), Some("3-bit (IQ3_XXS)"));
+        assert_eq!(gguf_fact("x-BF16-00001-of-00002.gguf").as_deref(), Some("16-bit (BF16)"));
+        assert_eq!(gguf_fact("mmproj-gemma-3-12b-f16.gguf").as_deref(), Some("pictures add-on"));
+        assert_eq!(gguf_fact("Qwen3-30B-A3B.gguf"), None, "30B / A3B are sizes, not precisions");
+    }
+
+    #[test]
+    fn a_file_finds_its_picker_entry() {
+        let items = vec![("a · 1 GB".to_string(), "a · 1 GB".to_string()),
+                         ("ab · 2 GB".to_string(), "ab · 2 GB".to_string())];
+        assert_eq!(model_key_for("ab.gguf", &items).as_deref(), Some("ab · 2 GB"));
+        assert_eq!(model_key_for("a.gguf", &items).as_deref(), Some("a · 1 GB"));
+        assert_eq!(model_key_for("c.gguf", &items), None);
+    }
 }
 
 #[cfg(test)]
