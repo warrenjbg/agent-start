@@ -1,6 +1,7 @@
 fn main() {
-    // the dark Fluent style for the few standard widgets (the models window's text field), as the window is dark
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
+    // the Fluent style for the few standard widgets (text fields, drop-downs): it follows Palette.color-scheme, the
+    // Windows app theme the window follows too (ui/theme.slint)
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("../../ui/main.slint", config).expect("compile ui/main.slint");
     // The app version has one home, version.py at the repo root (AGENTS.md); the update check and its User-Agent
     // read it from here, so an installed Rust build never reports Cargo's own 0.1.0.

@@ -17,10 +17,10 @@ component Segment inherits Rectangle {
     callback clicked();
     height: 28px;
     border-radius: 7px;
-    background: root.on ? Theme.raised-hover : ta.has-hover && root.enabled ? Theme.raised : transparent;
+    background: root.on ? Theme.neutral-fill : ta.has-hover && root.enabled ? Theme.neutral-fill : transparent;
     Text {
         text: root.label;
-        color: root.on ? Theme.text : root.enabled ? Theme.text2 : Theme.muted;
+        color: root.on ? Theme.text : root.enabled ? Theme.text-2 : Theme.muted;
         font-size: Theme.fs-body;
     }
     ta := TouchArea {
@@ -67,9 +67,9 @@ export component PickerWindow inherits Window {
     VerticalLayout {
         padding: 16px;
         spacing: 10px;
-        Text { text: "Engine"; color: Theme.muted; font-size: Theme.fs-caption; }
+        Text { text: "Engine"; color: Theme.muted; font-size: Theme.fs-label; }
         Rectangle {
-            background: Theme.card;
+            background: Theme.surface;
             border-radius: 9px;
             height: 36px;
             HorizontalLayout {
@@ -88,15 +88,15 @@ export component PickerWindow inherits Window {
             Text {
                 text: root.source;
                 color: Theme.muted;
-                font-size: Theme.fs-caption;
+                font-size: Theme.fs-label;
                 overflow: elide;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
             if root.can-search: Text {
                 text: root.searching ? "Searching…" : "Search this PC";
-                color: root.searching ? Theme.muted : st.has-hover ? Theme.accent-hover : Theme.accent;
-                font-size: Theme.fs-caption;
+                color: root.searching ? Theme.muted : st.has-hover ? Theme.accent : Theme.accent;
+                font-size: Theme.fs-label;
                 vertical-alignment: center;
                 st := TouchArea {
                     enabled: !root.searching;
@@ -107,7 +107,7 @@ export component PickerWindow inherits Window {
         }
         if root.builds.length > 0: HorizontalLayout {
             spacing: 10px;
-            Text { text: "Build"; color: Theme.text2; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "Build"; color: Theme.text-2; vertical-alignment: center; horizontal-stretch: 1; }
             ComboBox {
                 width: 300px;
                 model: root.builds;
@@ -116,8 +116,8 @@ export component PickerWindow inherits Window {
             }
         }
         Rectangle {
-            background: Theme.card;
-            border-radius: Theme.radius;
+            background: Theme.surface;
+            border-radius: Theme.radius-block;
             min-height: 140px;
             vertical-stretch: 1;
             ScrollView {
@@ -127,7 +127,7 @@ export component PickerWindow inherits Window {
                     for row[i] in root.rows: Rectangle {
                         height: 30px;
                         border-radius: 6px;
-                        background: i == root.chosen ? Theme.raised-hover : rt.has-hover ? Theme.raised : transparent;
+                        background: i == root.chosen ? Theme.neutral-fill : rt.has-hover ? Theme.neutral-fill : transparent;
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -142,7 +142,7 @@ export component PickerWindow inherits Window {
                             if row.current: Text {
                                 text: "in use";
                                 color: Theme.accent;
-                                font-size: Theme.fs-caption;
+                                font-size: Theme.fs-label;
                                 vertical-alignment: center;
                             }
                         }
@@ -156,7 +156,7 @@ export component PickerWindow inherits Window {
         }
         if root.ctx-labels.length > 0: HorizontalLayout {
             spacing: 10px;
-            Text { text: "Context"; color: Theme.text2; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "Context"; color: Theme.text-2; vertical-alignment: center; horizontal-stretch: 1; }
             ComboBox {
                 width: 220px;
                 model: root.ctx-labels;
@@ -168,7 +168,7 @@ export component PickerWindow inherits Window {
             spacing: 10px;
             Text {
                 text: root.vision-label;
-                color: Theme.text2;
+                color: Theme.text-2;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 overflow: elide;
@@ -180,7 +180,7 @@ export component PickerWindow inherits Window {
         }
         if root.message != "": Text {
             text: root.message;
-            color: Theme.text2;
+            color: Theme.text-2;
             wrap: word-wrap;
         }
         HorizontalLayout {

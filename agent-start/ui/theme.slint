@@ -1,23 +1,89 @@
-// The colours and sizes both windows share.
+// Every colour, size and duration the windows use (docs/design.md, "Tokens"): one dark and one light set. No
+// literal colour anywhere else. The set follows the Windows app theme live: Slint's winit backend reads it and
+// updates Palette.color-scheme when the user switches (WM_SETTINGCHANGE), and the standard widgets follow the same
+// value. A picture test may set Palette.color-scheme itself (Theme.force-scheme).
+import { Palette } from "std-widgets.slint";
+
 export global Theme {
-    out property <color> bg: #141518;
-    out property <color> card: #1c1d21;
-    out property <color> raised: #26282d;
-    out property <color> raised-hover: #2e3036;
-    out property <color> hair: #2a2c32;
-    out property <color> text: #ececef;
-    out property <color> text2: #b4b7bf;
-    out property <color> muted: #8b8f99;
-    out property <color> accent: #3ecf8e;
-    out property <color> accent-hover: #52d89b;
-    out property <color> danger: #d9534f;
-    out property <color> danger-hover: #e4635f;
-    out property <color> apps: #6e7480;
-    out property <length> radius: 12px;
-    out property <length> fs-body: 13px;
-    out property <length> fs-caption: 11px;
+    // unknown (no answer from Windows yet) counts as dark, the app's look before it followed the theme
+    out property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    // Windows' "Animation effects" (SPI_GETCLIENTAREAANIMATION): off = state changes without motion
+    in-out property <bool> motion: true;
+
+    out property <color> bg: dark ? #16171d : #f7f7fa;
+    out property <color> surface: dark ? #1d1f27 : #ffffff;
+    out property <color> border: dark ? #2a2d38 : #e1e2e9;
+    out property <color> divider: dark ? #24262f : #e6e7ee;
+    out property <color> text: dark ? #e7e8ee : #1b1c22;
+    out property <color> text-2: dark ? #b6b9c7 : #3c3f4c;
+    out property <color> muted: dark ? #8d91a3 : #62667a;
+    out property <color> track: dark ? #24262f : #e6e7ee;
+    out property <color> accent: dark ? #dfe3ec : #2a2c35;
+    out property <color> on-accent: dark ? #16171d : #ffffff;
+    out property <color> neutral-fill: dark ? #2a2d38 : #eceef3;
+    out property <color> apps: dark ? #4a4e5e : #b4b7c4;
+    out property <color> second: dark ? #6c7080 : #9a9eae;
+    out property <color> history: dark ? #30333f : #d9dbe4;
+    out property <color> ok: dark ? #4fbf8a : #2f9e6b;
+    out property <color> warn: dark ? #e0a84a : #c98a1c;
+    out property <color> danger: dark ? #ef6b63 : #c63d36;
+    // hover / press: the fill moves one small step toward the text colour (no extra hue)
+    out property <color> hover: dark ? #ffffff.with-alpha(0.05) : #000000.with-alpha(0.04);
+    out property <color> press: dark ? #ffffff.with-alpha(0.09) : #000000.with-alpha(0.08);
+
+    // type (Segoe UI Variable, fallback Segoe UI; numbers tabular)
+    out property <string> font: "Segoe UI Variable Text";
+    out property <length> fs-name: 16px;
+    out property <length> fs-number: 15px;
+    out property <length> fs-body: 14px;
+    out property <length> fs-label: 12px;
+
+    // spacing (4 px grid), radii, sizes
+    out property <length> pad-window: 16px;
+    out property <length> pad-block: 12px;
+    out property <length> gap-block: 12px;
+    out property <length> section-pad: 13px;
+    out property <length> legend-gap: 6px;
+    out property <length> radius-block: 10px;
+    out property <length> radius-button: 8px;
+    out property <length> radius-bar: 2px;
+    out property <length> bar-height: 6px;
+    out property <length> bar-gap: 2px;
+    out property <length> button-height: 40px;
+    out property <length> row-height: 36px;
+    out property <length> nav-height: 56px;
+    out property <length> hit: 28px;
+    out property <length> window-width: 330px;
+
+    // motion: 150 ms ease-out for hover / press / colour, 200 ms for the fold and view changes, exits faster
+    out property <duration> fast: motion ? 150ms : 0ms;
+    out property <duration> fold: motion ? 200ms : 0ms;
+    out property <duration> exit: motion ? 120ms : 0ms;
+
     // Windows 11's icon font (Windows 10 has the same code points in Segoe MDL2 Assets)
     out property <string> icon-font: "Segoe Fluent Icons";
-    out property <string> chevron-down: "\u{E70D}";
-    out property <string> chevron-up: "\u{E70E}";
+    out property <string> i-chevron-down: "\u{E70D}";
+    out property <string> i-chevron-up: "\u{E70E}";
+    out property <string> i-chevron-right: "\u{E76C}";
+    out property <string> i-power: "\u{E7E8}";
+    out property <string> i-pin: "\u{E718}";
+    out property <string> i-pinned: "\u{E841}";
+    out property <string> i-home: "\u{E80F}";
+    out property <string> i-models: "\u{E8F1}";
+    out property <string> i-history: "\u{E81C}";
+    out property <string> i-settings: "\u{E713}";
+    out property <string> i-close: "\u{E711}";
+    out property <string> i-check: "\u{E73E}";
+    out property <string> i-select: "\u{E8AB}";
+
+    // a picture test's light / dark (the running app follows Windows)
+    public function force-scheme(light: bool) {
+        Palette.color-scheme = light ? ColorScheme.light : ColorScheme.dark;
+    }
+}
+
+// The ease-out curve (cubic-bezier(0.16, 1, 0.3, 1)). Kept out of Theme: an easing cannot be part of the API Rust
+// sees, and main.slint re-exports Theme.
+export global Motion {
+    out property <easing> ease: cubic-bezier(0.16, 1, 0.3, 1);
 }

@@ -14,7 +14,7 @@ export struct ChoiceRow {
 
 component Heading inherits Text {
     color: Theme.muted;
-    font-size: Theme.fs-caption;
+    font-size: Theme.fs-label;
     font-weight: 600;
 }
 
@@ -29,7 +29,7 @@ component SwitchRow inherits HorizontalLayout {
         horizontal-stretch: 1;
         alignment: center;
         Text { text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
-        if root.hint != "": Text { text: root.hint; color: Theme.muted; font-size: Theme.fs-caption; wrap: word-wrap; }
+        if root.hint != "": Text { text: root.hint; color: Theme.muted; font-size: Theme.fs-label; wrap: word-wrap; }
     }
     Switch {
         checked: root.checked;
@@ -45,14 +45,14 @@ component NameList inherits VerticalLayout {
     callback remove(int);
     callback add(string);
     spacing: 4px;
-    if root.names.length == 0: Text { text: root.empty; color: Theme.muted; font-size: Theme.fs-caption; }
+    if root.names.length == 0: Text { text: root.empty; color: Theme.muted; font-size: Theme.fs-label; }
     for n[i] in root.names: HorizontalLayout {
         spacing: 8px;
         Text { text: n; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
         Text {
             text: "Remove";
             color: rm.has-hover ? Theme.text : Theme.muted;
-            font-size: Theme.fs-caption;
+            font-size: Theme.fs-label;
             vertical-alignment: center;
             rm := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
         }
@@ -78,7 +78,7 @@ component PathRow inherits VerticalLayout {
     callback save(string);
     callback browse();
     spacing: 4px;
-    Text { text: root.label; color: Theme.text2; }
+    Text { text: root.label; color: Theme.text-2; }
     HorizontalLayout {
         spacing: 8px;
         path := LineEdit { text <=> root.value; placeholder-text: root.placeholder; horizontal-stretch: 1; }
@@ -90,8 +90,8 @@ component PathRow inherits VerticalLayout {
 component Link inherits Text {
     in property <bool> enabled: true;
     callback clicked();
-    color: !root.enabled ? Theme.muted : ta.has-hover ? Theme.accent-hover : Theme.accent;
-    font-size: Theme.fs-caption;
+    color: !root.enabled ? Theme.muted : ta.has-hover ? Theme.accent : Theme.accent;
+    font-size: Theme.fs-label;
     ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: self.enabled ? pointer : default;
@@ -106,7 +106,7 @@ component InfoRow inherits HorizontalLayout {
     Text { text: root.label; color: Theme.text; vertical-alignment: center; }
     Text {
         text: root.value;
-        color: Theme.text2;
+        color: Theme.text-2;
         horizontal-alignment: right;
         vertical-alignment: center;
         horizontal-stretch: 1;
@@ -216,7 +216,7 @@ export component SettingsWindow inherits Window {
                     clicked => { root.show-running(); }
                 }
                 if root.running-open: Rectangle {
-                    background: Theme.card;
+                    background: Theme.surface;
                     border-radius: 8px;
                     VerticalLayout {
                         padding: 8px;
@@ -227,7 +227,7 @@ export component SettingsWindow inherits Window {
                                     : root.running.length == 0 ? "No other running app to protect"
                                     : "Running apps · click one to protect it";
                                 color: Theme.muted;
-                                font-size: Theme.fs-caption;
+                                font-size: Theme.fs-label;
                                 horizontal-stretch: 1;
                             }
                             Link { text: "Close"; clicked => { root.hide-running(); } }
@@ -235,7 +235,7 @@ export component SettingsWindow inherits Window {
                         for n[i] in root.running: Rectangle {
                             height: 24px;
                             border-radius: 5px;
-                            background: rr.has-hover ? Theme.raised : transparent;
+                            background: rr.has-hover ? Theme.neutral-fill : transparent;
                             HorizontalLayout {
                                 padding-left: 6px;
                                 padding-right: 6px;
@@ -243,7 +243,7 @@ export component SettingsWindow inherits Window {
                                 Text {
                                     text: "Protect";
                                     color: rr.has-hover ? Theme.accent : Theme.muted;
-                                    font-size: Theme.fs-caption;
+                                    font-size: Theme.fs-label;
                                     vertical-alignment: center;
                                 }
                             }
@@ -278,7 +278,7 @@ export component SettingsWindow inherits Window {
                 }
                 if root.is-llama: VerticalLayout {
                     spacing: 4px;
-                    Text { text: "Arguments (Advanced · checked before they are saved)"; color: Theme.text2; }
+                    Text { text: "Arguments (Advanced · checked before they are saved)"; color: Theme.text-2; }
                     HorizontalLayout {
                         spacing: 8px;
                         args-box := LineEdit {
@@ -291,7 +291,7 @@ export component SettingsWindow inherits Window {
                 }
                 if root.is-llama: HorizontalLayout {
                     spacing: 10px;
-                    Text { text: "Port"; color: Theme.text2; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: "Port"; color: Theme.text-2; vertical-alignment: center; horizontal-stretch: 1; }
                     ComboBox {
                         model: root.port-labels;
                         current-index: root.port-index;
@@ -337,7 +337,7 @@ export component SettingsWindow inherits Window {
                     Text { text: "Version"; color: Theme.text; vertical-alignment: center; }
                     Text {
                         text: root.update-text != "" ? root.update-text : root.version;
-                        color: Theme.text2;
+                        color: Theme.text-2;
                         vertical-alignment: center;
                         horizontal-alignment: right;
                         horizontal-stretch: 1;
@@ -360,13 +360,13 @@ export component SettingsWindow inherits Window {
             }
         }
         if root.message != "": Rectangle {
-            background: Theme.card;
+            background: Theme.surface;
             height: msg.preferred-height + 16px;
             msg := Text {
                 x: 18px;
                 width: parent.width - 36px;
                 text: root.message;
-                color: root.message-error ? #f08a87 : Theme.text2;
+                color: root.message-error ? Theme.danger : Theme.text-2;
                 wrap: word-wrap;
             }
         }

@@ -19,6 +19,7 @@ pub mod singleton;
 pub mod strata_finder;
 pub mod sweep;
 pub mod toasts;
+pub mod ui_prefs;
 pub mod updater;
 pub mod usage_file;
 

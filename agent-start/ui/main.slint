@@ -1,6 +1,8 @@
-// Agent Start main window. Drawn by Slint's software renderer (CPU, double-buffered): no VRAM, no flash on resize.
-// Layout follows the v1.15 Python window: status badge, one primary button, memory card (calm 3-part bar + the
-// click-open list of what else uses the RAM), stats card (VRAM line, decode bars), and the expand bar.
+// Agent Start's window (docs/design.md). Drawn by Slint's software renderer (CPU, double-buffered): no VRAM, no flash
+// on resize. Overview: the raised, centered engine block with the one full-width on/off button; under it, on the
+// window background and separated by 1 px lines, the stats (Memory, Video memory, Context, Speeds), each pinnable,
+// the unpinned ones folded into "More stats". A bottom bar switches between Overview, Models, History and Settings.
+// All behaviour lives in Rust (main.rs, engine_ctl and the *_ctl controllers); this file only draws and forwards.
 
 // one app the start may close (the sweep list): its tick, name and what closing it frees
 export struct SweepRow {
@@ -17,69 +19,49 @@ export struct RamRow {
     tint: color,
 }
 
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
+import { Divider, Button, Tick, Bar, Swatch, Pin, Link } from "widgets.slint";
 export { Theme }
 export { ModelsWindow, FileRow } from "models.slint";
 export { PickerWindow, PickRow } from "picker.slint";
 export { SettingsWindow, ChoiceRow } from "settings.slint";
 export { HistoryWindow, HistRow } from "history.slint";
 
-component Card inherits Rectangle {
-    background: Theme.card;
-    border-radius: Theme.radius;
-}
-
-// The memory bar: the engine (accent), everything else in use (one slate tone), free as the track.
-component MemBar inherits Rectangle {
-    in property <float> engine;
-    in property <float> apps;
-    height: 10px;
-    border-radius: 5px;
-    background: Theme.raised;
-    clip: true;
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width * root.engine;
-        height: parent.height;
-        background: Theme.accent;
-    }
-    Rectangle {
-        x: parent.width * root.engine + (root.engine > 0 ? 1px : 0px);
-        y: 0;
-        width: parent.width * root.apps;
-        height: parent.height;
-        background: Theme.apps;
-    }
-}
-
-component LegendItem inherits HorizontalLayout {
-    in property <color> swatch;
-    in property <bool> outlined;
+// A stat's label row: label left, its number right, the pin at the far right.
+component StatHead inherits HorizontalLayout {
     in property <string> label;
-    spacing: 6px;
-    VerticalLayout {
-        alignment: center;
-        Rectangle {
-            width: 8px;
-            height: 8px;
-            border-radius: 2px;
-            background: root.outlined ? transparent : root.swatch;
-            border-width: root.outlined ? 1px : 0px;
-            border-color: Theme.muted;
-        }
-    }
+    in property <string> number;
+    in property <color> number-color: Theme.text;
+    in property <bool> pinned;
+    in property <string> what;
+    callback toggle-pin();
+    spacing: 4px;
+    height: Theme.hit;
     Text {
         text: root.label;
-        color: Theme.text2;
-        font-size: Theme.fs-caption;
+        color: Theme.muted;
+        font-size: Theme.fs-label;
         vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    Text {
+        text: root.number;
+        color: root.number-color;
+        font-size: Theme.fs-number;
+        vertical-alignment: center;
+        animate color { duration: Theme.fast; easing: Motion.ease; }
+    }
+    Pin {
+        pinned: root.pinned;
+        what: root.what;
+        clicked => { root.toggle-pin(); }
     }
 }
 
+// The per-app memory list, opened from the Memory label (what else uses the RAM)
 component RamLine inherits HorizontalLayout {
     in property <RamRow> item;
-    height: 20px;
+    height: 22px;
     spacing: 8px;
     VerticalLayout {
         alignment: center;
@@ -92,8 +74,8 @@ component RamLine inherits HorizontalLayout {
     }
     Text {
         text: root.item.name;
-        color: Theme.text;
-        font-size: Theme.fs-body;
+        color: Theme.text-2;
+        font-size: Theme.fs-label;
         vertical-alignment: center;
         horizontal-stretch: 1;
         overflow: elide;
@@ -101,82 +83,268 @@ component RamLine inherits HorizontalLayout {
     Text {
         text: root.item.count;
         color: Theme.muted;
-        font-size: Theme.fs-caption;
+        font-size: Theme.fs-label;
         vertical-alignment: center;
     }
-    VerticalLayout {
-        alignment: center;
-        width: 56px;
-        Rectangle {
-            height: 4px;
-            border-radius: 2px;
-            background: Theme.raised;
-            clip: true;
-            Rectangle {
-                x: 0;
-                y: 0;
-                width: parent.width * root.item.frac;
-                height: parent.height;
-                background: root.item.tint;
-            }
-        }
-    }
     Text {
-        width: 58px;
+        width: 64px;
         text: root.item.value;
-        color: Theme.text2;
-        font-size: Theme.fs-body;
-        font-weight: 600;
+        color: Theme.text;
+        font-size: Theme.fs-label;
         horizontal-alignment: right;
         vertical-alignment: center;
     }
 }
 
-component StatHeader inherits HorizontalLayout {
-    in property <string> title;
-    in property <string> tag;
-    in property <string> value;
-    in property <color> value-color: Theme.text;
-    spacing: 6px;
-    Text {
-        text: root.title;
-        color: Theme.text2;
-        font-size: Theme.fs-body;
-        horizontal-stretch: 1;
+// A section under the engine block: a 1 px line above it (unless it is the first), 13 px above and below.
+component Section inherits VerticalLayout {
+    in property <bool> line: true;
+    spacing: 0px;
+    if root.line: Divider { }
+    VerticalLayout {
+        padding-top: root.line ? Theme.section-pad : 4px;
+        padding-bottom: Theme.section-pad;
+        spacing: 0px;
+        @children
     }
+}
+
+component MemorySection inherits Section {
+    in property <string> number;
+    in property <float> engine;
+    in property <float> apps;
+    in property <string> legend-engine;     // empty: the engine is off (no segment, no entry)
+    in property <string> legend-apps;
+    in property <string> legend-free;
+    in property <string> ram-caption;
+    in property <string> ram-total;
+    in property <[RamRow]> ram-rows;
+    in-out property <bool> ram-open;
+    in property <bool> pinned;
+    callback toggle-pin();
+    HorizontalLayout {
+        spacing: 4px;
+        height: Theme.hit;
+        // the label opens / closes the list of what uses the RAM
+        Rectangle {
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                Text {
+                    text: "Memory";
+                    color: lt.has-hover ? Theme.text-2 : Theme.muted;
+                    font-size: Theme.fs-label;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.ram-open ? Theme.i-chevron-up : Theme.i-chevron-down;
+                    font-family: Theme.icon-font;
+                    font-size: 9px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+            lt := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.ram-open = !root.ram-open; }
+            }
+        }
+        Text {
+            text: root.number;
+            color: Theme.text;
+            font-size: Theme.fs-number;
+            vertical-alignment: center;
+        }
+        Pin {
+            pinned: root.pinned;
+            what: "Memory";
+            clicked => { root.toggle-pin(); }
+        }
+    }
+    Rectangle { height: 6px; }
+    Bar {
+        a: root.engine;
+        b: root.apps;
+        a-color: Theme.accent;
+        b-color: Theme.apps;
+    }
+    Rectangle { height: Theme.legend-gap; }
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
+        Swatch { color: Theme.apps; label: root.legend-apps; }
+        Swatch { outlined: true; label: root.legend-free; }
+    }
+    if root.ram-open: VerticalLayout {
+        padding-top: 10px;
+        spacing: 0px;
+        HorizontalLayout {
+            height: 20px;
+            Text {
+                text: root.ram-caption;
+                color: Theme.muted;
+                font-size: Theme.fs-label;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.ram-total;
+                color: Theme.muted;
+                font-size: Theme.fs-label;
+                vertical-alignment: center;
+            }
+        }
+        for r in root.ram-rows: RamLine { item: r; }
+    }
+}
+
+component VramSection inherits Section {
+    in property <string> number;
+    in property <float> frac;
+    in property <bool> pinned;
+    callback toggle-pin();
+    property <bool> full: root.frac > 0.9;
+    StatHead {
+        label: "Video memory";
+        what: "Video memory";
+        number: root.number;
+        number-color: root.full ? Theme.warn : Theme.text;
+        pinned: root.pinned;
+        toggle-pin => { root.toggle-pin(); }
+    }
+    Rectangle { height: 6px; }
+    Bar {
+        a: root.frac;
+        a-color: root.full ? Theme.warn : Theme.second;
+    }
+    if root.full: VerticalLayout {
+        padding-top: Theme.legend-gap;
+        Text {
+            text: "Nearly full";
+            color: Theme.warn;
+            font-size: Theme.fs-label;
+        }
+    }
+}
+
+component ContextSection inherits Section {
+    in property <string> number;
+    in property <int> tone;          // 0 normal, 1 nearly full (warn), 2 full (danger)
+    in property <bool> split;        // the engine reports prompt vs replies
+    in property <float> a;           // prompt (or everything used)
+    in property <float> b;           // replies
+    in property <string> legend-a;
+    in property <string> legend-b;
+    in property <bool> pinned;
+    callback toggle-pin();
+    StatHead {
+        label: "Context";
+        what: "Context";
+        number: root.number;
+        number-color: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn : Theme.text;
+        pinned: root.pinned;
+        toggle-pin => { root.toggle-pin(); }
+    }
+    Rectangle { height: 6px; }
+    Bar {
+        a: root.a;
+        b: root.split ? root.b : 0;
+        a-color: Theme.accent;
+        b-color: Theme.second;
+    }
+    Rectangle { height: Theme.legend-gap; }
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        Swatch { color: Theme.accent; label: root.legend-a; }
+        if root.split: Swatch { color: Theme.second; label: root.legend-b; }
+    }
+}
+
+// One speed: label left, the last 7 requests as bars (newest in the accent), the number right, the pin.
+component SpeedRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <[float]> bars;
+    in property <string> number;
+    in property <bool> pinned;
+    callback toggle-pin();
+    spacing: 8px;
+    height: Theme.hit;
     Text {
-        text: root.tag;
+        text: root.label;
+        width: 92px;
         color: Theme.muted;
-        font-size: Theme.fs-caption;
+        font-size: Theme.fs-label;
         vertical-alignment: center;
     }
+    box := Rectangle {
+        horizontal-stretch: 1;
+        property <length> slot: self.width / max(1, root.bars.length);
+        for v[i] in root.bars: Rectangle {
+            x: i * box.slot;
+            width: max(2px, box.slot - 3px);
+            height: max(2px, 16px * v);
+            y: (box.height + 16px) / 2 - self.height;
+            border-radius: Theme.radius-bar;
+            background: i == root.bars.length - 1 ? Theme.accent : Theme.history;
+        }
+    }
     Text {
-        text: root.value;
-        color: root.value-color;
-        font-size: Theme.fs-body;
-        font-weight: 600;
+        text: root.number;
+        width: 76px;
+        color: Theme.text;
+        font-size: Theme.fs-number;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    Pin {
+        pinned: root.pinned;
+        what: root.label;
+        clicked => { root.toggle-pin(); }
     }
 }
 
-component Hair inherits Rectangle {
-    height: 1px;
-    background: Theme.hair;
-}
-
-// a panel's pin (main_view._style_pin): filled while pinned; an outline only while the pointer is on the panel
-component Pin inherits Rectangle {
-    in property <bool> pinned;
-    in property <bool> panel-hover;
+// One button of the bottom bar: icon over its label.
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> on;
     callback clicked();
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
-    background: ta.has-hover ? Theme.raised : transparent;
-    Text {
-        text: root.pinned ? "\u{E842}" : (root.panel-hover || ta.has-hover ? "\u{E718}" : "");
-        font-family: Theme.icon-font;
-        font-size: 10px;
-        color: root.pinned ? Theme.text2 : Theme.muted;
+    horizontal-stretch: 1;
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.on;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 12px;
+        height: parent.height - 12px;
+        border-radius: Theme.radius-button;
+        background: ta.pressed ? Theme.press : ta.has-hover && !root.on ? Theme.hover : transparent;
+        animate background { duration: Theme.fast; easing: Motion.ease; }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.icon;
+            font-family: Theme.icon-font;
+            font-size: 16px;
+            horizontal-alignment: center;
+            color: root.on ? Theme.accent : ta.has-hover ? Theme.text-2 : Theme.muted;
+            animate color { duration: Theme.fast; easing: Motion.ease; }
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.fs-label;
+            font-weight: root.on ? 600 : 400;
+            horizontal-alignment: center;
+            color: root.on ? Theme.accent : ta.has-hover ? Theme.text-2 : Theme.muted;
+            animate color { duration: Theme.fast; easing: Motion.ease; }
+        }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -184,182 +352,38 @@ component Pin inherits Rectangle {
     }
 }
 
-// memory: the calm 3-part bar, its legend and the click-open list of what uses the RAM
-component MemPanel inherits TouchArea {
-    in property <string> mem-title;
-    in property <float> mem-engine;
-    in property <float> mem-apps;
-    in property <string> legend-engine;
-    in property <string> legend-apps;
-    in property <string> legend-free;
-    in property <string> ram-caption;
-    in property <string> ram-total;
-    in property <[RamRow]> ram-rows;
-    in-out property <bool> ram-open;
-    in property <bool> pinned;
-    callback toggle-pin();
-    VerticalLayout {
-        spacing: 10px;
-        HorizontalLayout {
-            spacing: 6px;
-            Rectangle {
-                horizontal-stretch: 1;
-                height: 18px;
-                Text {
-                    x: 0;
-                    width: parent.width;
-                    text: root.mem-title;
-                    color: Theme.text2;
-                    font-size: Theme.fs-body;
-                }
-                // the title row also opens/closes the list (the bar has its own area below)
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.ram-open = !root.ram-open; }
-                }
-            }
-            Text {
-                text: root.ram-open ? Theme.chevron-up : Theme.chevron-down;
-                font-family: Theme.icon-font;
-                color: Theme.muted;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-            Pin { pinned: root.pinned; panel-hover: root.has-hover; clicked => { root.toggle-pin(); } }
-        }
-        Rectangle {
-            height: 10px;
-            MemBar {
-                width: parent.width;
-                engine: root.mem-engine;
-                apps: root.mem-apps;
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.ram-open = !root.ram-open; }
-            }
-        }
-        HorizontalLayout {
-            spacing: 16px;
-            alignment: start;
-            LegendItem { swatch: Theme.accent; label: root.legend-engine; }
-            LegendItem { swatch: Theme.apps; label: root.legend-apps; }
-            LegendItem { outlined: true; label: root.legend-free; }
-        }
-        if root.ram-open: VerticalLayout {
-            spacing: 0px;
-            HorizontalLayout {
-                height: 22px;
-                Text {
-                    text: root.ram-caption;
-                    color: Theme.muted;
-                    font-size: Theme.fs-caption;
-                    font-weight: 600;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.ram-total;
-                    color: Theme.muted;
-                    font-size: Theme.fs-caption;
-                    vertical-alignment: center;
-                }
-            }
-            for r in root.ram-rows: RamLine { item: r; }
-        }
-    }
-}
-
-// VRAM over the last 5 minutes
-component VramPanel inherits TouchArea {
-    in property <string> value;
-    in property <string> line;      // SVG path commands in a 600 x 100 box
-    in property <string> area;
-    in property <bool> pinned;
-    callback toggle-pin();
-    VerticalLayout {
-        spacing: 8px;
-        HorizontalLayout {
-            spacing: 6px;
-            StatHeader { title: "VRAM · 5 min"; value: root.value; horizontal-stretch: 1; }
-            Pin { pinned: root.pinned; panel-hover: root.has-hover; clicked => { root.toggle-pin(); } }
-        }
-        Rectangle {
-            height: self.width / 6;
-            // the path's box is 600 x 100 units: the graph's own wide shape (Slint scales a path evenly)
-            Path {
-                width: parent.width;
-                height: parent.height;
-                viewbox-width: 600;
-                viewbox-height: 100;
-                commands: root.area;
-                fill: Theme.accent.with-alpha(0.14);
-            }
-            Path {
-                width: parent.width;
-                height: parent.height;
-                viewbox-width: 600;
-                viewbox-height: 100;
-                commands: root.line;
-                stroke: Theme.accent;
-                stroke-width: 2px;
-            }
-        }
-    }
-}
-
-// one bar per finished request (decode or prompt-reading speed), newest last
-component BarsPanel inherits TouchArea {
-    in property <string> title;
-    in property <string> value;
-    in property <[float]> bars;
-    in property <bool> serving;
-    in property <bool> pinned;
-    callback toggle-pin();
-    VerticalLayout {
-        spacing: 8px;
-        HorizontalLayout {
-            spacing: 6px;
-            StatHeader {
-                horizontal-stretch: 1;
-                title: root.title;
-                tag: root.serving ? "live" : "last";
-                value: root.value;
-                value-color: root.serving ? Theme.accent : Theme.text;
-            }
-            Pin { pinned: root.pinned; panel-hover: root.has-hover; clicked => { root.toggle-pin(); } }
-        }
-        box := Rectangle {
-            height: 44px;
-            for v[i] in root.bars: Rectangle {
-                x: i * (box.width / 30);
-                y: box.height - max(2px, box.height * v);
-                width: box.width / 30 - 2px;
-                height: max(2px, box.height * v);
-                border-radius: 2px;
-                background: i == root.bars.length - 1 && root.serving ? Theme.accent : Theme.apps;
-            }
-        }
-    }
-}
-
 export component AppWindow inherits Window {
     title: "Agent Start";
     background: Theme.bg;
-    width: 376px;
-    // the window follows its content: expanding grows it, collapsing shrinks it (one repaint, no flash)
+    width: Theme.window-width;
+    // the window follows its content: a fold opening grows it, closing shrinks it (one repaint, no flash)
     height: main.preferred-height;
-    default-font-family: "Segoe UI Variable Text";
+    default-font-family: Theme.font;
+    default-font-size: Theme.fs-body;
 
-    in property <string> state-title: "Idle";
-    in property <color> state-color: Theme.muted;
-    in property <string> summary;
-    // a message that must be read in full (an error, or a note): shown word-wrapped under the header, never cut
-    in property <string> message;
-    in property <bool> message-is-error;
+    // ---- the engine block
+    in property <string> model-name;
+    in property <string> state-title: "Off";
+    in property <int> state-tone;        // 0 off (muted), 1 serving (ok), 2 loading / busy (warn), 3 error (danger)
+    in property <string> status-detail;  // muted, after the state word: "· Strata · up 2h 14m"
     in property <bool> serving;
     in property <bool> busy;
-    in property <string> mem-title;
+    // a message that must be read in full (an error, or a note): word-wrapped under the block, never cut
+    in property <string> message;
+    in property <bool> message-is-error;
+    // one warning line (GPU fit, a nearly full context): its own words, in the warn colour
+    in property <string> warning;
+    // the update line: "Update available · v1.2.3" (empty: hidden) and its links
+    in property <string> update-note;
+    in property <string> update-action;
+    in property <bool> update-asking;
+    callback update-action-clicked();
+    callback update-decline-clicked();
+    callback toggle-engine();
+    callback open-picker();
+
+    // ---- the stats
+    in property <string> mem-number;
     in property <float> mem-engine;
     in property <float> mem-apps;
     in property <string> legend-engine;
@@ -369,45 +393,36 @@ export component AppWindow inherits Window {
     in property <string> ram-total;
     in property <[RamRow]> ram-rows;
     in-out property <bool> ram-open;
-    in-out property <bool> expanded;
-    // pinned panels (state.json "pinned"): always shown; the others only while expanded
+    in property <string> vram-number;
+    in property <float> vram-frac;
+    in property <bool> ctx-shown;        // the engine reports its context (serving, the last poll answered)
+    in property <string> ctx-number;
+    in property <int> ctx-tone;
+    in property <bool> ctx-split;
+    in property <float> ctx-a;
+    in property <float> ctx-b;
+    in property <string> ctx-legend-a;
+    in property <string> ctx-legend-b;
+    in property <[float]> decode;        // the last 7 requests, 0..1, newest last
+    in property <string> decode-value;
+    in property <[float]> prompt;
+    in property <string> prompt-value;
+
+    // ---- pins (state.json "pinned"): pinned stats always shown, the others under "More stats"
     in property <bool> pin-memory: true;
     in property <bool> pin-vram;
+    in property <bool> pin-context;
     in property <bool> pin-decode;
     in property <bool> pin-prompt;
-    property <bool> any-pinned: pin-memory || pin-vram || pin-decode || pin-prompt;
-    property <bool> all-pinned: pin-memory && pin-vram && pin-decode && pin-prompt;
+    in-out property <bool> expanded;     // "More stats" open (state.json "stats_expanded")
     callback toggle-pin(string);
     callback expanded-toggled(bool);
-    // the window grew (or may have): main.rs keeps it on the screen
-    callback layout-changed();
-    changed expanded => { root.layout-changed(); }
-    changed ram-open => { root.layout-changed(); }
-    in property <string> vram-value;
-    in property <string> vram-line;      // SVG path commands in a 0..100 x 0..100 box
-    in property <string> vram-area;
-    in property <[float]> decode;        // 0..1 per bar, newest last
-    in property <string> decode-value;
-    in property <[float]> prompt;        // prompt-reading speed per request, 0..1 per bar, newest last
-    in property <string> prompt-value;
-    in property <string> detail;         // one line under the header: context, uptime, last speed, request phase
-    in property <color> detail-color: Theme.muted;
-    // the update line: "Update available · v1.2.3" (empty: hidden)
-    in property <string> update-note;
-    // its link: "Install" / "Cancel" (empty: none)
-    in property <string> update-action;
-    callback update-action-clicked();
-    // the install question is up: a second link, "Not now"
-    in property <bool> update-asking;
-    callback update-decline-clicked();
+    property <bool> all-pinned: pin-memory && pin-vram && pin-context && pin-decode && pin-prompt;
+    // the line that stands in for context and speeds while the model is not serving
+    property <string> waiting-line: root.busy ? "Speeds appear once the model is loaded."
+        : "Context and speeds show here once the model is serving.";
 
-    callback toggle-engine();
-    // the models window (the models folder's files, delete one, download from Hugging Face)
-    callback open-models();
-    callback open-picker();
-    callback open-settings();
-    callback open-history();
-    // closing apps before a start: the list the scan found, ticked as planned; the user decides
+    // ---- closing apps before a start: the list the scan found, ticked as planned; the user decides
     in property <bool> sweep-open;
     in property <[SweepRow]> sweep-rows;
     in property <string> sweep-title;
@@ -418,202 +433,167 @@ export component AppWindow inherits Window {
     callback sweep-skip();
     callback sweep-cancel();
 
-    main := VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
-        alignment: start;
+    // ---- the views: 0 Overview, 1 Models, 2 History, 3 Settings
+    in-out property <int> view;
+    callback open-models();
+    callback open-settings();
+    callback open-history();
 
-        // header: status badge + summary
-        HorizontalLayout {
-            spacing: 10px;
-            height: 32px;
+    // the window grew (or may have): main.rs keeps it on the screen
+    callback layout-changed();
+    changed expanded => { root.layout-changed(); }
+    changed ram-open => { root.layout-changed(); }
+    changed sweep-open => { root.layout-changed(); }
+
+    main := VerticalLayout {
+        spacing: 0px;
+        VerticalLayout {
+            padding: Theme.pad-window;
+            padding-bottom: 4px;
+            spacing: 0px;
+
+            // ---- the engine block: the only raised surface; centered
             Rectangle {
-                width: badge.preferred-width;
-                border-radius: 16px;
-                background: root.state-color.with-alpha(0.16);
-                badge := HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 14px;
-                    spacing: 8px;
+                background: Theme.surface;
+                border-radius: Theme.radius-block;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: Theme.pad-block;
+                    padding-top: 14px;
+                    spacing: Theme.gap-block;
                     VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            border-radius: 4px;
-                            background: root.state-color;
+                        spacing: 2px;
+                        // the model's name opens the model switcher
+                        HorizontalLayout {
+                            alignment: center;
+                            name-box := Rectangle {
+                                border-radius: 6px;
+                                background: name-ta.pressed ? Theme.press : name-ta.has-hover ? Theme.hover : transparent;
+                                animate background { duration: Theme.fast; easing: Motion.ease; }
+                                accessible-role: button;
+                                accessible-label: "Switch model: " + root.model-name;
+                                accessible-action-default => { root.open-picker(); }
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 6px;
+                                    padding-top: 2px;
+                                    padding-bottom: 2px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: root.model-name;
+                                        color: Theme.text;
+                                        font-size: Theme.fs-name;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        max-width: 236px;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: Theme.i-chevron-down;
+                                        font-family: Theme.icon-font;
+                                        font-size: 10px;
+                                        color: name-ta.has-hover ? Theme.text-2 : Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                name-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-picker(); }
+                                }
+                            }
+                        }
+                        // dot, state word, then the muted rest
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            height: 18px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: root.state-tone == 1 ? Theme.ok : root.state-tone == 2 ? Theme.warn
+                                        : root.state-tone == 3 ? Theme.danger : Theme.muted;
+                                    animate background { duration: Theme.fast; easing: Motion.ease; }
+                                }
+                            }
+                            Text {
+                                text: root.state-title;
+                                color: Theme.text-2;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
+                            }
+                            if root.status-detail != "": Text {
+                                text: root.status-detail;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                max-width: 200px;
+                            }
                         }
                     }
-                    Text {
-                        text: root.state-title;
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    // the one main action: Turn on (accent) / Turn off (neutral, red power icon) / Cancel (neutral)
+                    Button {
+                        h: Theme.button-height;
+                        kind: root.busy || root.serving ? 1 : 0;
+                        label: root.busy ? "Cancel" : root.serving ? "Turn off" : "Turn on";
+                        icon: root.busy ? "" : Theme.i-power;
+                        icon-color: root.serving ? Theme.danger : Theme.on-accent;
+                        clicked => { root.toggle-engine(); }
                     }
                 }
             }
-            Text {
-                text: root.summary;
-                color: Theme.text2;
-                font-size: Theme.fs-body;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-stretch: 1;
-            }
-        }
 
-        // the detail line (serving only): context readout, uptime, last reply's speed, or the request's phase
-        if root.detail != "": Text {
-            text: root.detail;
-            color: root.detail-color;
-            font-size: Theme.fs-caption;
-            wrap: word-wrap;    // a warning (running partly on the CPU) takes two lines rather than being cut
-        }
-
-        // the full message: wraps to as many lines as it needs, the window grows to fit
-        if root.message != "": Rectangle {
-            border-radius: 10px;
-            background: root.message-is-error ? #e5534b.with-alpha(0.14) : Theme.card;
-            border-width: 1px;
-            border-color: root.message-is-error ? #e5534b.with-alpha(0.35) : Theme.hair;
-            HorizontalLayout {
-                padding: 10px;
-                padding-left: 12px;
-                spacing: 10px;
-                VerticalLayout {
-                    alignment: start;
-                    padding-top: 5px;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: root.message-is-error ? #e5534b : Theme.muted;
-                    }
-                }
-                Text {
+            // ---- one line each, under the block: the full message, a warning, the update
+            if root.message != "" || root.warning != "" || root.update-note != "": VerticalLayout {
+                padding-top: 10px;
+                padding-bottom: 2px;
+                spacing: 6px;
+                if root.message != "": Text {
                     text: root.message;
-                    color: root.message-is-error ? #f2b8b5 : Theme.text2;
-                    font-size: Theme.fs-body;
+                    color: root.message-is-error ? Theme.danger : Theme.text-2;
+                    font-size: Theme.fs-label;
                     wrap: word-wrap;
-                    horizontal-stretch: 1;
+                    horizontal-alignment: center;
+                }
+                if root.warning != "": Text {
+                    text: root.warning;
+                    color: Theme.warn;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                if root.update-note != "": HorizontalLayout {
+                    spacing: 10px;
+                    alignment: center;
+                    Text {
+                        text: root.update-note;
+                        color: Theme.text-2;
+                        font-size: Theme.fs-label;
+                        vertical-alignment: center;
+                        wrap: word-wrap;   // a long line (the install question) wraps instead of pushing its links away
+                        max-width: 200px;
+                    }
+                    if root.update-action != "": Link {
+                        text: root.update-action;
+                        font-weight: 600;
+                        color: Theme.text;
+                        clicked => { root.update-action-clicked(); }
+                    }
+                    if root.update-asking: Link {
+                        text: "Not now";
+                        clicked => { root.update-decline-clicked(); }
+                    }
                 }
             }
-        }
 
-        // the one primary action
-        btn := Rectangle {
-            height: 48px;
-            border-radius: 10px;
-            // Turn on: green; Turn off: red (it ends the engine); Cancel while loading/stopping: quiet grey
-            background: root.busy
-                ? (touch.has-hover ? Theme.raised-hover : Theme.raised)
-                : root.serving
-                    ? (touch.has-hover ? Theme.danger-hover : Theme.danger)
-                    : (touch.has-hover ? Theme.accent-hover : Theme.accent);
-            animate background { duration: 120ms; }
-            Text {
-                text: root.busy ? "Cancel" : (root.serving ? "Turn off" : "Turn on");
-                color: root.busy ? Theme.text : (root.serving ? #ffffff : #0d1a13);
-                font-size: 17px;
-                font-weight: 600;
-            }
-            touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.toggle-engine(); }
-            }
-        }
-
-        // a newer release: one quiet line under the button
-        if root.update-note != "": HorizontalLayout {
-            spacing: 8px;
-            alignment: center;
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 6px;
-                    height: 6px;
-                    border-radius: 3px;
-                    background: Theme.accent;
-                }
-            }
-            Text {
-                text: root.update-note;
-                color: Theme.text2;
-                font-size: Theme.fs-caption;
-                vertical-alignment: center;
-                wrap: word-wrap;   // a long line (the install question) wraps instead of pushing its links away
-                max-width: 250px;
-            }
-            if root.update-action != "": Text {
-                text: root.update-action;
-                color: update-link.has-hover ? Theme.text : Theme.accent;
-                font-size: Theme.fs-caption;
-                vertical-alignment: center;
-                update-link := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.update-action-clicked(); }
-                }
-            }
-            if root.update-asking: Text {
-                text: "Not now";
-                color: decline-link.has-hover ? Theme.text : Theme.muted;
-                font-size: Theme.fs-caption;
-                vertical-alignment: center;
-                decline-link := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.update-decline-clicked(); }
-                }
-            }
-        }
-
-        // the other windows: quiet links under the button
-        HorizontalLayout {
-            alignment: center;
-            spacing: 14px;
-            Text {
-                text: "Model…";
-                color: picker-link.has-hover ? Theme.text : Theme.muted;
-                font-size: Theme.fs-caption;
-                picker-link := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-picker(); }
-                }
-            }
-            Text {
-                text: "Models…";
-                color: models-link.has-hover ? Theme.text : Theme.muted;
-                font-size: Theme.fs-caption;
-                models-link := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-models(); }
-                }
-            }
-            Text {
-                text: "Settings…";
-                color: settings-link.has-hover ? Theme.text : Theme.muted;
-                font-size: Theme.fs-caption;
-                settings-link := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-settings(); }
-                }
-            }
-            Text {
-                text: "History…";
-                color: history-link.has-hover ? Theme.text : Theme.muted;
-                font-size: Theme.fs-caption;
-                history-link := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-history(); }
-                }
-            }
-        }
-
-        // closing apps before a start
-        if root.sweep-open: Card {
-            VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
+            // ---- closing apps before a start
+            if root.sweep-open: Section {
+                line: false;
+                padding-top: 10px;
                 Text {
                     text: root.sweep-title;
                     color: Theme.text;
@@ -623,34 +603,22 @@ export component AppWindow inherits Window {
                 }
                 if root.sweep-note != "": Text {
                     text: root.sweep-note;
-                    color: Theme.text2;
-                    font-size: Theme.fs-caption;
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
                     wrap: word-wrap;
                 }
+                Rectangle { height: 6px; }
                 for row[i] in root.sweep-rows: Rectangle {
-                    height: 26px;
+                    height: 32px;
                     border-radius: 6px;
-                    background: rt.has-hover ? Theme.raised : transparent;
+                    background: rt.has-hover ? Theme.hover : transparent;
                     HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-                        spacing: 8px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 10px;
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                width: 14px;
-                                height: 14px;
-                                border-radius: 3px;
-                                border-width: 1px;
-                                border-color: row.checked ? Theme.accent : Theme.muted;
-                                background: row.checked ? Theme.accent : transparent;
-                                Text {
-                                    text: row.checked ? "✓" : "";
-                                    color: #0d1a13;
-                                    font-size: 10px;
-                                    font-weight: 700;
-                                }
-                            }
+                            Tick { checked: row.checked; }
                         }
                         Text {
                             text: row.name;
@@ -663,7 +631,7 @@ export component AppWindow inherits Window {
                         Text {
                             text: row.detail;
                             color: Theme.muted;
-                            font-size: Theme.fs-caption;
+                            font-size: Theme.fs-label;
                             vertical-alignment: center;
                         }
                     }
@@ -673,31 +641,18 @@ export component AppWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    height: 24px;
+                    height: 32px;
                     HorizontalLayout {
-                        spacing: 8px;
-                        padding-left: 6px;
+                        spacing: 10px;
+                        padding-left: 4px;
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                width: 14px;
-                                height: 14px;
-                                border-radius: 3px;
-                                border-width: 1px;
-                                border-color: root.reopen-after ? Theme.accent : Theme.muted;
-                                background: root.reopen-after ? Theme.accent : transparent;
-                                Text {
-                                    text: root.reopen-after ? "✓" : "";
-                                    color: #0d1a13;
-                                    font-size: 10px;
-                                    font-weight: 700;
-                                }
-                            }
+                            Tick { checked: root.reopen-after; }
                         }
                         Text {
                             text: "Reopen them after turning off";
-                            color: Theme.text2;
-                            font-size: Theme.fs-caption;
+                            color: Theme.text-2;
+                            font-size: Theme.fs-label;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
@@ -707,138 +662,177 @@ export component AppWindow inherits Window {
                         clicked => { root.reopen-after = !root.reopen-after; }
                     }
                 }
+                Rectangle { height: 8px; }
+                Button {
+                    kind: 0;
+                    h: 36px;
+                    label: "Close & turn on";
+                    clicked => { root.sweep-go(); }
+                }
+                Rectangle { height: 8px; }
                 HorizontalLayout {
                     spacing: 8px;
-                    Rectangle {
-                        height: 34px;
-                        border-radius: 8px;
+                    Button {
                         horizontal-stretch: 1;
-                        background: go.has-hover ? Theme.accent-hover : Theme.accent;
+                        label: "Turn on only";
+                        clicked => { root.sweep-skip(); }
+                    }
+                    Button {
+                        horizontal-stretch: 1;
+                        kind: 2;
+                        label: "Cancel";
+                        clicked => { root.sweep-cancel(); }
+                    }
+                }
+            }
+
+            // ---- pinned stats, in the design's order
+            if root.pin-memory: MemorySection {
+                line: false;
+                number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
+                legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
+                ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
+                ram-open <=> root.ram-open;
+                pinned: true;
+                toggle-pin => { root.toggle-pin("memory"); }
+            }
+            if root.pin-vram: VramSection {
+                line: root.pin-memory;
+                number: root.vram-number; frac: root.vram-frac;
+                pinned: true;
+                toggle-pin => { root.toggle-pin("vram"); }
+            }
+            if root.serving && root.ctx-shown && root.pin-context: ContextSection {
+                line: root.pin-memory || root.pin-vram;
+                number: root.ctx-number; tone: root.ctx-tone; split: root.ctx-split;
+                a: root.ctx-a; b: root.ctx-b; legend-a: root.ctx-legend-a; legend-b: root.ctx-legend-b;
+                pinned: true;
+                toggle-pin => { root.toggle-pin("context"); }
+            }
+            if root.serving && (root.pin-decode || root.pin-prompt): Section {
+                line: root.pin-memory || root.pin-vram || (root.ctx-shown && root.pin-context);
+                if root.pin-decode: SpeedRow {
+                    label: "Generating"; bars: root.decode; number: root.decode-value; pinned: true;
+                    toggle-pin => { root.toggle-pin("decode"); }
+                }
+                if root.pin-prompt: SpeedRow {
+                    label: "Reading prompt"; bars: root.prompt; number: root.prompt-value; pinned: true;
+                    toggle-pin => { root.toggle-pin("prompt"); }
+                }
+            }
+            if !root.serving && (root.pin-context || root.pin-decode || root.pin-prompt): Section {
+                line: root.pin-memory || root.pin-vram;
+                Text {
+                    text: root.waiting-line;
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                }
+            }
+
+            // ---- More stats: the unpinned ones, folded; opens in place
+            if !root.all-pinned: VerticalLayout {
+                spacing: 0px;
+                if root.pin-memory || root.pin-vram || root.pin-context || root.pin-decode || root.pin-prompt
+                    || root.sweep-open: Divider { }
+                Rectangle {
+                    height: 36px;
+                    accessible-role: button;
+                    accessible-label: root.expanded ? "Fewer stats" : "More stats";
+                    accessible-action-default => { root.expanded = !root.expanded; root.expanded-toggled(root.expanded); }
+                    HorizontalLayout {
+                        spacing: 6px;
                         Text {
-                            text: "Close & turn on";
-                            color: #0d1a13;
-                            font-size: Theme.fs-body;
-                            font-weight: 600;
+                            text: root.expanded ? "Fewer stats" : "More stats";
+                            color: more.has-hover ? Theme.text-2 : Theme.muted;
+                            font-size: Theme.fs-label;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
-                        go := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.sweep-go(); }
+                        Text {
+                            text: root.expanded ? Theme.i-chevron-up : Theme.i-chevron-down;
+                            font-family: Theme.icon-font;
+                            font-size: 10px;
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                            width: Theme.hit;
+                            horizontal-alignment: center;
                         }
                     }
-                    Rectangle {
-                        height: 34px;
-                        border-radius: 8px;
-                        horizontal-stretch: 1;
-                        background: skip.has-hover ? Theme.raised-hover : Theme.raised;
-                        Text {
-                            text: "Turn on only";
-                            color: Theme.text;
-                            font-size: Theme.fs-body;
-                        }
-                        skip := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.sweep-skip(); }
+                    more := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.expanded = !root.expanded;
+                            root.expanded-toggled(root.expanded);
                         }
                     }
-                    Rectangle {
-                        height: 34px;
-                        width: 70px;
-                        border-radius: 8px;
-                        background: cancel.has-hover ? Theme.raised : transparent;
-                        Text {
-                            text: "Cancel";
-                            color: Theme.text2;
-                            font-size: Theme.fs-body;
+                }
+                if root.expanded: Rectangle {
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.fold; easing: Motion.ease; }
+                    VerticalLayout {
+                    spacing: 0px;
+                    if !root.pin-memory: MemorySection {
+                        line: false;
+                        number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
+                        legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
+                        ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
+                        ram-open <=> root.ram-open;
+                        toggle-pin => { root.toggle-pin("memory"); }
+                    }
+                    if !root.pin-vram: VramSection {
+                        line: !root.pin-memory;
+                        number: root.vram-number; frac: root.vram-frac;
+                        toggle-pin => { root.toggle-pin("vram"); }
+                    }
+                    if root.serving && root.ctx-shown && !root.pin-context: ContextSection {
+                        line: !root.pin-memory || !root.pin-vram;
+                        number: root.ctx-number; tone: root.ctx-tone; split: root.ctx-split;
+                        a: root.ctx-a; b: root.ctx-b; legend-a: root.ctx-legend-a; legend-b: root.ctx-legend-b;
+                        toggle-pin => { root.toggle-pin("context"); }
+                    }
+                    if root.serving && (!root.pin-decode || !root.pin-prompt): Section {
+                        line: !root.pin-memory || !root.pin-vram || (root.ctx-shown && !root.pin-context);
+                        if !root.pin-decode: SpeedRow {
+                            label: "Generating"; bars: root.decode; number: root.decode-value;
+                            toggle-pin => { root.toggle-pin("decode"); }
                         }
-                        cancel := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.sweep-cancel(); }
+                        if !root.pin-prompt: SpeedRow {
+                            label: "Reading prompt"; bars: root.prompt; number: root.prompt-value;
+                            toggle-pin => { root.toggle-pin("prompt"); }
                         }
+                    }
+                    if !root.serving && (!root.pin-context || !root.pin-decode || !root.pin-prompt): Section {
+                        line: !root.pin-memory || !root.pin-vram;
+                        // the stats themselves can still be pinned before the model serves
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: root.waiting-line;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
                     }
                 }
             }
         }
 
-        // the pinned panels (always shown), then the others (shown while expanded): main_view._apply_expanded
-        if root.any-pinned: Card {
-            VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
-                if root.pin-memory: MemPanel {
-                    mem-title: root.mem-title; mem-engine: root.mem-engine; mem-apps: root.mem-apps;
-                    legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
-                    ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
-                    ram-open <=> root.ram-open; pinned: true;
-                    toggle-pin => { root.toggle-pin("memory"); }
-                }
-                if root.pin-vram && root.pin-memory: Hair { }
-                if root.pin-vram: VramPanel {
-                    value: root.vram-value; line: root.vram-line; area: root.vram-area; pinned: true;
-                    toggle-pin => { root.toggle-pin("vram"); }
-                }
-                if root.pin-decode && (root.pin-memory || root.pin-vram): Hair { }
-                if root.pin-decode: BarsPanel {
-                    title: "Decode · per request"; value: root.decode-value; bars: root.decode;
-                    serving: root.serving; pinned: true;
-                    toggle-pin => { root.toggle-pin("decode"); }
-                }
-                if root.pin-prompt && (root.pin-memory || root.pin-vram || root.pin-decode): Hair { }
-                if root.pin-prompt: BarsPanel {
-                    title: "Prompt · per request"; value: root.prompt-value; bars: root.prompt;
-                    serving: root.serving; pinned: true;
-                    toggle-pin => { root.toggle-pin("prompt"); }
-                }
-            }
-        }
-        if root.expanded && !root.all-pinned: Card {
-            VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
-                if !root.pin-memory: MemPanel {
-                    mem-title: root.mem-title; mem-engine: root.mem-engine; mem-apps: root.mem-apps;
-                    legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
-                    ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
-                    ram-open <=> root.ram-open;
-                    toggle-pin => { root.toggle-pin("memory"); }
-                }
-                if !root.pin-vram && !root.pin-memory: Hair { }
-                if !root.pin-vram: VramPanel {
-                    value: root.vram-value; line: root.vram-line; area: root.vram-area;
-                    toggle-pin => { root.toggle-pin("vram"); }
-                }
-                if !root.pin-decode && (!root.pin-memory || !root.pin-vram): Hair { }
-                if !root.pin-decode: BarsPanel {
-                    title: "Decode · per request"; value: root.decode-value; bars: root.decode;
-                    serving: root.serving;
-                    toggle-pin => { root.toggle-pin("decode"); }
-                }
-                if !root.pin-prompt && (!root.pin-memory || !root.pin-vram || !root.pin-decode): Hair { }
-                if !root.pin-prompt: BarsPanel {
-                    title: "Prompt · per request"; value: root.prompt-value; bars: root.prompt;
-                    serving: root.serving;
-                    toggle-pin => { root.toggle-pin("prompt"); }
-                }
-            }
-        }
-
-        // expand / collapse (hidden when every panel is pinned: nothing left to show)
-        if !root.all-pinned: Rectangle {
-            height: 22px;
-            border-radius: 6px;
-            background: more.has-hover ? Theme.card : transparent;
-            Text {
-                text: root.expanded ? Theme.chevron-up : Theme.chevron-down;
-                font-family: Theme.icon-font;
-                color: Theme.muted;
-                font-size: 12px;
-            }
-            more := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.expanded = !root.expanded;
-                    root.expanded-toggled(root.expanded);
-                }
-            }
+        // ---- the bottom bar
+        Divider { background: Theme.border; }
+        HorizontalLayout {
+            height: Theme.nav-height;
+            padding-left: 8px;
+            padding-right: 8px;
+            NavItem { icon: Theme.i-home; label: "Overview"; on: root.view == 0; clicked => { root.view = 0; } }
+            NavItem { icon: Theme.i-models; label: "Models"; on: root.view == 1; clicked => { root.open-models(); } }
+            NavItem { icon: Theme.i-history; label: "History"; on: root.view == 2; clicked => { root.open-history(); } }
+            NavItem { icon: Theme.i-settings; label: "Settings"; on: root.view == 3; clicked => { root.open-settings(); } }
         }
     }
 }

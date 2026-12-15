@@ -3,7 +3,7 @@
 //!   AGENT_START_SHOT_DIR=<folder> cargo test -p agent-start window_pictures -- --ignored
 //! One test draws every window in turn (Slint takes one platform per process).
 
-use crate::{AppWindow, ChoiceRow, HistRow, HistoryWindow, PickRow, PickerWindow, SettingsWindow};
+use crate::{AppWindow, ChoiceRow, HistRow, HistoryWindow, PickRow, PickerWindow, RamRow, SettingsWindow, SweepRow, Theme};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -199,57 +199,149 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     ui.hide().unwrap();
 }
 
-/// The main window serving, with the live GPU-fit check's amber line.
-fn main_window(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
-    let ui = AppWindow::new().unwrap();
-    ui.set_state_title("Generating".into());
-    ui.set_state_color(slint::Color::from_rgb_u8(0x3e, 0xcf, 0x8e));
-    ui.set_summary("Qwen3-30B-A3B-Q4_K_M · 41 tok/s".into());
-    ui.set_serving(true);
-    ui.set_detail(crate::fit_probe::GPU_FIT_SERVING.into());
-    ui.set_detail_color(slint::Color::from_rgb_u8(0xe0, 0xa6, 0x3c));
-    ui.set_mem_title("RAM 21.4 / 32 GB".into());
-    ui.set_mem_engine(0.3);
-    ui.set_mem_apps(0.35);
-    ui.set_vram_value("15.6 / 16.0 GB".into());
-    shoot(win, &ui, 420, 300, &dir.join("main-gpu-fit.bmp"));
+fn floats(v: &[f32]) -> ModelRc<f32> {
+    ModelRc::new(VecModel::from(v.to_vec()))
 }
 
-/// Pinned panels: memory and decode pinned (collapsed), then everything shown (expanded, vram pinned too).
-fn main_pins(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
-    let ui = AppWindow::new().unwrap();
-    ui.set_state_title("Ready".into());
-    ui.set_state_color(slint::Color::from_rgb_u8(0x3e, 0xcf, 0x8e));
-    ui.set_summary("Qwen3-30B-A3B-Q4_K_M".into());
-    ui.set_mem_title("Memory · 32 GB".into());
-    ui.set_mem_engine(0.3);
-    ui.set_mem_apps(0.35);
-    ui.set_legend_engine("Strata ~9.6 GB".into());
-    ui.set_legend_apps("Apps 11.2 GB".into());
-    ui.set_legend_free("Free 11.2 GB".into());
-    ui.set_vram_value("15.6 / 16.0 GB".into());
-    ui.set_vram_line("M 0 60 L 200 40 L 400 30 L 600 20".into());
-    ui.set_vram_area("M 0 60 L 200 40 L 400 30 L 600 20 L 600 100 L 0 100 Z".into());
-    let bars: Vec<f32> = (0..30).map(|i| if i < 18 { 0.0 } else { 0.4 + (i % 4) as f32 * 0.15 }).collect();
-    ui.set_decode(ModelRc::new(VecModel::from(bars.clone())));
+/// The light or dark set for a picture, and no motion (a picture is the end state, not a frame of a fade).
+fn scheme(ui: &AppWindow, light: bool) {
+    ui.global::<Theme>().invoke_force_scheme(light);
+    ui.global::<Theme>().set_motion(false);
+}
+
+/// The figures every Overview picture shares: 32 GB of RAM, 16 GB of video memory, the last 7 requests.
+fn overview_figures(ui: &AppWindow) {
+    ui.set_model_name("Qwen3-30B-A3B-Q4_K_M".into());
+    ui.set_mem_number("21.0 of 32 GB".into());
+    ui.set_mem_engine(0.30);
+    ui.set_mem_apps(0.356);
+    ui.set_legend_engine("Strata 9.6".into());
+    ui.set_legend_apps("Apps 11.4".into());
+    ui.set_legend_free("Free 11.0".into());
+    ui.set_vram_number("12.4 of 16.0 GB".into());
+    ui.set_vram_frac(0.775);
+    ui.set_decode(floats(&[0.62, 0.8, 0.71, 0.9, 0.55, 0.84, 1.0]));
     ui.set_decode_value("41 tok/s".into());
-    ui.set_prompt(ModelRc::new(VecModel::from(bars)));
+    ui.set_prompt(floats(&[0.4, 0.75, 1.0, 0.6, 0.82, 0.5, 0.7]));
     ui.set_prompt_value("880 tok/s".into());
-    ui.set_pin_memory(true);
-    ui.set_pin_decode(true);
-    shoot(win, &ui, 376, 420, &dir.join("main-pinned.bmp"));
-    ui.set_pin_vram(true);
-    ui.set_expanded(true);
-    shoot(win, &ui, 376, 560, &dir.join("main-pinned-expanded.bmp"));
-    ui.set_pin_memory(false);
+    ui.set_ctx_number("96K of 128K".into());
+    ui.set_ctx_a(0.62);
+    ui.set_ctx_b(0.14);
+    ui.set_ctx_split(true);
+    ui.set_ctx_legend_a("Prompt 79K".into());
+    ui.set_ctx_legend_b("Replies 17K".into());
+    ui.set_ctx_shown(true);
+}
+
+fn serving(ui: &AppWindow) {
+    ui.set_state_title("Serving".into());
+    ui.set_state_tone(1);
+    ui.set_status_detail("· Strata · up 2h 14m".into());
+    ui.set_serving(true);
+    ui.set_busy(false);
+}
+
+/// Overview in every state, in the light or dark set: serving (everything pinned), serving with the default pins
+/// and the fold open, loading, off, an error, the apps-to-close list, nearly full video memory with the GPU-fit
+/// warning and an update question.
+fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
+    let t = if light { "light" } else { "dark" };
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, light);
+    overview_figures(&ui);
+    serving(&ui);
+    for (k, on) in [("memory", true), ("vram", true), ("context", true), ("decode", true), ("prompt", true)] {
+        match k {
+            "memory" => ui.set_pin_memory(on),
+            "vram" => ui.set_pin_vram(on),
+            "context" => ui.set_pin_context(on),
+            "decode" => ui.set_pin_decode(on),
+            _ => ui.set_pin_prompt(on),
+        }
+    }
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-serving-{t}.bmp")));
+    // the default pins (memory only), More stats open
     ui.set_pin_vram(false);
+    ui.set_pin_context(false);
     ui.set_pin_decode(false);
+    ui.set_pin_prompt(false);
+    ui.set_expanded(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-fold-{t}.bmp")));
     ui.set_expanded(false);
-    shoot(win, &ui, 376, 200, &dir.join("main-nothing-pinned.bmp"));
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-default-{t}.bmp")));
+    // loading: Cancel, the waiting line
+    ui.set_pin_vram(true);
+    ui.set_pin_decode(true);
+    ui.set_serving(false);
+    ui.set_busy(true);
+    ui.set_state_title("Loading".into());
+    ui.set_state_tone(2);
+    ui.set_status_detail("· Strata · 12 s".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-loading-{t}.bmp")));
+    // off: Turn on, no engine segment
+    ui.set_busy(false);
+    ui.set_state_title("Off".into());
+    ui.set_state_tone(0);
+    ui.set_status_detail("· Strata".into());
+    ui.set_mem_engine(0.0);
+    ui.set_mem_number("11.4 of 32 GB".into());
+    ui.set_legend_engine("".into());
+    ui.set_legend_free("Free 20.6".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
+    // an error: the state says so in a word, the full message wraps under the block
+    ui.set_state_title("Can't turn on".into());
+    ui.set_state_tone(3);
+    ui.set_message("The launcher C:\\Strata\\run-qwen.bat names a Python that is not there any more · choose the \
+                    launcher again in Settings".into());
+    ui.set_message_is_error(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-error-{t}.bmp")));
+    ui.set_message("".into());
+    // closing apps before a start
+    ui.set_state_title("Preparing".into());
+    ui.set_state_tone(2);
+    ui.set_status_detail("· choose apps to close".into());
+    ui.set_busy(true);
+    ui.set_sweep_title("Close 2 apps to free 6.1 GB?".into());
+    ui.set_sweep_note("Strata needs about 9.6 GB; 3.5 GB is free.".into());
+    let rows = [("Google Chrome", "3.9 GB", true), ("Discord", "1.2 GB", true), ("Spotify", "1.0 GB", false)];
+    ui.set_sweep_rows(ModelRc::new(VecModel::from(
+        rows.iter().map(|(n, d, c)| SweepRow { name: (*n).into(), detail: (*d).into(), checked: *c }).collect::<Vec<_>>(),
+    )));
+    ui.set_sweep_open(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-sweep-{t}.bmp")));
+    ui.set_sweep_open(false);
+    // serving with the card nearly full: the warning line, the amber bar, and an update question
+    serving(&ui);
+    ui.set_message("".into());
+    ui.set_vram_number("15.6 of 16.0 GB".into());
+    ui.set_vram_frac(0.975);
+    ui.set_warning(crate::fit_probe::GPU_FIT_SERVING.into());
     ui.set_update_note("Install v1.14.0 (19 MB)? The app restarts; Strata keeps running".into());
     ui.set_update_action("Install".into());
     ui.set_update_asking(true);
-    shoot(win, &ui, 376, 220, &dir.join("main-update-ask.bmp"));
+    ui.set_ctx_split(false);
+    ui.set_ctx_legend_a("Used 96K".into());
+    ui.set_ctx_tone(1);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-warn-{t}.bmp")));
+    // the per-app RAM list open
+    ui.set_warning("".into());
+    ui.set_update_note("".into());
+    ui.set_update_asking(false);
+    ui.set_pin_vram(false);
+    ui.set_pin_decode(false);
+    ui.set_ram_caption("By app".into());
+    ui.set_ram_total("21.0 GB in use".into());
+    let tint = |hex: u32| slint::Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    let ram = [("Strata", "", "9.6 GB", 1.0, 0x6e8fc4), ("Google Chrome", "×24", "3.9 GB", 0.4, 0xc0925a),
+               ("Code", "×9", "1.8 GB", 0.19, 0x9a7bc0), ("System / kernel", "", "2.7 GB", 0.28, 0x36373d)];
+    ui.set_ram_rows(ModelRc::new(VecModel::from(
+        ram.iter()
+            .map(|(n, c, v, f, h)| RamRow { name: (*n).into(), count: (*c).into(), value: (*v).into(), frac: *f,
+                                             tint: tint(*h) })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_ram_open(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-ram-{t}.bmp")));
 }
 
 #[test]
@@ -262,6 +354,6 @@ fn window_pictures() {
     picker(&win, &dir);
     settings(&win, &dir);
     history(&win, &dir);
-    main_window(&win, &dir);
-    main_pins(&win, &dir);
+    overview(&win, &dir, false);
+    overview(&win, &dir, true);
 }

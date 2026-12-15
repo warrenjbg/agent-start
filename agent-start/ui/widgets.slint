@@ -1,0 +1,306 @@
+// The small pieces every view is built from (docs/design.md): flat fills, 1 px lines, rounded corners, short fades.
+// Colours, sizes and durations come from Theme only.
+import { Theme, Motion } from "theme.slint";
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+// A button. kind: 0 filled with the accent (the one main action), 1 neutral fill, 2 quiet (text only),
+// 3 quiet in the danger colour (a destructive choice, asked in place).
+export component Button inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <color> icon-color: Theme.text;
+    in property <int> kind: 1;
+    in property <bool> enabled: true;
+    in property <length> h: 32px;
+    callback clicked();
+    height: root.h;
+    min-width: max(56px, row.preferred-width);
+    border-radius: Theme.radius-button;
+    background: root.kind == 0 ? (root.enabled ? Theme.accent : Theme.neutral-fill)
+        : root.kind == 1 ? Theme.neutral-fill : transparent;
+    animate background { duration: Theme.fast; easing: Motion.ease; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        border-radius: Theme.radius-button;
+        background: !root.enabled ? transparent
+            : root.kind == 0 ? (ta.pressed ? Theme.on-accent.with-alpha(0.16) : ta.has-hover ? Theme.on-accent.with-alpha(0.08) : transparent)
+            : (ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent);
+        animate background { duration: Theme.fast; easing: Motion.ease; }
+    }
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding-left: root.kind >= 2 ? 8px : 14px;
+        padding-right: root.kind >= 2 ? 8px : 14px;
+        if root.icon != "": Text {
+            text: root.icon;
+            font-family: Theme.icon-font;
+            font-size: 14px;
+            color: root.enabled ? root.icon-color : Theme.muted;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.fs-body;
+            font-weight: root.kind <= 1 ? 600 : 400;
+            color: !root.enabled ? Theme.muted
+                : root.kind == 0 ? Theme.on-accent : root.kind == 3 ? Theme.danger : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// An on/off switch in the mono accent (the standard Switch would bring Windows' blue).
+export component Toggle inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked ? (root.enabled ? Theme.accent : Theme.second) : Theme.neutral-fill;
+    border-width: root.checked ? 0px : 1px;
+    border-color: Theme.border;
+    animate background { duration: Theme.fast; easing: Motion.ease; }
+    accessible-role: switch;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.toggled(!root.checked); }
+    Rectangle {
+        x: root.checked ? root.width - self.width - 4px : 4px;
+        y: (root.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.checked ? Theme.on-accent : (root.enabled ? Theme.muted : Theme.second);
+        animate x { duration: Theme.fast; easing: Motion.ease; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+// A tick box (the apps a start may close).
+export component Tick inherits Rectangle {
+    in property <bool> checked;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border-width: root.checked ? 0px : 1px;
+    border-color: Theme.muted;
+    background: root.checked ? Theme.accent : transparent;
+    animate background { duration: Theme.fast; easing: Motion.ease; }
+    if root.checked: Text {
+        text: Theme.i-check;
+        font-family: Theme.icon-font;
+        font-size: 10px;
+        color: Theme.on-accent;
+    }
+}
+
+// A thin bar: up to two segments from the left, then the track, 2 px apart, each with radius 2.
+export component Bar inherits Rectangle {
+    in property <float> a;
+    in property <float> b;
+    in property <color> a-color: Theme.accent;
+    in property <color> b-color: Theme.apps;
+    height: Theme.bar-height;
+    property <length> aw: root.a > 0 ? clamp(root.width * root.a, 2px, root.width) : 0px;
+    property <length> bx: root.aw > 0 ? root.aw + Theme.bar-gap : 0px;
+    property <length> bw: root.b > 0 ? clamp(root.width * root.b, 2px, max(0px, root.width - root.bx)) : 0px;
+    property <length> tx: root.bw > 0 ? root.bx + root.bw + Theme.bar-gap : root.bx;
+    Rectangle {
+        x: 0;
+        width: root.aw;
+        height: parent.height;
+        border-radius: Theme.radius-bar;
+        background: root.a-color;
+    }
+    Rectangle {
+        x: root.bx;
+        width: root.bw;
+        height: parent.height;
+        border-radius: Theme.radius-bar;
+        background: root.b-color;
+    }
+    Rectangle {
+        x: min(root.tx, root.width);
+        width: max(0px, root.width - root.tx);
+        height: parent.height;
+        border-radius: Theme.radius-bar;
+        background: Theme.track;
+    }
+}
+
+// One legend entry: a small swatch (filled, or outlined for "free") and its words.
+export component Swatch inherits HorizontalLayout {
+    in property <color> color;
+    in property <bool> outlined;
+    in property <string> label;
+    spacing: 5px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+            background: root.outlined ? Theme.track : root.color;
+            border-width: root.outlined ? 1px : 0px;
+            border-color: Theme.second;
+        }
+    }
+    Text {
+        text: root.label;
+        color: Theme.muted;
+        font-size: Theme.fs-label;
+        vertical-alignment: center;
+    }
+}
+
+// A stat's pin: always visible, muted; the accent while pinned. 28 px hit area.
+export component Pin inherits Rectangle {
+    in property <bool> pinned;
+    in property <string> what;
+    callback clicked();
+    width: Theme.hit;
+    height: Theme.hit;
+    border-radius: 6px;
+    background: ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; easing: Motion.ease; }
+    accessible-role: button;
+    accessible-label: (root.pinned ? "Unpin " : "Pin ") + root.what;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.pinned ? Theme.i-pinned : Theme.i-pin;
+        font-family: Theme.icon-font;
+        font-size: 12px;
+        color: root.pinned ? Theme.accent : Theme.muted;
+        animate color { duration: Theme.fast; easing: Motion.ease; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A quiet text link.
+export component Link inherits Text {
+    in property <bool> enabled: true;
+    callback clicked();
+    color: !root.enabled ? Theme.muted : ta.has-hover ? Theme.text : Theme.text-2;
+    font-size: Theme.fs-label;
+    vertical-alignment: center;
+    accessible-role: button;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One choice of a segmented control (the engine, the history range).
+export component Segment inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 28px;
+    min-width: t.preferred-width + 20px;
+    border-radius: 6px;
+    background: root.on ? Theme.surface : ta.has-hover && root.enabled ? Theme.hover : transparent;
+    border-width: root.on ? 1px : 0px;
+    border-color: Theme.border;
+    animate background { duration: Theme.fast; easing: Motion.ease; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    t := Text {
+        text: root.label;
+        color: root.on ? Theme.text : root.enabled ? Theme.text-2 : Theme.muted;
+        font-size: Theme.fs-label;
+        font-weight: root.on ? 600 : 400;
+    }
+    ta := TouchArea {
+        enabled: root.enabled && !root.on;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SegmentBar inherits Rectangle {
+    height: 34px;
+    border-radius: Theme.radius-button;
+    background: Theme.neutral-fill;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        @children
+    }
+}
+
+// A view's section name: muted 12 px, plain case.
+export component SectionName inherits Text {
+    color: Theme.muted;
+    font-size: Theme.fs-label;
+    vertical-alignment: center;
+}
+
+// A settings-style row: the label (and a quieter hint under it) left, the control right.
+export component LabelRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    spacing: 12px;
+    min-height: Theme.row-height;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: root.enabled ? Theme.text : Theme.muted;
+            font-size: Theme.fs-body;
+            wrap: word-wrap;
+        }
+        if root.hint != "": Text {
+            text: root.hint;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// A small muted badge ("in use").
+export component Badge inherits Rectangle {
+    in property <string> label;
+    height: 18px;
+    width: bt.preferred-width + 12px;
+    border-radius: 4px;
+    background: Theme.neutral-fill;
+    bt := Text {
+        text: root.label;
+        color: Theme.muted;
+        font-size: 11px;
+    }
+}

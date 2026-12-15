@@ -21,13 +21,13 @@ export component Btn inherits Rectangle {
     height: 30px;
     min-width: max(84px, label-text.preferred-width + 24px);
     border-radius: 8px;
-    background: !root.enabled ? Theme.raised
-        : root.danger ? (ta.has-hover ? Theme.danger-hover : Theme.danger)
-        : root.primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
-        : (ta.has-hover ? Theme.raised-hover : Theme.raised);
+    background: !root.enabled ? Theme.neutral-fill
+        : root.danger ? (ta.has-hover ? Theme.danger : Theme.danger)
+        : root.primary ? (ta.has-hover ? Theme.accent : Theme.accent)
+        : (ta.has-hover ? Theme.neutral-fill : Theme.neutral-fill);
     label-text := Text {
         text: root.label;
-        color: !root.enabled ? Theme.muted : root.primary ? #0d1a13 : Theme.text;
+        color: !root.enabled ? Theme.muted : root.primary ? Theme.on-accent : Theme.text;
         font-size: Theme.fs-body;
     }
     ta := TouchArea {
@@ -41,8 +41,8 @@ component FileList inherits Rectangle {
     in property <[FileRow]> rows;
     in property <string> hint;
     callback choose(int);
-    background: Theme.card;
-    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-radius: Theme.radius-block;
     min-height: 120px;
     vertical-stretch: 1;
     if root.rows.length == 0: Text {
@@ -56,8 +56,8 @@ component FileList inherits Rectangle {
             for row[i] in root.rows: Rectangle {
                 height: 28px;
                 border-radius: 6px;
-                background: row.chosen ? Theme.raised-hover
-                    : rt.has-hover && row.selectable ? Theme.raised : transparent;
+                background: row.chosen ? Theme.neutral-fill
+                    : rt.has-hover && row.selectable ? Theme.neutral-fill : transparent;
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
@@ -73,12 +73,12 @@ component FileList inherits Rectangle {
                     Text {
                         text: row.note;
                         color: Theme.muted;
-                        font-size: Theme.fs-caption;
+                        font-size: Theme.fs-label;
                         vertical-alignment: center;
                     }
                     Text {
                         text: row.size;
-                        color: Theme.text2;
+                        color: Theme.text-2;
                         font-size: Theme.fs-body;
                         vertical-alignment: center;
                     }
@@ -140,7 +140,7 @@ export component ModelsWindow inherits Window {
             Text {
                 text: root.folder;
                 color: Theme.muted;
-                font-size: Theme.fs-caption;
+                font-size: Theme.fs-label;
                 overflow: elide;
                 horizontal-stretch: 1;
             }
@@ -148,7 +148,7 @@ export component ModelsWindow inherits Window {
             if root.free != "": Text {
                 text: "· " + root.free;
                 color: Theme.muted;
-                font-size: Theme.fs-caption;
+                font-size: Theme.fs-label;
             }
         }
         FileList {
@@ -185,10 +185,10 @@ export component ModelsWindow inherits Window {
         }
         if root.message != "": Text {
             text: root.message;
-            color: root.message-tone == 2 ? Theme.danger : root.message-tone == 1 ? #e0b050 : Theme.text2;
+            color: root.message-tone == 2 ? Theme.danger : root.message-tone == 1 ? Theme.warn : Theme.text-2;
             wrap: word-wrap;
         }
-        Rectangle { height: 1px; background: Theme.hair; }
+        Rectangle { height: 1px; background: Theme.divider; }
         Text {
             text: "Download from Hugging Face";
             color: Theme.text;
@@ -230,7 +230,7 @@ export component ModelsWindow inherits Window {
         }
         if root.dl-status != "": Text {
             text: root.dl-status;
-            color: root.dl-tone == 2 ? Theme.danger : root.dl-tone == 1 ? #e0b050 : Theme.text2;
+            color: root.dl-tone == 2 ? Theme.danger : root.dl-tone == 1 ? Theme.warn : Theme.text-2;
             wrap: word-wrap;
         }
     }

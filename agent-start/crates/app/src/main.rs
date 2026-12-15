@@ -27,7 +27,7 @@ use engine_ctl::{EngineCtl, Ui};
 
 use agent_start_core::ram_breakdown::{self, Kind, RamScan};
 use agent_start_core::metrics_store::{activity_texts, context_visible};
-use agent_start_core::text_util::{ContextLevel, context_level, context_readout, gb, short};
+use agent_start_core::text_util::{ContextLevel, context_level, fmt_tokens, gb, short};
 use agent_start_core::vram_sampler::{self, VramSampler};
 use agent_start_system::{Memory, Nvml, ProcessTable, WinMemory, WinProcessTable};
 use slint::{Color, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -36,32 +36,14 @@ use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 slint::include_modules!();
 
-const BARS: usize = 30;
+/// The speed rows show the last 7 requests.
+const BARS: usize = 7;
 fn rgb(hex: u32) -> Color {
     Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// SVG path commands for the VRAM line (a 600 x 100 box, the graph's own shape; y down) and the area under it.
-/// points: (time, 0..1 of the card); x is the time within the last `window` seconds before `now`.
-fn vram_paths(points: &[(f64, f64)], now: f64, window: f64) -> (String, String) {
-    if points.is_empty() {
-        return (String::new(), String::new());
-    }
-    let xy: Vec<(f64, f64)> = points
-        .iter()
-        .map(|(t, v)| ((600.0 * (1.0 - (now - t) / window)).clamp(0.0, 600.0), 100.0 - 92.0 * v.clamp(0.0, 1.0) - 4.0))
-        .collect();
-    let mut line = format!("M {:.2} {:.2}", xy[0].0, xy[0].1);
-    for (x, y) in &xy[1..] {
-        line.push_str(&format!(" L {x:.2} {y:.2}"));
-    }
-    let last_x = xy.last().map(|p| p.0).unwrap_or(0.0);
-    let area = format!("{line} L {last_x:.2} 100 L {:.2} 100 Z", xy[0].0);
-    (line, area)
-}
-
 /// The VRAM worker: one NVML reading every INTERVAL_S (5 minutes kept), each handed to the window through the event
-/// loop. Without an NVIDIA driver the graph says "unavailable" and NVML is looked for again every RETRY_S.
+/// loop. Without an NVIDIA driver the section says "Unavailable" and NVML is looked for again every RETRY_S.
 fn start_vram_worker(
     ui: slint::Weak<AppWindow>,
     energy_j: Arc<Mutex<Option<f64>>>,
@@ -88,21 +70,18 @@ fn start_vram_worker(
                     (Some(true), Some(total), Some((_, used))) => Some((Instant::now(), *used, total)),
                     _ => None,
                 };
-                let (value, line, area) = match (snap.available, snap.total_mb) {
-                    (Some(true), Some(total)) => {
-                        let pts: Vec<(f64, f64)> = snap.samples.iter().map(|(t, mb)| (*t, mb / total)).collect();
-                        let (line, area) = vram_paths(&pts, now, vram_sampler::WINDOW_S);
+                let (value, frac) = match (snap.available, snap.total_mb) {
+                    (Some(true), Some(total)) if total > 0.0 => {
                         let used = snap.samples.last().map_or(0.0, |s| s.1);
-                        (format!("{:.1} / {:.1} GB", used / 1024.0, total / 1024.0), line, area)
+                        (format!("{:.1} of {:.1} GB", used / 1024.0, total / 1024.0), (used / total).clamp(0.0, 1.0))
                     }
-                    (None, _) => ("–".to_string(), String::new(), String::new()),
-                    _ => ("VRAM unavailable".to_string(), String::new(), String::new()),
+                    (None, _) => ("–".to_string(), 0.0),
+                    _ => ("Unavailable".to_string(), 0.0),
                 };
                 if ui
                     .upgrade_in_event_loop(move |ui| {
-                        ui.set_vram_value(SharedString::from(value));
-                        ui.set_vram_line(line.into());
-                        ui.set_vram_area(area.into());
+                        ui.set_vram_number(SharedString::from(value));
+                        ui.set_vram_frac(frac as f32);
                     })
                     .is_err()
                 {
@@ -211,34 +190,32 @@ fn start_ram_worker(
     tx
 }
 
-/// The detail line while serving (main_view._serving_line): the context readout (only while the last poll
-/// answered), uptime, the last reply's speed; and the context's warning colour.
-fn serving_line(c: &EngineCtl) -> (String, Option<Color>) {
-    let mut parts = Vec::new();
-    let mut color = None;
-    let ro = c.metrics.context_readout().filter(|_| context_visible(Some("ACTIVE"), c.metrics_fails));
-    if let Some((used, window)) = ro {
-        if let Some(t) = context_readout(Some(used as f64), Some(window as f64)) {
-            parts.push(t);
-        }
-        color = match context_level(Some(used as f64 / window as f64)) {
-            ContextLevel::Amber => Some(rgb(0xe0a63c)),
-            ContextLevel::Red => Some(rgb(0xf2b8b5)),
-            ContextLevel::Normal => None,
-        };
+/// How long the engine has served, for the status line: "up <1 min", "up 14 min", "up 2h 14m".
+fn uptime(mins: u64) -> String {
+    match mins {
+        0 => "up <1 min".into(),
+        m if m < 60 => format!("up {m} min"),
+        m => format!("up {}h {:02}m", m / 60, m % 60),
     }
-    if let Some(t) = c.ready_at {
-        let mins = t.elapsed().as_secs() / 60;
-        parts.push(match mins {
-            0 => "Up <1 min".into(),
-            m if m < 60 => format!("Up {m} min"),
-            m => format!("Up {} h {:02} min", m / 60, m % 60),
-        });
-    }
-    if let Some(last) = c.metrics.decode_series().last() {
-        parts.push(format!("last reply {last:.0} tok/s"));
-    }
-    (parts.join(" · "), color)
+}
+
+/// The Context section (serving, and only while the last poll answered): (number, tone 0/1/2, used fraction).
+/// The engines report one figure, the context held (an estimate: the largest recent prompt + reply).
+fn context_figures(c: &EngineCtl) -> Option<(String, i32, f32, String)> {
+    let (used, window) = c.metrics.context_readout().filter(|_| context_visible(Some("ACTIVE"), c.metrics_fails))?;
+    let tone = match context_level(Some(used as f64 / window as f64)) {
+        ContextLevel::Amber => 1,
+        ContextLevel::Red => 2,
+        ContextLevel::Normal => 0,
+    };
+    let number = format!("{} of {}", fmt_tokens(Some(used as f64)), fmt_tokens(Some(window as f64)));
+    let frac = (used as f64 / window as f64).clamp(0.0, 1.0) as f32;
+    Some((number, tone, frac, format!("Used {}", fmt_tokens(Some(used as f64)))))
+}
+
+/// The model's name for the engine block: the configured model's label (its first part, before " · ").
+fn model_title(label: &str) -> String {
+    label.split(" · ").next().unwrap_or(label).trim().to_string()
 }
 
 /// BARS bars (0..1 of the largest, newest last, empty bars first) and the value text.
@@ -1358,6 +1335,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             let has = |k: &str| pins.iter().any(|p| p == k);
             ui.set_pin_memory(has("memory"));
+            ui.set_pin_context(has("context"));
             ui.set_pin_vram(has("vram"));
             ui.set_pin_decode(has("decode"));
             ui.set_pin_prompt(has("prompt"));
@@ -1390,7 +1368,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // the per-app RAM list: a worker scans the process table every SCAN_S while the window is visible
     let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
     let ram_tx = start_ram_worker(ui.as_weak(), ram_scan.clone(), ctl.borrow().pids.clone(), engine_mb_shared.clone());
-    ui.set_ram_caption("BY APP".into());
+    ui.set_ram_caption("By app".into());
     start_vram_worker(ui.as_weak(), ctl.borrow().energy_j.clone(), ctl.borrow().vram_now.clone());
     show_ram_rows(&ui, None, &mem, 0.0);
 
@@ -1638,9 +1616,14 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // the configured model's label (the engine block's name while it is off), read again with the tray's list
+    let cur_model: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(
+        picker_ctl::tray_list(&agent_start_system::engine_sys::data_dir().join("config.json")).1,
+    ));
     // the once-a-second refresh: real RAM and the engine's state
     let mut tick = {
         let weak = ui.as_weak();
+        let cur_model = cur_model.clone();
         let ctl = ctl.clone();
         let engine_mb_shared = engine_mb_shared.clone();
         let mut last_scan_ask: Option<Instant> = None;
@@ -1649,6 +1632,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let models = models.clone();
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            // Windows' "Animation effects" off: state changes without motion (read again each second: it is live)
+            ui.global::<Theme>().set_motion(agent_start_system::ui_prefs::animations_on());
             // ask for a breakdown scan only while the window is on screen, at most every SCAN_S
             if ui.window().is_visible() && !ui.window().is_minimized()
                 && last_scan_ask.is_none_or(|t| t.elapsed().as_secs_f64() >= ram_breakdown::SCAN_S)
@@ -1670,56 +1655,58 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             *engine_mb_shared.lock().unwrap() = c.engine_mb;
             let name = c.name.clone();
-            let mut detail = String::new();
-            let mut detail_color = rgb(0x8b8f99);
-            let (title, color, mut summary) = match c.ui {
-                Ui::Idle => ("Idle", rgb(0x8b8f99), "Ready to turn on".to_string()),
-                Ui::Starting(t0) => {
-                    ("Loading", rgb(0xe0a63c), format!("Starting {name} · {}s", t0.elapsed().as_secs()))
-                }
-                Ui::Serving => {
-                    let model = c.model.clone().or_else(|| c.metrics.model.clone()).unwrap_or_else(|| name.clone());
-                    let (d, dc) = serving_line(&c);
-                    (detail, detail_color) = (d, dc.unwrap_or(detail_color));
-                    match c.metrics.activity() {
-                        Some(act) => {
-                            let (s, d, _frac) = activity_texts(&act, &short(&model, 28));
-                            detail = d;
-                            let (t, col) = match act.kind {
-                                "reading" => ("Reading", rgb(0x4a9eff)),
-                                "generating" => ("Generating", rgb(0x3ecf8e)),
-                                _ => ("Queued", rgb(0xe0a63c)),
-                            };
-                            (t, col, s)
-                        }
-                        None => ("Ready", rgb(0x3ecf8e), short(&model, 40)),
+            // the engine block: the model's name, the state word and its tone, the muted rest of the status line
+            let model = match c.ui {
+                Ui::Serving => c.model.clone().or_else(|| c.metrics.model.clone()),
+                _ => c.model.clone().filter(|_| !c.is_idle()),
+            }
+            .or_else(|| cur_model.borrow().clone())
+            .map(|m| model_title(&m))
+            .unwrap_or_else(|| name.clone());
+            ui.set_model_name(short(&model, 40).into());
+            let mut warning = String::new();
+            let (title, tone, mut detail) = match c.ui {
+                Ui::Idle => ("Off", 0, format!("· {name}")),
+                Ui::Starting(t0) => ("Loading", 2, format!("· {name} · {} s", t0.elapsed().as_secs())),
+                Ui::Serving => match c.metrics.activity() {
+                    Some(act) => {
+                        let (s, _d, _frac) = activity_texts(&act, &short(&model, 28));
+                        let t = match act.kind {
+                            "reading" => "Reading prompt",
+                            "generating" => "Generating",
+                            _ => "Queued",
+                        };
+                        (t, if act.kind == "queued" { 2 } else { 1 }, format!("· {s}"))
                     }
-                }
-                Ui::Stopping => ("Stopping", rgb(0xe0a63c), format!("Turning {name} off…")),
+                    None => {
+                        let up = c.ready_at.map(|t| format!(" · {}", uptime(t.elapsed().as_secs() / 60)));
+                        ("Serving", 1, format!("· {name}{}", up.unwrap_or_default()))
+                    }
+                },
+                Ui::Stopping => ("Stopping", 2, format!("· turning {name} off")),
                 Ui::Preparing => {
-                    let s = if c.sweep.is_some() { "Choose apps to close" } else { "Checking open apps…" };
-                    let s = s.to_string();
-                    ("Preparing", rgb(0xe0a63c), s)
+                    let s = if c.sweep.is_some() { "· choose apps to close" } else { "· checking open apps" };
+                    ("Preparing", 2, s.to_string())
                 }
             };
             if c.gpu_fit_loading() {
                 // the GPU-fit pre-check: this start will not fully fit on the graphics card
-                (detail, detail_color) = (fit_probe::GPU_FIT_LOADING.to_string(), rgb(0xe0a63c));
+                warning = fit_probe::GPU_FIT_LOADING.to_string();
             }
             if c.gpu_fit_slow() {
                 // the live GPU-fit check: generating with the card full and the engine busy on the CPU
-                (detail, detail_color) = (fit_probe::GPU_FIT_SERVING.to_string(), rgb(0xe0a63c));
+                warning = fit_probe::GPU_FIT_SERVING.to_string();
             }
-            // the header keeps a short summary; the full text goes to the wrapped message panel under it
+            // the block keeps a short status; the full text goes to the wrapped line under it
+            let (mut title, mut tone) = (title, tone);
             let (message, is_error) = if let Some(e) = &c.setup_error {
-                summary = "Can't turn on · see below".to_string();
+                (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
                 (e.clone(), true)
             } else if demo_message {
-                summary = "Can't turn on · see below".to_string();
+                (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
                 ("This build cannot apply the context / vision choice saved for this model yet · start it from the \
                   Python app, or clear the choice in Settings".to_string(), true)
             } else if let Some(n) = &c.note {
-                summary = short(n, 40);
                 (n.clone(), false)
             } else {
                 (String::new(), false)
@@ -1749,12 +1736,23 @@ fn main() -> Result<(), slint::PlatformError> {
                 );
             }
             ui.set_message_is_error(is_error);
+            ui.set_warning(warning.into());
             ui.set_state_title(title.into());
-            ui.set_state_color(color);
-            ui.set_summary(summary.into());
-            ui.set_detail(detail.into());
-            ui.set_detail_color(detail_color);
+            ui.set_state_tone(tone);
+            ui.set_status_detail(detail.into());
             ui.set_serving(c.ui == Ui::Serving);
+            match context_figures(&c) {
+                Some((number, tone, frac, legend)) => {
+                    ui.set_ctx_shown(true);
+                    ui.set_ctx_number(number.into());
+                    ui.set_ctx_tone(tone);
+                    ui.set_ctx_split(false);
+                    ui.set_ctx_a(frac);
+                    ui.set_ctx_b(0.0);
+                    ui.set_ctx_legend_a(legend.into());
+                }
+                None => ui.set_ctx_shown(false),
+            }
             ui.set_busy(matches!(c.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing));
             // the sweep list (open while the user chooses)
             match &c.sweep {
@@ -1785,13 +1783,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 let used = (m.total_mb - m.avail_mb).max(0.0);
                 let engine = c.engine_mb.min(used);
                 let apps = (used - engine).max(0.0);
-                ui.set_mem_title(format!("Memory · {}", gb(Some(m.total_mb), 0)).into());
+                let num = |mb: f64| format!("{:.1}", mb / 1024.0);
+                ui.set_mem_number(format!("{} of {}", num(used), gb(Some(m.total_mb), 0)).into());
                 ui.set_mem_engine((engine / m.total_mb) as f32);
                 ui.set_mem_apps((apps / m.total_mb) as f32);
-                ui.set_legend_engine(if engine > 0.0 { format!("{name} ~{}", gb(Some(engine), 1)) }
-                                     else { format!("{name} off") }.into());
-                ui.set_legend_apps(format!("Apps {}", gb(Some(apps), 1)).into());
-                ui.set_legend_free(format!("Free {}", gb(Some(m.avail_mb), 1)).into());
+                // the engine's entry only while it holds memory (off: Apps and Free alone)
+                ui.set_legend_engine(if engine > 0.0 { format!("{name} {}", num(engine)) } else { String::new() }.into());
+                ui.set_legend_apps(format!("Apps {}", num(apps)).into());
+                ui.set_legend_free(format!("Free {}", num(m.avail_mb)).into());
             }
 
             // the speed graphs: one bar per finished request (newest last); the value is the live speed while a
@@ -1833,6 +1832,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 list = Some((mtime, Instant::now(), items, cur));
             }
             let (_, _, items, cur) = list.as_ref().expect("read above");
+            if *cur_model.borrow() != *cur {
+                cur_model.borrow_mut().clone_from(cur);
+            }
             let enabled = {
                 let c = ctl.borrow();
                 matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !c.update_installing.get()

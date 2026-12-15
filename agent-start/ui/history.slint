@@ -44,8 +44,8 @@ component Range inherits Rectangle {
     width: t.preferred-width + 20px;
     height: 26px;
     border-radius: 6px;
-    background: root.on ? Theme.raised-hover : ta.has-hover ? Theme.raised : transparent;
-    t := Text { text: root.label; color: root.on ? Theme.text : Theme.text2; }
+    background: root.on ? Theme.neutral-fill : ta.has-hover ? Theme.neutral-fill : transparent;
+    t := Text { text: root.label; color: root.on ? Theme.text : Theme.text-2; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -95,26 +95,26 @@ export component HistoryWindow inherits Window {
                 border-radius: 2px;
                 background: chart.hover >= 0 && chart.hover != i ? Theme.accent.with-alpha(0.35) : Theme.accent;
             }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.hair; }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
         }
         // the line under the chart: placed, not laid out, so the hovered day's caption never resizes the window
         Rectangle {
             height: 16px;
             Text {
                 x: 0; width: parent.width; height: parent.height;
-                text: root.axis[0]; color: Theme.muted; font-size: Theme.fs-caption;
+                text: root.axis[0]; color: Theme.muted; font-size: Theme.fs-label;
             }
             Text {
                 x: 0; width: parent.width; height: parent.height;
                 text: chart.hover >= 0 && chart.hover < root.captions.length ? root.captions[chart.hover]
                     : root.axis[1];
-                color: Theme.text2;
-                font-size: Theme.fs-caption;
+                color: Theme.text-2;
+                font-size: Theme.fs-label;
                 horizontal-alignment: center;
             }
             Text {
                 x: 0; width: parent.width; height: parent.height;
-                text: root.axis[2]; color: Theme.muted; font-size: Theme.fs-caption; horizontal-alignment: right;
+                text: root.axis[2]; color: Theme.muted; font-size: Theme.fs-label; horizontal-alignment: right;
             }
         }
         Cells {
@@ -124,9 +124,9 @@ export component HistoryWindow inherits Window {
                     root.columns[6], root.columns[7]];
             color: Theme.muted;
         }
-        Rectangle { height: 1px; background: Theme.hair; }
+        Rectangle { height: 1px; background: Theme.divider; }
         Cells { height: 32px; label: root.total-label; cells: root.total; strong: true; }
-        Rectangle { height: 1px; background: Theme.hair; }
+        Rectangle { height: 1px; background: Theme.divider; }
         if root.table-note != "": Text { text: root.table-note; color: Theme.muted; wrap: word-wrap; }
         ListView {
             vertical-stretch: 1;
@@ -136,16 +136,16 @@ export component HistoryWindow inherits Window {
                 cells: r.cells;
                 strong: r.is-day;
                 indent: !r.is-day;
-                color: r.is-day ? Theme.text : Theme.text2;
+                color: r.is-day ? Theme.text : Theme.text-2;
             }
         }
-        Rectangle { height: 1px; background: Theme.hair; }
+        Rectangle { height: 1px; background: Theme.divider; }
         HorizontalLayout {
             spacing: 16px;
             Text {
                 text: root.note;
                 color: Theme.muted;
-                font-size: Theme.fs-caption;
+                font-size: Theme.fs-label;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
             }
