@@ -42,6 +42,8 @@ pub struct PickerView {
     pub engine_index: i32,
     pub source: String,
     pub rows: Vec<(String, bool)>,
+    /// beside each row's name: what tells two launchers of one model apart ("512K context"; "" for none)
+    pub hints: Vec<String>,
     pub chosen: i32,
     pub ctx_labels: Vec<String>,
     pub ctx_index: i32,
@@ -509,6 +511,7 @@ impl PickerCtl {
             engine_index,
             source: self.source.clone(),
             rows: self.rows.iter().map(|r| (r.label.clone(), r.current)).collect(),
+            hints: row_hints(&self.rows),
             chosen: self.chosen.map_or(-1, |c| c as i32),
             ctx_labels: self.ctx.iter().map(|(l, _)| l.clone()).collect(),
             ctx_index: self.ctx_index as i32,
@@ -758,6 +761,30 @@ impl PickerCtl {
 pub fn tray_list(cfg_path: &std::path::Path) -> (Vec<(String, String)>, Option<String>) {
     let cfg = config_store::load_config(cfg_path).unwrap_or_else(|_| config_store::defaults());
     tray_items(&list_rows(&cfg).1)
+}
+
+/// tray_list, and beside each item what tells launchers of one model apart (model_menu::twin_hints).
+pub fn tray_list_hints(cfg_path: &std::path::Path) -> (Vec<(String, String)>, Option<String>, Vec<String>) {
+    let cfg = config_store::load_config(cfg_path).unwrap_or_else(|_| config_store::defaults());
+    let rows = list_rows(&cfg).1;
+    let (items, cur) = tray_items(&rows);
+    (items, cur, row_hints(&rows))
+}
+
+/// For each row: Strata's twins (one model, two launchers) told apart by their run config's context or file name;
+/// llama.cpp's labels are unique already (nothing).
+fn row_hints(rows: &[Row]) -> Vec<String> {
+    let keys: Vec<(String, String, Option<i64>)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| match &r.pick {
+            Pick::Strata { info, file, .. } => {
+                (info.model_name.clone(), info.file_name(), file.as_ref().and_then(|t| t.context))
+            }
+            Pick::Llama { .. } => (format!("\u{0}{i}"), String::new(), None),
+        })
+        .collect();
+    model_menu::twin_hints(&keys)
 }
 
 fn tray_key(label: &str) -> String {

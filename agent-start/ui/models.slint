@@ -15,11 +15,14 @@ export struct FileRow {
     selectable: bool,
     chosen: bool,       // the list: the row a delete question is about; the download: a ticked file
     usable: bool,       // the list: Use can switch to it now (not the current model, not while starting / stopping)
+    current: bool,      // the model configured (or loaded now): the raised row with the accent bar and a check
+    hint: string,       // muted beside the name: what tells two launchers of one model apart ("512K context")
 }
 
 export global ModelsData {
     in-out property <int> page;             // 0 the list, 1 download from Hugging Face
     in-out property <bool> strata;          // the list is Strata's launchers (no files, no delete, no download)
+    in-out property <bool> serving;         // the engine serves: the current row is "In use", else "Selected"
     in-out property <string> strata-key;   // the launcher selected (its key in the tray's list)
     in-out property <string> title;         // the folder's name ("llama-models") or "Strata"
     in-out property <string> facts;         // "3 models · 24.9 GB · 212 GB free" / "3 launchers"
@@ -122,6 +125,7 @@ component IconButton inherits Rectangle {
 component ModelRow inherits FocusScope {
     in property <FileRow> item;
     in property <bool> first;
+    in property <bool> after-current; // the row above is the current one (its fill ends where the divider would be)
     in property <bool> actions;       // the list (Use / delete); false: the download's files (a tick)
     in property <bool> deletable;
     callback choose();
@@ -133,7 +137,9 @@ component ModelRow inherits FocusScope {
     focus-on-click: false;
     focus-on-tab-navigation: root.item.selectable;
     accessible-role: list-item;
-    accessible-label: root.item.name + (root.item.note != "" ? ", " + root.item.note : "");
+    accessible-label: root.item.name + (root.item.hint != "" ? ", " + root.item.hint : "")
+        + (root.item.current ? (ModelsData.serving ? ", in use" : ", selected") : "")
+        + (root.item.note != "" ? ", " + root.item.note : "");
     accessible-description: root.item.size;
     accessible-item-selected: root.item.chosen;
     accessible-action-default => { root.choose(); }
@@ -143,10 +149,25 @@ component ModelRow inherits FocusScope {
         if root.actions && e.text == Key.Delete && root.deletable { root.delete(); return accept; }
         return reject;
     }
-    if !root.first: Rectangle {
+    if !root.first && !root.item.current && !root.after-current: Rectangle {
         y: 0;
         height: 1px;
         background: Theme.divider;
+    }
+    // the current model: a raised fill across the row, a 2 px accent bar at its left edge
+    if root.item.current: Rectangle {
+        x: -8px;
+        width: parent.width + 16px;
+        background: Theme.neutral-fill;
+        border-radius: Theme.radius-button;
+        Rectangle {
+            x: 0;
+            y: 8px;
+            width: 2px;
+            height: parent.height - 16px;
+            border-radius: 1px;
+            background: Theme.accent;
+        }
     }
     // the keyboard's focus: a ring around the row
     if root.has-focus: Rectangle {
@@ -180,11 +201,26 @@ component ModelRow inherits FocusScope {
                     alignment: center;
                     horizontal-stretch: 1;
                     spacing: 1px;
-                    Text {
-                        text: root.item.name;
-                        color: root.item.selectable || root.item.note != "" ? Theme.text : Theme.muted;
-                        font-size: Theme.fs-body;
-                        overflow: elide;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.item.name;
+                            color: root.item.selectable || root.item.note != "" || root.item.current ? Theme.text
+                                : Theme.muted;
+                            font-size: Theme.fs-body;
+                            font-weight: root.item.current ? 600 : 400;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            max-width: self.preferred-width;
+                        }
+                        // two launchers of one model: what tells them apart
+                        if root.item.hint != "": Text {
+                            text: root.item.hint;
+                            color: Theme.muted;
+                            font-size: Theme.fs-label;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 0.001; }
                     }
                     if root.item.size != "": Text {
                         text: root.item.size;
@@ -196,6 +232,16 @@ component ModelRow inherits FocusScope {
                 if root.item.note != "": VerticalLayout {
                     alignment: center;
                     Badge { label: root.item.note; }
+                }
+                // the current model: a check where the other rows' Use sits
+                if root.actions && root.item.current: Text {
+                    width: 56px;
+                    text: Theme.i-check;
+                    font-family: Theme.icon-font;
+                    font-size: 13px;
+                    color: Theme.accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
                 if root.show && root.deletable: VerticalLayout {
                     alignment: center;
@@ -304,6 +350,7 @@ export component ModelsView inherits Rectangle {
                 for row[i] in ModelsData.rows: ModelRow {
                     item: row;
                     first: i == 0;
+                    after-current: i > 0 && ModelsData.rows[i - 1].current;
                     actions: true;
                     deletable: !ModelsData.strata && ModelsData.can-delete && row.selectable;
                     choose => { ModelsData.choose(i); }

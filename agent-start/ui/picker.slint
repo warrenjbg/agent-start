@@ -3,13 +3,14 @@
 // behaviour lives in Rust (core::model_menu, llama_models, engine_profiles; app::picker_ctl); this file only draws
 // and forwards clicks. Its figures and callbacks are the PickerData global.
 import { Theme, Motion } from "theme.slint";
-import { Button, Toggle, Segment, SegmentBar, Link, Badge, Divider, LabelRow } from "widgets.slint";
+import { Button, Toggle, Segment, SegmentBar, Link, Divider, LabelRow } from "widgets.slint";
 import { ComboBox, ScrollView } from "std-widgets.slint";
 
 export struct PickRow {
     label: string,     // the model's name
     detail: string,    // its quieter details (size, launcher, where it was found)
-    current: bool,
+    current: bool,     // the model configured: the raised row with the accent bar and a check (as on Models)
+    hint: string,      // muted beside the name: what tells two launchers of one model apart ("512K context")
     fit: string,       // the fit badge: "Fits in RAM" / "Needs ~4.0 GB more (close apps)" / ... (empty: none)
     fit-tone: int,     // 0 fine, 1 warn, 2 muted
 }
@@ -186,11 +187,14 @@ export component PickerPanel inherits Rectangle {
                     for row[i] in PickerData.rows: Rectangle {
                         height: row.fit != "" ? 60px : 46px;
                         border-radius: 6px;
-                        background: i == PickerData.chosen ? Theme.neutral-fill
-                            : rt.has-hover ? Theme.hover : transparent;
+                        // the current model raised (as on Models); the chosen one outlined
+                        background: row.current ? Theme.neutral-fill : rt.has-hover ? Theme.hover : transparent;
+                        border-width: i == PickerData.chosen && !row.current ? 1px : 0px;
+                        border-color: Theme.border;
                         animate background { duration: Theme.fast; easing: Motion.ease; }
                         accessible-role: list-item;
-                        accessible-label: row.label;
+                        accessible-label: row.label + (row.hint != "" ? ", " + row.hint : "")
+                            + (row.current ? ", current" : "");
                         accessible-item-selected: i == PickerData.chosen;
                         accessible-action-default => { PickerData.choose(i); }
                         HorizontalLayout {
@@ -201,12 +205,25 @@ export component PickerPanel inherits Rectangle {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 spacing: 1px;
-                                Text {
-                                    text: row.label;
-                                    color: Theme.text;
-                                    font-size: Theme.fs-body;
-                                    font-weight: i == PickerData.chosen ? 600 : 400;
-                                    overflow: elide;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: row.label;
+                                        color: Theme.text;
+                                        font-size: Theme.fs-body;
+                                        font-weight: row.current || i == PickerData.chosen ? 600 : 400;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        max-width: self.preferred-width;
+                                    }
+                                    // two launchers of one model: what tells them apart
+                                    if row.hint != "": Text {
+                                        text: row.hint;
+                                        color: Theme.muted;
+                                        font-size: Theme.fs-label;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 0.001; }
                                 }
                                 if row.detail != "": Text {
                                     text: row.detail;
@@ -221,12 +238,25 @@ export component PickerPanel inherits Rectangle {
                                     overflow: elide;
                                 }
                             }
-                            if row.current: VerticalLayout {
-                                alignment: center;
-                                Badge { label: "in use"; }
+                            // the current model: a check at the right
+                            if row.current: Text {
+                                text: Theme.i-check;
+                                font-family: Theme.icon-font;
+                                font-size: 13px;
+                                color: Theme.accent;
+                                vertical-alignment: center;
                             }
                         }
-                        if i > 0: Rectangle {
+                        // the current model's accent bar, at the left edge
+                        if row.current: Rectangle {
+                            x: 0;
+                            y: 8px;
+                            width: 2px;
+                            height: parent.height - 16px;
+                            border-radius: 1px;
+                            background: Theme.accent;
+                        }
+                        if i > 0 && !row.current && !PickerData.rows[i - 1].current: Rectangle {
                             y: 0;
                             height: 1px;
                             background: Theme.divider;

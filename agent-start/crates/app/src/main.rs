@@ -423,6 +423,8 @@ fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow
             selectable,
             chosen,
             usable: false,
+            current: false,
+            hint: "".into(),
         })
         .collect();
     ModelRc::new(VecModel::from(v))
@@ -489,8 +491,11 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     let strata = models_strata(ctl);
     w.set_strata(strata);
     let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
-    let (items, cur) = picker_ctl::tray_list(&cfg_path);
+    let (items, cur, hints) = picker_ctl::tray_list_hints(&cfg_path);
     let serving = ctl.ui == Ui::Serving;
+    // the current model's second line starts with its state
+    let state = if serving { "In use" } else { "Selected" };
+    w.set_serving(serving);
     let v = c.view();
     // a row's Use: the tray's "Switch model" would take this key now (not the current one, not while busy)
     let menu = tray_models::TrayModels::new(items.clone(), cur.clone(), switch_enabled(ctl));
@@ -500,16 +505,20 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         let chosen = w.get_strata_key();
         let rows: Vec<FileRow> = items
             .iter()
-            .map(|(label, key)| {
+            .enumerate()
+            .map(|(i, (label, key))| {
                 let (name, detail) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
                 let current = Some(key) == cur.as_ref();
+                let detail = detail.trim();
                 FileRow {
                     name: name.trim().into(),
-                    size: detail.trim().into(),
-                    note: if current { if serving { "in use" } else { "current" } } else { "" }.into(),
+                    size: if current { format!("{state} · {detail}") } else { detail.to_string() }.into(),
+                    note: "".into(),
                     selectable: true,
                     chosen: !chosen.is_empty() && key.as_str() == chosen.as_str(),
                     usable: usable(Some(key)),
+                    current,
+                    hint: hints.get(i).cloned().unwrap_or_default().into(),
                 }
             })
             .collect();
@@ -536,15 +545,17 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
             .rows
             .iter()
             .map(|(name, size, note, selectable, chosen)| {
-                let current = model_key_for(name, &items).is_some_and(|k| Some(&k) == cur.as_ref());
-                let badge = if !note.is_empty() { "in use" } else if current { "current" } else { "" };
+                // the configured model, or the file the engine has loaded now
+                let current =
+                    !note.is_empty() || model_key_for(name, &items).is_some_and(|k| Some(&k) == cur.as_ref());
                 let second = match gguf_fact(name) {
                     Some(f) => format!("{size} · {f}"),
                     None => size.clone(),
                 };
+                let second = if current { format!("{state} · {second}") } else { second };
                 let key = model_key_for(name, &items);
-                FileRow { name: name.into(), size: second.into(), note: badge.into(), selectable: *selectable,
-                          chosen: *chosen, usable: usable(key.as_ref()) }
+                FileRow { name: name.into(), size: second.into(), note: "".into(), selectable: *selectable,
+                          chosen: *chosen, usable: usable(key.as_ref()), current, hint: "".into() }
             })
             .collect();
         w.set_rows(ModelRc::new(VecModel::from(rows)));
@@ -716,10 +727,14 @@ fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
         .enumerate()
         .map(|(i, (label, current))| {
             let (name, detail) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
+            let detail = detail.trim().trim_end_matches('✓').trim_end();
             let fit = sources.get(i).and_then(Option::as_ref).and_then(|s| ctl.fit_for(s));
+            // the current model's second line starts with its state, as on the Models page
+            let state = if ctl.ui == Ui::Serving { "In use" } else { "Selected" };
             PickRow {
-                label: name.trim().into(),
-                detail: detail.trim().into(),
+                label: name.trim().trim_end_matches('✓').trim_end().into(),
+                detail: if current { format!("{state} · {detail}") } else { detail.to_string() }.into(),
+                hint: v.hints.get(i).cloned().unwrap_or_default().into(),
                 current,
                 // the rows name problems only ("needs ~3 GB more", "will read from SSD"): a fine or unknown fit
                 // says nothing here (the engine block's status line still does)

@@ -79,14 +79,14 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_engine_index(1);
     w.set_source(r"Models in C:\…\llama-models".into());
     // each row's fit badge, problems only: needs more (close apps) / the SSD; a fine or unknown fit says nothing
-    let rows = [("Qwen3-30B-A3B-Q4_K_M", "17.3 GB", true, "", 0),
+    let rows = [("Qwen3-30B-A3B-Q4_K_M", "In use · 17.3 GB", true, "", 0),
                 ("gemma-3-12b-it-Q4_K_M", "6.8 GB", false, "Needs ~4.0 GB more (close apps)", 1),
                 ("Qwen3-30B-A3B-Q4_K_M", "17.3 GB · Other", false, "Will read from SSD", 1),
                 ("Llama-3.3-70B-Q4_K_M", "42.5 GB", false, "", 2)];
     w.set_rows(ModelRc::new(VecModel::from(
         rows.iter()
             .map(|(l, d, c, f, ft)| PickRow { label: (*l).into(), detail: (*d).into(), current: *c, fit: (*f).into(),
-                                              fit_tone: *ft })
+                                              fit_tone: *ft, hint: "".into() })
             .collect::<Vec<_>>(),
     )));
     w.set_chosen(1);
@@ -137,6 +137,26 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_can_apply(true);
     w.set_apply_label("Restart with these settings".into());
     shoot(win, &ui, 330, 600, &dir.join(format!("picker-current-changed-{t}.bmp")));
+    // Strata with two launchers of one model, off: the current one "Selected", each told apart by its context
+    {
+        let keep: Vec<PickRow> = w.get_rows().iter().collect();
+        let (keep_engine, keep_chosen) = (w.get_engine_index(), w.get_chosen());
+        let q = "qwen4-35b-a3b-ud-q4_k_xl";
+        let pr = |l: &str, d: &str, c: bool, h: &str| PickRow {
+            label: l.into(), detail: d.into(), current: c, hint: h.into(), fit: "".into(), fit_tone: 2,
+        };
+        w.set_engine_index(0);
+        w.set_rows(ModelRc::new(VecModel::from(vec![
+            pr(q, "Selected · run-qwen4-35b-512k.bat", true, "512K context"),
+            pr(q, "run-qwen4-35b.bat", false, "256K context"),
+            pr("GLM-4.5-Air", "run-glm.bat", false, ""),
+        ])));
+        w.set_chosen(1);
+        shoot(win, &ui, 330, 600, &dir.join(format!("picker-strata-{t}.bmp")));
+        w.set_rows(ModelRc::new(VecModel::from(keep)));
+        w.set_engine_index(keep_engine);
+        w.set_chosen(keep_chosen);
+    }
     w.set_chosen(1);
     // after "Search this PC": the builds found
     w.set_builds(strs(&["CUDA · b5123 · llama-b5123-bin-win-cuda-x64", "Vulkan · winget", "CPU · b4800 · bin"]));
@@ -163,15 +183,18 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     ui.set_view(1);
     let w = ui.global::<ModelsData>();
     let row = |n: &str, s: &str, note: &str, sel: bool, ch: bool| FileRow {
-        name: n.into(), size: s.into(), note: note.into(), selectable: sel, chosen: ch,
-        usable: sel && note.is_empty() && !n.starts_with("mmproj"),
+        name: n.into(), size: s.into(), note: if note == "in use" { "" } else { note }.into(), selectable: sel,
+        chosen: ch, usable: sel && note.is_empty() && !n.starts_with("mmproj"), current: note == "in use",
+        hint: "".into(),
     };
+    // the current model's second line as main.rs writes it (serving: "In use · …"; off: "Selected · …")
+    w.set_serving(true);
     w.set_title("llama-models".into());
     w.set_facts("3 models · 24.9 GB · 212 GB free".into());
     w.set_folder(r"C:\…\Downloads\llama-models".into());
     w.set_free("212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(vec![
-        row("Qwen3-30B-A3B-Q4_K_M.gguf", "17.3 GB · 4-bit (Q4_K_M)", "in use", false, false),
+        row("Qwen3-30B-A3B-Q4_K_M.gguf", "In use · 17.3 GB · 4-bit (Q4_K_M)", "in use", false, false),
         row("gemma-3-12b-it-Q4_K_M.gguf", "6.8 GB · 4-bit (Q4_K_M)", "", true, true),
         row("mmproj-gemma-3-12b-f16.gguf", "851 MB · pictures add-on", "", true, false),
     ])));
@@ -221,12 +244,23 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_strata(true);
     w.set_title("Strata".into());
     w.set_facts("3 launchers".into());
+    // two launchers of one model, told apart by their run configs' context
+    let q = "qwen4-35b-a3b-ud-q4_k_xl";
+    let twin = |s: &str, note: &str, hint: &str| FileRow { hint: hint.into(), ..row(q, s, note, true, false) };
     w.set_rows(ModelRc::new(VecModel::from(vec![
-        row("Qwen3-235B", "run-qwen.bat", "in use", true, false),
+        twin("In use · run-qwen4-35b-512k.bat", "in use", "512K context"),
+        twin("run-qwen4-35b.bat", "", "256K context"),
         row("GLM-4.5-Air", "run-glm.bat", "", true, true),
         row("gpt-oss-120b", "run-oss.bat", "", true, false),
     ])));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-{t}.bmp")));
+    // off: the current launcher "Selected"
+    w.set_serving(false);
+    let mut off: Vec<FileRow> = w.get_rows().iter().collect();
+    off[0].size = "Selected · run-qwen4-35b-512k.bat".into();
+    w.set_rows(ModelRc::new(VecModel::from(off)));
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-off-{t}.bmp")));
+    w.set_serving(true);
     hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-strata-hover-{t}.bmp")));
     // empty
     w.set_strata(false);

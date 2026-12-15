@@ -152,9 +152,66 @@ pub fn strata_controls(cfg: &serde_json::Value, run_config_path: Option<&str>, f
     Some(Controls { context_choices: choices, context: ctx, vision: vis, vision_possible: ft.vision_possible })
 }
 
+/// A context size the short way: "512K context", "1M context" (whole K / M), else "40,000 context" style digits.
+pub fn context_short(tokens: i64) -> String {
+    const K: i64 = 1024;
+    if tokens > 0 && tokens % (K * K) == 0 {
+        return format!("{}M context", tokens / (K * K));
+    }
+    if tokens > 0 && tokens % K == 0 {
+        return format!("{}K context", tokens / K);
+    }
+    format!("{}K context", (tokens as f64 / 1000.0).round() as i64)
+}
+
+/// Launchers of one model (the same model name twice or more): what tells each apart, shown muted beside the name.
+/// rows: (model name, launcher file name, the run config's context). Among twins whose contexts are all known and
+/// all differ: the context ("512K context"); else the words of the file name the other twins lack ("512k"). Empty
+/// for a row without a twin (and for a twin whose file name adds nothing).
+pub fn twin_hints(rows: &[(String, String, Option<i64>)]) -> Vec<String> {
+    let words = |f: &str| -> Vec<String> {
+        let stem = f.rsplit_once('.').map_or(f, |(s, _)| s);
+        stem.split(['-', '_', '.', ' ']).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+    };
+    rows.iter()
+        .map(|(name, file, ctx)| {
+            let twins: Vec<&(String, String, Option<i64>)> = rows.iter().filter(|r| &r.0 == name).collect();
+            if twins.len() < 2 {
+                return String::new();
+            }
+            let ctxs: Vec<i64> = twins.iter().filter_map(|r| r.2).collect();
+            let distinct =
+                ctxs.len() == twins.len() && ctxs.iter().all(|c| ctxs.iter().filter(|d| *d == c).count() == 1);
+            if let (true, Some(c)) = (distinct, ctx) {
+                return context_short(*c);
+            }
+            let others: Vec<Vec<String>> =
+                twins.iter().filter(|r| &r.1 != file).map(|r| words(&r.1)).collect();
+            words(file).into_iter().filter(|w| others.iter().any(|o| !o.contains(w))).collect::<Vec<_>>().join(" ")
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn twin_launchers_are_told_apart() {
+        let r = |n: &str, f: &str, c: Option<i64>| (n.to_string(), f.to_string(), c);
+        let q = "qwen4-35b-a3b-ud-q4_k_xl";
+        // the owner's two launchers of one model: the run configs' contexts
+        let rows = [r(q, "run-qwen4-512k.bat", Some(524_288)), r(q, "run-qwen4.bat", Some(262_144)),
+                    r("glm", "run-glm.bat", None)];
+        assert_eq!(twin_hints(&rows), ["512K context", "256K context", ""]);
+        // contexts unknown (or the same): the file name's extra words; the plain one says nothing
+        let rows = [r(q, "run-qwen4-512k.bat", None), r(q, "run-qwen4.bat", None)];
+        assert_eq!(twin_hints(&rows), ["512k", ""]);
+        let rows = [r(q, "run-a-fast.bat", Some(1)), r(q, "run-a-slow.bat", Some(1))];
+        assert_eq!(twin_hints(&rows), ["fast", "slow"]);
+        assert_eq!(context_short(1_048_576), "1M context");
+        assert_eq!(context_short(40_000), "40K context");
+    }
     use crate::golden;
     use crate::pyjson::{dumps_indent2, loads};
 
