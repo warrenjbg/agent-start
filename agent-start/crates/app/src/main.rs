@@ -964,6 +964,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
         .collect();
     w.set_choices(ModelRc::new(VecModel::from(rows)));
     w.set_reopen_after(b.reopen_after);
+    w.set_crash_restart(ctl.crash_restart_once);
     w.set_autostart(c.autostart.on);
     w.set_autostart_hint(
         if c.autostart.on && !c.autostart.here {
@@ -1310,6 +1311,13 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
         let (ctl, rd) = (ctl.clone(), redraw.clone());
         w.on_reopen_toggled(move |on| {
             ctl.borrow_mut().set_reopen_after(on);
+            rd();
+        });
+    }
+    {
+        let (ctl, rd) = (ctl.clone(), redraw.clone());
+        w.on_crash_restart_toggled(move |on| {
+            ctl.borrow_mut().set_crash_restart_once(on);
             rd();
         });
     }
@@ -1954,7 +1962,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_open_log({
         let ctl = ctl.clone();
         move || {
-            let log = ctl.borrow().failed.as_ref().and_then(|f| f.1.clone());
+            let log = ctl.borrow().problem_log(); // a failed start's or a crashed run's own log
             if let Some(p) = log {
                 let home = agent_start_system::engine_sys::data_dir();
                 if !agent_start_system::open_log::open(std::path::Path::new(&p), &home) {
@@ -2280,6 +2288,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
                 ("This build cannot apply the context / vision choice saved for this model yet · start it from the \
                   Python app, or clear the choice in Settings".to_string(), true)
+            } else if let Some(cr) = c.crashed.as_ref().filter(|_| c.ui == Ui::Idle) {
+                // the engine stopped by itself: the run log's telling lines under it, Restart as the main button
+                let code = agent_start_core::crash_note::code_text(cr.code);
+                (title, tone, detail) = ("Stopped unexpectedly", 3, format!("· {name} · {code}"));
+                (cr.lines.join("\n"), false)
             } else if let Some((why, _)) = c.failed.as_ref().filter(|_| c.ui == Ui::Idle) {
                 (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
                 (why.clone(), true)
@@ -2290,8 +2303,8 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             ui.set_message(message.into());
             // a failed start: its own log opens from the line under it
-            let log_name = c.failed.as_ref().filter(|_| c.ui == Ui::Idle).and_then(|f| f.1.as_deref())
-                .and_then(|p| std::path::Path::new(p).file_name()).map(|f| f.to_string_lossy().into_owned());
+            let log_name = c.problem_log()
+                .and_then(|p| std::path::Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()));
             // while off: will the configured model fit now (its past runs against the RAM free now)
             let fit = c.fit_badge();
             ui.set_fit_badge(fit.as_ref().map(|f| f.label()).unwrap_or_default().into());
@@ -2302,7 +2315,7 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_offer(c.reopen_offer().unwrap_or_default().into());
             // what Turn on would close (a read-only scan while off), under any note
             let preview = c.preview.clone().filter(|_| {
-                c.ui == Ui::Idle && c.failed.is_none() && c.setup_error.is_none()
+                c.ui == Ui::Idle && c.failed.is_none() && c.crashed.is_none() && c.setup_error.is_none()
             });
             ui.set_idle_preview(preview.unwrap_or_default().into());
             ui.set_message_link(log_name.map(|f| format!("Open {f}")).unwrap_or_default().into());
@@ -2362,7 +2375,8 @@ fn main() -> Result<(), slint::PlatformError> {
             // a stop waiting for the reply: its line, and the button stops now
             let pending = c.pending_texts();
             ui.set_pending_line(pending.as_ref().map(|p| p.0.clone()).unwrap_or_default().into());
-            ui.set_main_label(pending.map(|p| p.1).or(c.setup_action()).unwrap_or_default().into());
+            let restart = c.crashed.as_ref().filter(|_| c.ui == Ui::Idle).map(|_| "Restart");
+            ui.set_main_label(pending.map(|p| p.1).or(c.setup_action()).or(restart).unwrap_or_default().into());
             // the busy question, in place (busy_dialog.py)
             let ask = c.busy_ask.as_ref().map(|act| {
                 let (verb, what) = match act {

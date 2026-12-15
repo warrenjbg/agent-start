@@ -47,6 +47,8 @@ pub trait Supervisor: Send + Sync {
     fn engine_http(&self, method: &str, path: &str, timeout: f64) -> HttpReply;
     fn set_next_toast(&self, title: &str, msg: &str);
     fn clear_next_toast(&self);
+    /// The engine process this app started has exited without a stop of ours: its exit code (read-only).
+    fn spawn_exit(&self) -> Option<i64>;
 }
 
 impl Supervisor for EndpointManager {
@@ -88,6 +90,9 @@ impl Supervisor for EndpointManager {
     }
     fn clear_next_toast(&self) {
         EndpointManager::clear_next_toast(self)
+    }
+    fn spawn_exit(&self) -> Option<i64> {
+        EndpointManager::spawn_exit(self)
     }
 }
 
@@ -365,6 +370,13 @@ pub struct EngineCtl {
     expected_s: f64,
     /// the last start failed: why, and the run's own log (main.show_error's "Open <file>.log")
     pub failed: Option<(String, Option<String>)>,
+    /// the engine this app started stopped by itself while serving (crash recovery): what the window shows
+    pub crashed: Option<Crash>,
+    /// Settings: after a crash, one automatic restart (state.json "crash_restart_once", off by default); and the
+    /// running start is that automatic restart (a crash of its run is never restarted automatically again)
+    pub crash_restart_once: bool,
+    auto_restart_run: bool,
+    auto_restart_due: bool,
     /// the fit badge: the models' needs as read (one short-lived worker) and what the apps that could close hold
     pub fits: crate::fit_read::FitCache,
     pub closable_mb: Option<f64>,
@@ -553,6 +565,10 @@ impl EngineCtl {
             launched_wall: None,
             load_reading: false,
             failed: None,
+            crashed: None,
+            crash_restart_once: saved.get("crash_restart_once").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            auto_restart_run: false,
+            auto_restart_due: false,
             fits: Default::default(),
             closable_mb: None,
             applies_next: None,
@@ -624,6 +640,8 @@ impl EngineCtl {
         self.ui = Ui::Preparing;
         self.note = None;
         self.failed = None;
+        self.crashed = None;
+        self.auto_restart_run = false; // restart_after_crash marks its own start after this
         self.new_start();
         let me = self.worker_view();
         std::thread::spawn(move || {
@@ -761,6 +779,7 @@ impl EngineCtl {
     pub fn request_preview(&mut self) {
         if self.ui != Ui::Idle || self.preview_busy || self.mgr.is_none() || self.setup_action().is_some()
             || self.failed.is_some()
+            || self.crashed.is_some()
             || self.preview_at.is_some_and(|t| t.elapsed().as_secs_f64() < PREVIEW_S)
         {
             return;
@@ -1174,6 +1193,12 @@ impl EngineCtl {
         }
     }
 
+    /// Settings: one automatic restart after a crash (off by default).
+    pub fn set_crash_restart_once(&mut self, on: bool) {
+        self.crash_restart_once = on;
+        self.save_state("crash_restart_once", serde_json::Value::Bool(on));
+    }
+
     /// Settings: reopen the apps closed for the engine after Turn off (main.set_reopen_pref).
     pub fn set_reopen_after(&mut self, on: bool) {
         self.reopen_after = on;
@@ -1283,6 +1308,7 @@ impl EngineCtl {
         }
         let Some(m) = self.mgr.clone() else { return };
         match self.ui {
+            Ui::Idle if self.crashed.is_some() => self.restart_after_crash(false),
             Ui::Idle => self.begin_turn_on(),
             Ui::Preparing => {
                 if self.sweep.is_some() {
@@ -1617,7 +1643,12 @@ impl EngineCtl {
                         }
                         Phase::Idle => {
                             if self.ui == Ui::Serving {
-                                self.note = Some(format!("{} is no longer running", self.name));
+                                // the engine this app started exited and nobody stopped it: a crash (an adopted
+                                // engine, or ours still alive but silent, keeps the plain note)
+                                match self.mgr.as_ref().and_then(|m| m.spawn_exit()) {
+                                    Some(code) => self.engine_crashed(code, status.log_path.clone()),
+                                    None => self.note = Some(format!("{} is no longer running", self.name)),
+                                }
                             }
                             if self.ui == Ui::Serving {
                                 self.usage_idle();
@@ -1635,6 +1666,10 @@ impl EngineCtl {
         }
         self.drain_watch();
         self.drain_toasts();
+        // a crash with "Restart automatically once" on: the one try, now that the run's state is cleared
+        if self.auto_restart_due && self.ui == Ui::Idle {
+            self.restart_after_crash(true);
+        }
         // the load reading ends a little after the model is ready, or with the run
         let reading_over = match self.ui {
             Ui::Starting(_) | Ui::Preparing => false,
@@ -1708,6 +1743,10 @@ impl EngineCtl {
                     }
                 }
                 ToastAction::Open => self.show_window_req = true,
+                ToastAction::Restart => {
+                    self.show_window_req = true;
+                    self.restart_after_crash(false);
+                }
             }
         }
     }
@@ -2293,7 +2332,9 @@ fn load(path: &Path) -> Result<serde_json::Value, String> {
 }
 
 mod badges;
+mod crash;
 mod flow;
+pub use crash::Crash;
 pub use flow::{Busy, Exit, ExitKind, StopAct};
 
 #[cfg(test)]

@@ -496,6 +496,23 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_fit_badge("".into());
     ui.set_idle_preview("".into());
     ui.set_legend_need("".into());
+    // the engine stopped by itself: the state, the run log's telling lines, Open log, Restart
+    ui.set_state_title("Stopped unexpectedly".into());
+    ui.set_state_tone(3);
+    ui.set_status_detail("· Strata · exit code 0xC0000005".into());
+    ui.set_message("RuntimeError: CUDA error: an illegal memory access was encountered\nstrata serve: the engine \
+                    process ended (code 3221225477)".into());
+    ui.set_message_link("Open strata-20261216-101500.log".into());
+    ui.set_main_label("Restart".into());
+    ui.set_offer("Reopen 2 closed apps".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-crashed-{t}.bmp")));
+    ui.set_offer("".into());
+    ui.set_message("".into());
+    ui.set_message_link("".into());
+    ui.set_main_label("".into());
+    ui.set_state_title("Off".into());
+    ui.set_state_tone(0);
+    ui.set_status_detail("· Strata".into());
     // the apps closed for it that did not come back by themselves: one click
     ui.set_message("Freed 9.6 GB".into());
     ui.set_offer("Reopen 3 closed apps".into());

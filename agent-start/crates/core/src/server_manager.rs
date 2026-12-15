@@ -443,6 +443,26 @@ impl EndpointManager {
         self.spawn_alive(sp)
     }
 
+    /// The engine process this app started (pid, create time) while the supervisor still holds it: none after a
+    /// stop of ours (which forgets it) or before any start. Read-only.
+    pub fn own_spawn(&self) -> Option<ProcessIdentity> {
+        self.inner.st.lock().unwrap().spawn
+    }
+
+    /// Crash recovery: our own spawn has exited by itself (no stop of ours ran: a stop forgets the spawn) - its exit
+    /// code; None while it runs, while a start or stop is under way, or when there is no spawn of ours. Read-only:
+    /// the exit code comes from the child handle the spawn keeps.
+    pub fn spawn_exit(&self) -> Option<i64> {
+        let (phase, sp) = {
+            let st = self.inner.st.lock().unwrap();
+            (st.phase, st.spawn)
+        };
+        if phase != Phase::Idle {
+            return None;
+        }
+        self.inner.sys.exit_code(&sp?)
+    }
+
     fn spawn_alive(&self, sp: Option<ProcessIdentity>) -> bool {
         sp.is_some_and(|id| self.inner.sys.alive(&id))
     }

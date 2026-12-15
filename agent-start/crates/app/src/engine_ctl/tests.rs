@@ -54,6 +54,8 @@ struct FakeSup {
     ready: Mutex<Option<Ready>>,
     stopped: Mutex<Option<Stopped>>,
     next_toast: Mutex<Option<(String, String)>>,
+    /// the supervisor's own child has exited with this code (crash recovery)
+    exit: Mutex<Option<i64>>,
 }
 
 impl FakeSup {
@@ -70,6 +72,7 @@ impl FakeSup {
             ready: Mutex::new(None),
             stopped: Mutex::new(None),
             next_toast: Mutex::new(None),
+            exit: Mutex::new(None),
         }
     }
     fn fire_ready(&self) {
@@ -136,6 +139,9 @@ impl Supervisor for FakeSup {
     }
     fn clear_next_toast(&self) {
         *self.next_toast.lock().unwrap() = None;
+    }
+    fn spawn_exit(&self) -> Option<i64> {
+        *self.exit.lock().unwrap()
     }
 }
 
@@ -1484,7 +1490,116 @@ fn turn_on_stops_a_reopen_that_is_still_starting_apps() {
     assert_eq!(pc.launched.lock().unwrap().len(), 1, "the rest are not started over the engine");
 }
 
-// ---------------------------------------------------------------- fit badge
+// ---------------------------------------------------------------- crash recovery, fit badge
+
+/// The status poll after the engine went away (its port closed), naming the run's own log.
+fn gone(c: &EngineCtl, log: Option<&std::path::Path>) {
+    let status = Status {
+        state: Phase::Idle,
+        pid: None,
+        model_id: None,
+        adopted: false,
+        log_path: log.map(|p| p.to_string_lossy().into_owned()),
+        loaded: None,
+    };
+    c.tx.send(Ev::Status { status, engine_mb: None }).unwrap();
+}
+
+#[test]
+fn a_crash_while_serving_says_so_offers_restart_and_keeps_the_apps_closed() {
+    let (mut c, pc, h) = ctl(None);
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
+    let log = h.join("llama-run.log");
+    std::fs::write(&log, "srv  load_model: model loaded\nGGML_ASSERT failed: out of memory\nbye\n").unwrap();
+    *pc.sup().exit.lock().unwrap() = Some(-1073741819);
+    let starts = pc.sup().starts.load(Ordering::SeqCst);
+    gone(&c, Some(&log));
+    pump(&mut c, "the crash", |c| c.crashed.is_some());
+    assert_eq!(c.ui, Ui::Idle);
+    let cr = c.crashed.clone().unwrap();
+    assert_eq!(cr.title, "llama.cpp stopped unexpectedly");
+    assert_eq!(cr.lines, vec!["GGML_ASSERT failed: out of memory".to_string()]);
+    assert_eq!(cr.code, -1073741819);
+    assert_eq!(c.problem_log().as_deref(), Some(log.to_string_lossy().as_ref()), "Open log opens the run's log");
+    let (msg, buttons) = pc.toast("llama.cpp stopped unexpectedly");
+    assert_eq!(msg, "GGML_ASSERT failed: out of memory");
+    assert_eq!(buttons, vec![("Restart".to_string(), ToastAction::Restart)]);
+    // nothing restarts or reopens by itself; the closed app stays a one-click offer
+    for _ in 0..20 {
+        c.drain();
+    }
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), starts, "no restart without the user");
+    assert!(pc.launched.lock().unwrap().is_empty(), "closed apps are not reopened on a crash");
+    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen Editor"));
+    assert!(c.fit_badge().is_none() && c.preview.is_none(), "no badge or preview over the crash");
+    // the toast's Restart: a normal start (scan, then the launch), the closed app still listed
+    pc.apps.lock().unwrap().clear(); // the editor is closed: the restart's scan finds nothing to close
+    pc.click("llama.cpp stopped unexpectedly", ToastAction::Restart);
+    pump(&mut c, "the restart", |_| pc.sup().starts.load(Ordering::SeqCst) == starts + 1);
+    assert!(c.crashed.is_none() && c.show_window_req);
+    assert!(c.records.iter().any(|r| r.name == "Editor"), "the apps closed before stay listed");
+    pc.sup().fire_ready();
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+}
+
+#[test]
+fn an_engine_that_was_not_ours_going_away_is_no_crash() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    gone(&c, None); // no exit code: adopted, or ours alive but silent
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert!(c.crashed.is_none());
+    assert_eq!(c.note.as_deref(), Some("llama.cpp is no longer running"));
+    assert!(pc.toast_titles().is_empty());
+}
+
+#[test]
+fn restart_automatically_once_tries_once_per_crash() {
+    let (mut c, pc, _h) = ctl(Some(json!({"crash_restart_once": true})));
+    assert!(c.crash_restart_once);
+    serve(&mut c, &pc);
+    *pc.sup().exit.lock().unwrap() = Some(1);
+    gone(&c, None);
+    pump(&mut c, "the automatic restart", |_| pc.sup().starts.load(Ordering::SeqCst) == 2);
+    let (msg, buttons) = pc.toast("llama.cpp stopped unexpectedly");
+    assert!(buttons.is_empty() && msg.contains("Restarting it once"), "{msg:?}");
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+    loaded(&c);
+    pump(&mut c, "loaded", |c| c.loaded == Some(true));
+    // the restarted run crashes too: no second try, the user decides
+    gone(&c, None);
+    pump(&mut c, "the second crash", |c| c.crashed.is_some());
+    for _ in 0..20 {
+        c.drain();
+    }
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 2, "never a loop");
+    assert_eq!(pc.toast("llama.cpp stopped unexpectedly").1, vec![("Restart".to_string(), ToastAction::Restart)]);
+    // the window's Restart (the main button): a start the user asked for
+    c.toggle();
+    pump(&mut c, "the user's restart", |_| pc.sup().starts.load(Ordering::SeqCst) == 3);
+    // a crash of the user's own restart may be tried once again
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+    gone(&c, None);
+    pump(&mut c, "one more try", |_| pc.sup().starts.load(Ordering::SeqCst) == 4);
+}
+
+#[test]
+fn a_stop_of_ours_is_never_a_crash() {
+    let (mut c, pc, _h) = ctl(Some(json!({"crash_restart_once": true})));
+    serve(&mut c, &pc);
+    c.toggle();
+    *pc.sup().exit.lock().unwrap() = Some(1); // even if the child's code were still readable
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    gone(&c, None);
+    for _ in 0..10 {
+        c.drain();
+    }
+    assert!(c.crashed.is_none() && pc.sup().starts.load(Ordering::SeqCst) == 1);
+}
 
 #[test]
 fn the_fit_badge_shows_while_off_from_what_was_read() {

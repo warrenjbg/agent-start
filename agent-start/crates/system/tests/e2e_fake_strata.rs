@@ -116,3 +116,65 @@ fn start_status_stop_a_fake_strata() {
     assert!(toasts.lock().unwrap().iter().any(|t| t.contains("fake-e2e unloaded")), "{:?}", toasts.lock().unwrap());
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Crash recovery end to end: the fake Strata this test started is ended by the test itself (the supervisor's own
+/// spawn, by its proven pid + create time, never by name or port); the supervisor then reports its exit code, as
+/// the window's crash state reads it, and a normal start brings it back.
+#[test]
+fn a_crashed_fake_strata_is_reported_and_restarts() {
+    let root = repo();
+    let python = root.join(".venv").join("Scripts").join("python.exe");
+    let fake = root.join("tests").join("fixtures").join("fake_strata_server.py");
+    if !python.is_file() || !fake.is_file() {
+        eprintln!("skipped: no .venv interpreter or fake server");
+        return;
+    }
+    assert!(!engine_running(), "a real engine runs: refusing to start anything next to it");
+    let tmp = std::env::temp_dir().join(format!("agentstart-e2e-crash-{}", std::process::id()));
+    let sdir = tmp.join("strata");
+    std::fs::create_dir_all(sdir.join("serve")).unwrap();
+    let serve = sdir.join("serve").join("server.py");
+    std::fs::copy(&fake, &serve).unwrap();
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    assert!(port != 8080 && port != 9931);
+    let cfg = json!({
+        "backend": "strata", "strata_dir": sdir, "port": port, "ready_timeout_s": 60, "stop_timeout_s": 20,
+        "launch_cmd": [python, serve, "--port", port.to_string(), "--model", "fake-crash", "--load-delay", "1"],
+        "user_whitelist": [],
+    });
+    let sys = Arc::new(WinEngineSys::new(tmp.join("logs")));
+    let m = EndpointManager::with_options(cfg, Box::new(StrataEngine), sys.clone(), Arc::new(WinHost), None, 0.2, 15.0);
+    let start = |m: &EndpointManager| {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let (t1, t2) = (tx.clone(), tx);
+        let (ready, failed) = (Box::new(move || t1.send(Ok(())).unwrap()), Box::new(move |e| t2.send(Err(e)).unwrap()));
+        let ok = m.start_endpoint(ready, failed);
+        assert!(ok);
+        rx.recv_timeout(Duration::from_secs(60)).expect("start callback")
+    };
+    assert_eq!(start(&m), Ok(()));
+    assert_eq!(m.spawn_exit(), None, "running: no exit");
+    let own = m.own_spawn().expect("the fake this test started");
+    // the "crash": this test ends its own fake, by its identity
+    let (killed, errors) = sys.kill(&[own]);
+    assert!(killed == vec![own.pid] && errors.is_empty(), "{killed:?} {errors:?}");
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while m.is_running() || m.spawn_exit().is_none() {
+        assert!(std::time::Instant::now() < until, "the exit is seen");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(m.status().state, Phase::Idle);
+    assert!(m.spawn_exit().is_some(), "the supervisor reports how its own child ended");
+    // Restart: a normal start
+    assert_eq!(start(&m), Ok(()));
+    assert_eq!(m.status().state, Phase::Active);
+    let (tx, rx) = mpsc::channel();
+    assert!(m.stop_endpoint(Box::new(move |r| tx.send(r).unwrap()), false));
+    let res = rx.recv_timeout(Duration::from_secs(60)).expect("stop callback");
+    assert!(res.ok && res.released, "{res:?}");
+    assert_eq!(m.spawn_exit(), None, "after our stop: no crash");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

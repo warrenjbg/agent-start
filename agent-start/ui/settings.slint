@@ -19,6 +19,7 @@ export struct ChoiceRow {
 export global SettingsData {
     in-out property <[ChoiceRow]> choices;
     in-out property <bool> reopen-after;
+    in-out property <bool> crash-restart;
     in-out property <bool> autostart;
     in-out property <string> autostart-hint;
     in-out property <bool> alias-supported;
@@ -67,6 +68,7 @@ export global SettingsData {
     in-out property <string> sum-about;
     callback choice(int, int);
     callback reopen-toggled(bool);
+    callback crash-restart-toggled(bool);
     callback autostart-toggled(bool);
     callback alias-toggled(bool);
     callback add-protected(string);
@@ -605,6 +607,12 @@ export component SettingsView inherits Rectangle {
                         hint: "After turning off, the apps closed for it start again";
                         checked: SettingsData.reopen-after;
                         toggled(on) => { SettingsData.reopen-toggled(on); }
+                    }
+                    SwitchRow {
+                        label: "Restart after a crash";
+                        hint: "Once, automatically, when the engine stops unexpectedly";
+                        checked: SettingsData.crash-restart;
+                        toggled(on) => { SettingsData.crash-restart-toggled(on); }
                     }
                     Group {
                         name: "Not a game";

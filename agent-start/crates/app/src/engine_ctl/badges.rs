@@ -21,7 +21,7 @@ impl EngineCtl {
 
     /// The badge under the model's name while off (nothing over an error, a crash or a missing set-up).
     pub fn fit_badge(&self) -> Option<Fit> {
-        if self.ui != Ui::Idle || self.setup_error.is_some() || self.failed.is_some() {
+        if self.ui != Ui::Idle || self.setup_error.is_some() || self.failed.is_some() || self.crashed.is_some() {
             return None;
         }
         self.fit_for(&fit_read::source_of(&self.cfg)?)

@@ -82,10 +82,12 @@ pub enum ToastAction {
     ResumeOn,
     /// the toast itself was clicked: open the window
     Open,
+    /// the "stopped unexpectedly" toast's "Restart": a normal start, as the window's Restart button
+    Restart,
 }
 
 impl ToastAction {
-    pub const ALL: [ToastAction; 4] = [Self::GameOff, Self::NotGame, Self::ResumeOn, Self::Open];
+    pub const ALL: [ToastAction; 5] = [Self::GameOff, Self::NotGame, Self::ResumeOn, Self::Open, Self::Restart];
 
     /// The toast's arguments for this action (not a URL: no protocol handler is involved).
     pub fn arg(self) -> &'static str {
@@ -94,6 +96,7 @@ impl ToastAction {
             Self::NotGame => "agent-start-action:not-game",
             Self::ResumeOn => "agent-start-action:resume-on",
             Self::Open => "agent-start-action:open",
+            Self::Restart => "agent-start-action:restart",
         }
     }
 

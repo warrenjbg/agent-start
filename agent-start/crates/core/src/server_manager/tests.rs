@@ -34,6 +34,8 @@ struct Fake {
     ports: Mutex<Vec<u16>>,
     killed: Mutex<Vec<Vec<u32>>>,
     spawned: Mutex<Vec<(Vec<String>, Vec<(String, String)>)>>,
+    /// what exit_code reports for any identity (the child handle's code)
+    exit: Mutex<Option<i64>>,
 }
 
 impl Fake {
@@ -135,7 +137,7 @@ impl EngineSys for Fake {
         Err("recorder: nothing is started".into())
     }
     fn exit_code(&self, _id: &ProcessIdentity) -> Option<i64> {
-        None
+        *self.exit.lock().unwrap()
     }
     fn http(&self, port: u16, method: &str, path: &str, _t: f64, headers: &[(String, String)]) -> HttpReply {
         self.ports.lock().unwrap().push(port);
@@ -654,4 +656,26 @@ fn result_shape_and_cancel() {
     a.set();
     a.wait(5.0);
     assert!(a.is_set() && t.elapsed() < Duration::from_secs(2), "a set abort wakes the waiter");
+}
+
+#[test]
+fn spawn_exit_reads_only_our_own_childs_code_and_only_while_idle() {
+    let f = Arc::new(Fake::default());
+    let m = mgr(&f, json!({}));
+    *f.exit.lock().unwrap() = Some(3);
+    assert_eq!(m.spawn_exit(), None, "no spawn of ours: nothing crashed");
+    let id = ProcessIdentity { pid: 100, create_time: 100.0 };
+    m.inner.st.lock().unwrap().spawn = Some(id);
+    assert_eq!(m.own_spawn(), Some(id));
+    assert_eq!(m.spawn_exit(), Some(3), "our child exited by itself");
+    m.inner.st.lock().unwrap().phase = Phase::Stopping;
+    assert_eq!(m.spawn_exit(), None, "a stop of ours is under way");
+    m.inner.st.lock().unwrap().phase = Phase::Starting;
+    assert_eq!(m.spawn_exit(), None, "a start reports its own exit");
+    m.inner.st.lock().unwrap().phase = Phase::Idle;
+    m.forget_run(); // what a stop of ours does
+    assert_eq!((m.spawn_exit(), m.own_spawn()), (None, None), "after our stop: never a crash");
+    *f.exit.lock().unwrap() = None;
+    m.inner.st.lock().unwrap().spawn = Some(id);
+    assert_eq!(m.spawn_exit(), None, "still running");
 }

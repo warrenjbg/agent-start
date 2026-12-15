@@ -4,6 +4,7 @@
 pub mod alias_controller;
 pub mod cmdline;
 pub mod config_store;
+pub mod crash_note;
 pub mod download_fmt;
 pub mod detector;
 pub mod engine_profiles;
