@@ -124,6 +124,7 @@ component MemorySection inherits Section {
     in property <string> legend-engine;     // empty: the engine is off (no segment, no entry)
     in property <string> legend-apps;
     in property <string> legend-free;
+    in property <string> legend-need;       // off: "Needs about 9.6" (what the engine's fast mode needs)
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[RamRow]> ram-rows;
@@ -184,6 +185,12 @@ component MemorySection inherits Section {
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
         Swatch { color: Theme.apps; label: root.legend-apps; }
         Swatch { outlined: true; label: root.legend-free; }
+        if root.legend-need != "": Text {
+            text: root.legend-need;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            vertical-alignment: center;
+        }
     }
     if root.ram-open: VerticalLayout {
         padding-top: 10px;
@@ -389,6 +396,8 @@ export component AppWindow inherits Window {
     // the apps closed for the engine that did not come back by themselves: "Reopen Discord" (one click)
     in property <string> offer;
     callback offer-clicked();
+    // while off: what Turn on would close ("2 apps to close · 4.1 GB · Chrome, Discord"), muted
+    in property <string> idle-preview;
     // one warning line (GPU fit, a nearly full context): its own words, in the warn colour
     in property <string> warning;
     // the update line: "Update available · v1.2.3" (empty: hidden) and its links
@@ -436,6 +445,7 @@ export component AppWindow inherits Window {
     in property <string> legend-engine;
     in property <string> legend-apps;
     in property <string> legend-free;
+    in property <string> legend-need;
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[RamRow]> ram-rows;
@@ -625,7 +635,7 @@ export component AppWindow inherits Window {
             }
 
             // ---- one line each, under the block: the full message, a warning, the update
-            if root.message != "" || root.message-link != "" || root.offer != "" || root.warning != "" || root.update-note != "" || root.pending-line != "": VerticalLayout {
+            if root.message != "" || root.message-link != "" || root.offer != "" || root.idle-preview != "" || root.warning != "" || root.update-note != "" || root.pending-line != "": VerticalLayout {
                 padding-top: 10px;
                 padding-bottom: 2px;
                 spacing: 6px;
@@ -648,6 +658,13 @@ export component AppWindow inherits Window {
                 if root.message != "": Text {
                     text: root.message;
                     color: root.message-is-error ? Theme.danger : Theme.text-2;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                if root.idle-preview != "": Text {
+                    text: root.idle-preview;
+                    color: Theme.muted;
                     font-size: Theme.fs-label;
                     wrap: word-wrap;
                     horizontal-alignment: center;
@@ -866,6 +883,7 @@ export component AppWindow inherits Window {
                 line: false;
                 number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                 legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
+                legend-need: root.legend-need;
                 ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                 ram-open <=> root.ram-open;
                 pinned: true;
@@ -958,6 +976,7 @@ export component AppWindow inherits Window {
                         line: false;
                         number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                         legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
+                legend-need: root.legend-need;
                         ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                         ram-open <=> root.ram-open;
                         toggle-pin => { root.toggle-pin("memory"); }

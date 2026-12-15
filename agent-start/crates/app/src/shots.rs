@@ -450,7 +450,11 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_mem_number("11.4 of 32 GB".into());
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6".into());
+    ui.set_idle_preview("2 apps to close · 4.1 GB · Google Chrome, Discord".into());
+    ui.set_legend_need("Needs about 9.6".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
+    ui.set_idle_preview("".into());
+    ui.set_legend_need("".into());
     // the apps closed for it that did not come back by themselves: one click
     ui.set_message("Freed 9.6 GB".into());
     ui.set_offer("Reopen 3 closed apps".into());

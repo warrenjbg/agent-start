@@ -1434,3 +1434,18 @@ fn the_close_list_states_its_cost_and_follows_the_ticks() {
     a.reason = "browser".into();
     assert_eq!(super::row_detail(&a), "0.9 GB RAM · VRAM n/a · browser");
 }
+
+#[test]
+fn the_preview_while_off_says_what_turn_on_would_close_and_closes_nothing() {
+    let (mut c, pc, _h) = ctl(None);
+    *pc.apps.lock().unwrap() = vec![app(100, "Google Chrome", r"C:\c.exe"), app(101, "Discord", r"C:\d.exe")];
+    c.request_preview();
+    pump(&mut c, "the preview", |c| c.preview.is_some());
+    assert_eq!(c.preview.as_deref(), Some("2 apps to close · 1.8 GB · Google Chrome, Discord"));
+    assert!(pc.closed.lock().unwrap().is_empty(), "read-only");
+    c.request_preview();
+    assert!(!c.preview_busy, "not again within 15 s");
+    let many: Vec<App> = (0..6).map(|i| app(200 + i, &format!("Some App {i}"), r"C:\x.exe")).collect();
+    assert!(super::format_preview(&many, None).ends_with("more"), "{}", super::format_preview(&many, None));
+    assert_eq!(super::format_preview(&[], None), "Nothing to close");
+}

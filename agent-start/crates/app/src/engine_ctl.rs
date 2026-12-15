@@ -205,6 +205,8 @@ pub enum Ev {
     Reopened(String, Vec<LaunchRecord>),
     /// "Reopening apps 2/3 · Discord started"
     ReopenProgress(String),
+    /// the read-only preview while off: what Turn on would offer to close, and what the engine needs (MB)
+    Preview(Option<String>, Option<f64>),
     /// one Hermes alias update finished: (the model it was for, its result)
     Alias(String, agent_start_core::hermes_alias::AliasResult),
 }
@@ -247,6 +249,39 @@ impl SweepChoice {
         });
         (button, !picked.is_empty(), line)
     }
+}
+
+/// A preview scan while off runs at most this often (the window on screen only).
+const PREVIEW_S: f64 = 15.0;
+
+/// app_workers.format_preview: "2 apps to close · 4.1 GB · Chrome, Discord" (the apps the RAM plan would tick, else
+/// all that could close), the names cut to one line with "+2 more".
+pub fn format_preview(apps: &[App], plan: Option<&RamPlan>) -> String {
+    if apps.is_empty() {
+        return "Nothing to close".into();
+    }
+    let ticked: Vec<&App> = match plan {
+        Some(p) => apps.iter().filter(|a| p.preticked_pids.contains(&i64::from(a.pid))).collect(),
+        None => apps.iter().filter(|a| a.preselect).collect(),
+    };
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    let gb = |v: &[&App]| ram_plan::format_gb(Some(v.iter().map(|a| a.ram_mb).sum()));
+    let all: Vec<&App> = apps.iter().collect();
+    let (head, pool) = if ticked.is_empty() {
+        (format!("{} app{} could close · {}", all.len(), s(all.len()), gb(&all)), all)
+    } else {
+        (format!("{} app{} to close · {}", ticked.len(), s(ticked.len()), gb(&ticked)), ticked)
+    };
+    let mut shown: Vec<String> = Vec::new();
+    for a in &pool {
+        let n = agent_start_core::text_util::short(&a.name, 20);
+        if !shown.is_empty() && shown.join(", ").len() + n.len() + 10 > 46 {
+            break;
+        }
+        shown.push(n);
+    }
+    let more = if pool.len() > shown.len() { format!(" +{} more", pool.len() - shown.len()) } else { String::new() };
+    format!("{head} · {}{more}", shown.join(", "))
 }
 
 /// sweep_dialog.row_detail: "1.2 GB RAM · VRAM ~0.3 GB|n/a · reason".
@@ -327,6 +362,12 @@ pub struct EngineCtl {
     expected_s: f64,
     /// the last start failed: why, and the run's own log (main.show_error's "Open <file>.log")
     pub failed: Option<(String, Option<String>)>,
+    /// while off: what Turn on would close ("2 apps to close · 4.1 GB · Chrome, Discord"), what the engine needs
+    /// for its fast mode (MB, Strata's arena), when the last preview ran and whether one runs
+    pub preview: Option<String>,
+    pub need_mb: Option<f64>,
+    preview_at: Option<Instant>,
+    preview_busy: bool,
     tx: Sender<Ev>,
     rx: Receiver<Ev>,
     /// clicks on this run's toasts (their buttons, or the toast itself), from Windows' threads
@@ -502,6 +543,10 @@ impl EngineCtl {
             launched_at: None,
             load_reading: false,
             failed: None,
+            preview: None,
+            need_mb: None,
+            preview_at: None,
+            preview_busy: false,
             expected_s: saved.get("last_cold_load_s").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
             tx,
             rx,
@@ -695,6 +740,28 @@ impl EngineCtl {
         }
         let records = std::mem::take(&mut self.records);
         self.spawn_reopen(records, false);
+    }
+
+    /// main._request_preview: while off (and the window is on screen), at most every PREVIEW_S, a read-only scan
+    /// on a worker says what Turn on would offer to close and what the engine needs. Nothing is closed or started.
+    pub fn request_preview(&mut self) {
+        if self.ui != Ui::Idle || self.preview_busy || self.mgr.is_none() || self.setup_action().is_some()
+            || self.preview_at.is_some_and(|t| t.elapsed().as_secs_f64() < PREVIEW_S)
+        {
+            return;
+        }
+        self.preview_at = Some(Instant::now());
+        self.preview_busy = true;
+        let me = self.worker_view();
+        let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
+            let apps = me.scan().map(|(apps, _)| apps);
+            let plan = apps.as_deref().and_then(|a| me.ram_plan(a));
+            let need = memory_need_gib(&me.cfg).map(|g| g * 1024.0);
+            let _ = me.tx.send(Ev::Preview(apps.map(|a| format_preview(&a, plan.as_ref())), need));
+        });
+        if spawned.is_err() {
+            self.preview_busy = false;
+        }
     }
 
     /// The one-click Reopen offer (main._offer_text): "Reopen Discord" / "Reopen 3 closed apps", while off.
@@ -1329,6 +1396,10 @@ impl EngineCtl {
                     if self.ui == Ui::Idle && !self.exit_pending {
                         self.records.extend(left); // the games: one click away (started meanwhile: dropped)
                     }
+                }
+                Ev::Preview(text, need) => {
+                    self.preview_busy = false;
+                    (self.preview, self.need_mb) = if self.ui == Ui::Idle { (text, need) } else { (None, None) };
                 }
                 Ev::ReopenProgress(text) => {
                     if self.ui == Ui::Idle {

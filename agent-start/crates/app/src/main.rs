@@ -2150,6 +2150,9 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let mut c = ctl.borrow_mut();
             c.drain();
+            if ui.window().is_visible() && !ui.window().is_minimized() {
+                c.request_preview(); // while off: what Turn on would close (read-only, at most every 15 s)
+            }
             if std::mem::take(&mut c.quit_req) {
                 let _ = slint::quit_event_loop(); // Exit: the engine is off, or the user chose to leave it running
             }
@@ -2251,6 +2254,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let log_name = c.failed.as_ref().filter(|_| c.ui == Ui::Idle).and_then(|f| f.1.as_deref())
                 .and_then(|p| std::path::Path::new(p).file_name()).map(|f| f.to_string_lossy().into_owned());
             ui.set_offer(c.reopen_offer().unwrap_or_default().into());
+            // what Turn on would close (a read-only scan while off), under any note
+            let preview = c.preview.clone().filter(|_| c.ui == Ui::Idle && c.failed.is_none() && c.setup_error.is_none());
+            ui.set_idle_preview(preview.unwrap_or_default().into());
             ui.set_message_link(log_name.map(|f| format!("Open {f}")).unwrap_or_default().into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
             // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the
@@ -2420,6 +2426,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_legend_engine(if engine > 0.0 { format!("{name} {}", num(engine)) } else { String::new() }.into());
                 ui.set_legend_apps(format!("Apps {}", num(apps)).into());
                 ui.set_legend_free(format!("Free {}", num(m.avail_mb)).into());
+                // off: what the engine's fast mode needs (Strata's arena, from its log), as the design's legend
+                let need = c.need_mb.filter(|_| c.ui == Ui::Idle);
+                ui.set_legend_need(need.map(|mb| format!("Needs about {}", num(mb))).unwrap_or_default().into());
             }
 
             // the speed graphs: one bar per finished request (newest last); the value is the live speed while a
