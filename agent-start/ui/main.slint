@@ -512,6 +512,8 @@ export component AppWindow inherits Window {
     in property <bool> ask-b-danger;
     in property <string> ask-c;
     callback ask-chosen(int);
+    // a question owns the engine block: its answers replace the main button
+    property <bool> asking: root.ask-title != "" || root.sweep-open;
     // which question is drawn: 1 the busy engine, 2 exit while off, 3 exit while loading, 4 exit while serving (an
     // answer goes to the question the user saw)
     in-out property <int> ask-kind;
@@ -733,22 +735,92 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                         }
                     }
-                    // the one main action: Turn on (accent) / Turn off (neutral, red power icon) / Cancel (neutral);
-                    // while the close-apps list is open: Start without closing (its Cancel is under the list)
-                    Button {
+                    // the one main action: Turn on (accent) / Turn off (neutral, red power icon) / Cancel (neutral).
+                    // A question that is open owns the block instead: its title and one line, then its answers (one
+                    // accent, one neutral, one quiet) where the main button was
+                    if !root.asking: Button {
                         h: Theme.button-height;
                         kind: root.busy || root.serving ? 1 : 0;
                         enabled: !root.stopping;
-                        label: root.stopping ? "Stopping…" : root.sweep-open ? "Start without closing"
-                            : root.main-label != "" ? root.main-label
+                        label: root.stopping ? "Stopping…" : root.main-label != "" ? root.main-label
                             : root.busy ? "Cancel" : root.serving ? "Turn off" : "Turn on";
                         icon: root.busy || root.stopping || (root.main-label != "" && !root.serving) ? "" : Theme.i-power;
                         icon-color: root.serving ? Theme.danger : Theme.on-accent;
-                        clicked => {
-                            if root.sweep-open {
-                                root.sweep-skip();
-                            } else {
-                                root.toggle-engine();
+                        clicked => { root.toggle-engine(); }
+                    }
+                    // the busy engine or the exit: what is asked, why, and the answers
+                    if root.ask-title != "": VerticalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: root.ask-title;
+                                color: Theme.text;
+                                font-size: Theme.fs-body;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            if root.ask-note != "": Text {
+                                text: root.ask-note;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                        Button {
+                            kind: 0;
+                            h: Theme.button-height;
+                            label: root.ask-a;
+                            clicked => { root.ask-chosen(0); }
+                        }
+                        if root.ask-b != "" || root.ask-c != "": HorizontalLayout {
+                            spacing: 8px;
+                            if root.ask-b != "": Button {
+                                horizontal-stretch: 1;
+                                kind: root.ask-b-danger ? 3 : 1;
+                                label: root.ask-b;
+                                clicked => { root.ask-chosen(1); }
+                            }
+                            if root.ask-c != "": Button {
+                                horizontal-stretch: 1;
+                                kind: 2;
+                                label: root.ask-c;
+                                clicked => { root.ask-chosen(2); }
+                            }
+                        }
+                    }
+                    // the close-apps step: its verdict as the ticks change, then close and start / start without
+                    // closing / cancel (the list itself is under the block)
+                    if root.sweep-open && root.ask-title == "": VerticalLayout {
+                        spacing: 8px;
+                        if root.sweep-live != "": Text {
+                            text: root.sweep-live;
+                            color: root.sweep-live-warn ? Theme.warn : Theme.muted;
+                            font-size: Theme.fs-label;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        Button {
+                            kind: 0;
+                            h: Theme.button-height;
+                            label: root.sweep-go-label;
+                            enabled: root.sweep-go-enabled;
+                            clicked => { root.sweep-go(); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                horizontal-stretch: 1;
+                                label: "Start without closing";
+                                clicked => { root.sweep-skip(); }
+                            }
+                            Button {
+                                horizontal-stretch: 1;
+                                kind: 2;
+                                label: "Cancel";
+                                clicked => { root.sweep-cancel(); }
                             }
                         }
                     }
@@ -906,73 +978,10 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ---- a question in place: what to do about a busy engine, or about the engine before exit
-            if root.ask-title != "": Section {
-                line: false;
-                padding-top: 10px;
-                Text {
-                    text: root.ask-title;
-                    color: Theme.text;
-                    font-size: Theme.fs-body;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                }
-                if root.ask-line != "": Text {
-                    text: root.ask-line;
-                    color: Theme.text-2;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                }
-                if root.ask-note != "": Text {
-                    text: root.ask-note;
-                    color: Theme.muted;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                }
-                Rectangle { height: 8px; }
-                Button {
-                    kind: 0;
-                    h: 36px;
-                    label: root.ask-a;
-                    clicked => { root.ask-chosen(0); }
-                }
-                Rectangle { height: 8px; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    if root.ask-b != "": Button {
-                        horizontal-stretch: 1;
-                        kind: root.ask-b-danger ? 3 : 1;
-                        label: root.ask-b;
-                        clicked => { root.ask-chosen(1); }
-                    }
-                    if root.ask-c != "": Button {
-                        horizontal-stretch: 1;
-                        kind: 2;
-                        label: root.ask-c;
-                        clicked => { root.ask-chosen(2); }
-                    }
-                }
-            }
-
             // ---- closing apps before a start
             if root.sweep-open: Section {
                 line: false;
                 padding-top: 10px;
-                Text {
-                    text: "Free up RAM first?";
-                    color: Theme.text;
-                    font-size: Theme.fs-body;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                }
-                // one verdict, from the prediction, following the ticks
-                if root.sweep-live != "": Text {
-                    text: root.sweep-live;
-                    color: root.sweep-live-warn ? Theme.warn : Theme.text-2;
-                    font-size: Theme.fs-label;
-                    wrap: word-wrap;
-                }
-                Rectangle { height: 6px; }
                 // the columns' names over the figures (right-aligned, the rows' widths)
                 HorizontalLayout {
                     padding-left: 30px;
@@ -1064,19 +1073,6 @@ export component AppWindow inherits Window {
                         checked: root.reopen-after;
                         toggled(on) => { root.reopen-after = on; }
                     }
-                }
-                Rectangle { height: 8px; }
-                Button {
-                    kind: 0;
-                    h: 36px;
-                    label: root.sweep-go-label;
-                    enabled: root.sweep-go-enabled;
-                    clicked => { root.sweep-go(); }
-                }
-                Rectangle { height: 8px; }
-                Button {
-                    label: "Cancel";
-                    clicked => { root.sweep-cancel(); }
                 }
             }
 
