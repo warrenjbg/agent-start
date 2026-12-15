@@ -318,7 +318,7 @@ fn engine_fallback() {
     assert_eq!(labels(&v.bar), ["Prompt", "Replies", "Free"]);
     assert_eq!(v.bar.slices.iter().map(|s| s.tone).collect::<Vec<_>>(), [Tone::Engine, Tone::EngineRest, Tone::Free]);
     assert_eq!(v.header, "73% used · 93.8K / 128K");
-    assert_eq!(v.source, "Engine figures · Hermes not connected");
+    assert_eq!(v.source, "Engine · Hermes not connected");
     assert!(!v.from_hermes && v.files.is_empty());
     let v = context_from_engine(96_000.0, 131_072.0, None, "");
     sums_to_total(&v.bar);

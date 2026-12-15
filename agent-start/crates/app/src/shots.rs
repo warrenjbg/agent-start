@@ -11,6 +11,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Platform, WindowAdapter};
 use crate::breakdown_view;
 use agent_start_core::breakdowns::{self, GpuUse, VramInputs};
+use agent_start_core::hermes_ctx::Why;
 use agent_start_core::ram_breakdown::{AppRam, RamScan};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -250,6 +251,7 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     w.set_reopen_after(true);
     w.set_reply_toast(true); // on by default; "Restart after a crash" is off by default
     w.set_hermes_default(true);
+    w.set_hermes_context(true);
     w.set_autostart(true);
     w.set_alias_supported(true);
     w.set_alias(true);
@@ -416,7 +418,7 @@ fn overview_figures(ui: &AppWindow) {
     ui.set_prompt(floats(&[0.4, 0.75, 1.0, 0.6, 0.82, 0.5, 0.7]));
     ui.set_prompt_value("880 tok/s".into());
     ui.set_ctx_number("96K of 128K".into());
-    engine_context(ui, true);
+    engine_context(ui, true, "");
     ui.set_ctx_shown(true);
 }
 
@@ -456,9 +458,9 @@ fn strata_vram(engine_mb: Option<f64>) -> VramInputs {
 }
 
 /// The engine's own split (no Hermes): prompt and replies, or one figure.
-fn engine_context(ui: &AppWindow, split: bool) {
+fn engine_context(ui: &AppWindow, split: bool, why: &str) {
     let parts = split.then_some((80_896.0, 17_408.0));
-    breakdown_view::show_context(ui, &breakdowns::context_from_engine(98_304.0, 131_072.0, parts, ""));
+    breakdown_view::show_context(ui, &breakdowns::context_from_engine(98_304.0, 131_072.0, parts, why));
 }
 
 /// Hermes' answer, from the recorded fixture core's tests read.
@@ -486,9 +488,14 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     shoot(win, &ui, 330, 1000, &dir.join(format!("ctx-hermes-files-{t}.bmp")));
     ui.set_ctx_files_open(false);
     ui.set_ctx_number("96K of 128K".into());
-    engine_context(&ui, true);
+    engine_context(&ui, true, "");
     shoot(win, &ui, 330, 900, &dir.join(format!("ctx-engine-open-{t}.bmp")));
+    // the fallback while the switch is on and Hermes is not reachable: the reason in the source line
+    engine_context(&ui, true, Why::NotRunning.words());
+    shoot(win, &ui, 330, 900, &dir.join(format!("ctx-fallback-open-{t}.bmp")));
     ui.set_ctx_open(false);
+    shoot(win, &ui, 330, 900, &dir.join(format!("ctx-fallback-collapsed-{t}.bmp")));
+    engine_context(&ui, true, "");
     shoot(win, &ui, 330, 900, &dir.join(format!("ctx-engine-collapsed-{t}.bmp")));
     // between requests and after Strata's idle unload: the last request's figure, labelled
     ui.set_ctx_note("last request".into());
@@ -499,7 +506,7 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     breakdown_view::show_context(&ui, &breakdowns::context_from_engine(0.0, 1_048_576.0, None, ""));
     shoot(win, &ui, 330, 900, &dir.join(format!("ctx-empty-{t}.bmp")));
     ui.set_ctx_number("96K of 128K".into());
-    engine_context(&ui, true);
+    engine_context(&ui, true, "");
     // RAM: many apps, then a quiet PC with the engine off
     ui.set_pin_context(false);
     ui.set_ram_open(true);
@@ -755,7 +762,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_update_note("Install v1.14.0 (19 MB)? The app restarts; Strata keeps running".into());
     ui.set_update_action("Install".into());
     ui.set_update_asking(true);
-    engine_context(&ui, false);
+    engine_context(&ui, false, "");
     ui.set_ctx_tone(1);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-warn-{t}.bmp")));
     // the per-app RAM list open

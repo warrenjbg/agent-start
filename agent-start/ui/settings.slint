@@ -25,6 +25,7 @@ export global SettingsData {
     in-out property <string> autostart-hint;
     in-out property <bool> alias-supported;
     in-out property <bool> hermes-default;
+    in-out property <bool> hermes-context;
     in-out property <bool> alias;
     in-out property <string> alias-label;
     in-out property <[string]> protected;
@@ -75,6 +76,7 @@ export global SettingsData {
     callback autostart-toggled(bool);
     callback alias-toggled(bool);
     callback hermes-default-toggled(bool);
+    callback hermes-context-toggled(bool);
     callback add-protected(string);
     callback remove-protected(int);
     callback add-not-game(string);
@@ -765,6 +767,12 @@ export component SettingsView inherits Rectangle {
                         hint: "Hermes asks for the model that is running (only while it uses this PC's server)";
                         checked: SettingsData.hermes-default;
                         toggled(on) => { SettingsData.hermes-default-toggled(on); }
+                    }
+                    SwitchRow {
+                        label: "Show Hermes' context breakdown";
+                        hint: "Splits Context by Hermes' categories; read from Hermes only while this window is open";
+                        checked: SettingsData.hermes-context;
+                        toggled(on) => { SettingsData.hermes-context-toggled(on); }
                     }
                     if SettingsData.alias-supported: SwitchRow {
                         label: "Hermes alias";

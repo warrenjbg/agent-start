@@ -392,7 +392,7 @@ pub struct ContextFile {
 pub struct ContextView {
     pub bar: Breakdown,
     pub header: String,
-    /// "From Hermes · estimated", "Engine figures · Hermes not connected"
+    /// "From Hermes · estimated", "Engine figures", "Engine · Hermes not running" (short: the line is narrow)
     pub source: String,
     pub from_hermes: bool,
     pub files: Vec<ContextFile>,
@@ -523,7 +523,7 @@ pub fn context_from_engine(used: f64, window: f64, split: Option<(f64, f64)>, re
     ContextView {
         bar: Breakdown { slices, total: window, subs: Vec::new() },
         header: header(pos(used).min(window), window),
-        source: if reason.is_empty() { "Engine figures".into() } else { format!("Engine figures · {reason}") },
+        source: if reason.is_empty() { "Engine figures".into() } else { format!("Engine · {reason}") },
         from_hermes: false,
         files: Vec::new(),
     }
