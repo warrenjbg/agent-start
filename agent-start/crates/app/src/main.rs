@@ -1675,33 +1675,41 @@ fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
     };
     let mut days: Vec<HistDay> = Vec::new();
     let mut models: Vec<HistModel> = Vec::new();
+    let mut day_out = 0.0f64;
     let flush = |days: &mut Vec<HistDay>, models: &mut Vec<HistModel>| {
         if let Some(d) = days.last_mut() {
             d.models = ModelRc::new(VecModel::from(std::mem::take(models)));
         }
     };
+    let tps = |c: &str| if c == hv::DASH { String::new() } else { format!("{c} tok/s") };
     for r in v.rows {
+        let c = &r.cells;
         if r.is_day {
             flush(&mut days, &mut models);
-            let c = &r.cells;
-            let fact = |label: &str, value: &str| HistFact { label: label.into(), value: value.into() };
+            day_out = r.out_tokens;
+            let fact = |label: &str, value: String| HistFact { label: label.into(), value: value.into() };
+            let has_energy = c[5] != hv::DASH;
+            // the Details fold: what the totals do not already say
             let facts = vec![
-                fact("Requests", &c[0]),
-                fact("Tokens in", &c[1]),
-                fact("Speed", &if c[3] == "–" { c[3].clone() } else { format!("{} tok/s", c[3]) }),
-                fact("Time served", &c[4]),
-                fact("GPU energy", &if c[5] == "–" { c[5].clone() } else { format!("{} Wh", c[5]) }),
-                fact("Tokens per Wh", &c[6]),
+                fact("Tokens in", c[1].clone()),
+                fact("Speed", if c[3] == hv::DASH { c[3].clone() } else { tps(&c[3]) }),
+                fact("GPU energy", if has_energy { format!("{} Wh", c[5]) } else { c[5].clone() }),
+                fact("Tokens per Wh", c[6].clone()),
             ];
             days.push(HistDay {
                 label: r.label.into(),
                 line: line(c).into(),
                 out: c[2].clone().into(),
+                requests: c[0].clone().into(),
+                served: c[4].clone().into(),
                 facts: ModelRc::new(VecModel::from(facts)),
+                // the note only where the day has energy figures for it to explain
+                note: if has_energy { DAY_ENERGY_NOTE.into() } else { SharedString::new() },
                 models: ModelRc::default(),
             });
         } else {
-            models.push(HistModel { label: r.label.into(), line: line(&r.cells).into(), out: r.cells[2].clone().into() });
+            let share = if day_out > 0.0 { (r.out_tokens / day_out).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            models.push(HistModel { label: r.label.into(), out: c[2].clone().into(), speed: tps(&c[3]).into(), share });
         }
     }
     flush(&mut days, &mut models);
@@ -1710,8 +1718,11 @@ fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
     }
     w.set_days(ModelRc::new(VecModel::from(days)));
     w.set_table_note(v.table_note.into());
-    w.set_note(hv::NOTE.into());
 }
+
+/// A day page's note under its energy figures (history_view::NOTE, the part that is about that day's figures).
+pub(crate) const DAY_ENERGY_NOTE: &str =
+    "GPU energy is the whole graphics card while the engine served. Tokens per Wh counts the energy used while a reply ran.";
 
 /// History: the usage history (read from memory, as the Python window reads its UsageHistory), 30 days at first.
 fn setup_history(ui: &AppWindow, range: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {
@@ -1884,6 +1895,24 @@ fn tray_model_pick(ctl: &Rc<RefCell<EngineCtl>>, now: &tray_models::TrayModels, 
     }
 }
 
+/// The stats' slots on Overview (panels::slots). The model is changed in place when it keeps its length, so the
+/// window keeps its slots (and the grip that has the keyboard focus) instead of building them again.
+pub(crate) fn show_stat_slots(ui: &AppWindow, slots: &[i32]) {
+    let model = ui.get_stat_slots();
+    match model.as_any().downcast_ref::<VecModel<i32>>() {
+        Some(vm) if vm.row_count() == slots.len() => {
+            for (i, s) in slots.iter().enumerate() {
+                if vm.row_data(i) != Some(*s) {
+                    vm.set_row_data(i, *s);
+                }
+            }
+        }
+        _ => ui.set_stat_slots(ModelRc::new(VecModel::from(slots.to_vec()))),
+    }
+    let more = slots.iter().position(|s| *s == panels::MORE).unwrap_or(slots.len());
+    ui.set_stat_more_at(more as i32);
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     // one running copy (AgentStart.Singleton, as the Python app and the installer's AppMutex): a second start hands
     // its request over (a fixed event per action, no text) and exits. A review run on a throwaway data folder
@@ -1926,7 +1955,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // screenshot / review flags: open the app in a given look without clicking
     let args: Vec<String> = std::env::args().collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
-    // the pinned panels and the expanded look, as the Python app saved them (state.json pinned / stats_expanded)
+    // the stats' order and pins and the expanded look, as saved (state.json stat_order; pinned / stats_expanded as
+    // the Python app saved them)
     let state_path = agent_start_system::engine_sys::data_dir().join("state.json");
     let saved = agent_start_core::config_store::load_state(&state_path);
     // Settings > Theme: Light or Dark fixed; System (the default) leaves the window following Windows
@@ -1934,29 +1964,37 @@ fn main() -> Result<(), slint::PlatformError> {
     if theme != 0 {
         ui.global::<Theme>().invoke_set_mode(theme as i32);
     }
-    let pinned = Rc::new(RefCell::new(panels::pinned_of(&saved)));
-    let show_pins = {
-        let weak = ui.as_weak();
-        move |pins: &[String]| {
+    let slots = Rc::new(RefCell::new(panels::slots(&panels::order_of(&saved), &panels::pinned_of(&saved))));
+    show_stat_slots(&ui, &slots.borrow());
+    ui.set_expanded(flag("--expanded") || panels::expanded_of(&saved));
+    // a new order (a pin, a drag, a key move): shown, then saved with the pins it implies
+    let put_slots = {
+        let (weak, slots, path) = (ui.as_weak(), slots.clone(), state_path.clone());
+        move |now: Vec<i32>| {
             let Some(ui) = weak.upgrade() else { return };
-            let has = |k: &str| pins.iter().any(|p| p == k);
-            ui.set_pin_memory(has("memory"));
-            ui.set_pin_context(has("context"));
-            ui.set_pin_vram(has("vram"));
-            ui.set_pin_decode(has("decode"));
-            ui.set_pin_prompt(has("prompt"));
+            show_stat_slots(&ui, &now);
+            keep_on_screen_soon(); // a pin or a move can open the fold or move a panel into the always-shown part
+            let (order, pinned) = panels::from_slots(&now);
+            let _ = agent_start_core::config_store::save_state(
+                &path,
+                &[("stat_order", panels::to_state(&order)), ("pinned", panels::to_state(&pinned))],
+            );
+            *slots.borrow_mut() = now;
         }
     };
-    show_pins(&pinned.borrow());
-    ui.set_expanded(flag("--expanded") || panels::expanded_of(&saved));
     ui.on_toggle_pin({
-        let (pinned, path) = (pinned.clone(), state_path.clone());
+        let (slots, put) = (slots.clone(), put_slots.clone());
         move |key| {
-            let now = panels::toggle(&pinned.borrow(), key.as_str());
-            show_pins(&now);
-            keep_on_screen_soon(); // a pin can move a panel into the always-shown card
-            let _ = agent_start_core::config_store::save_state(&path, &[("pinned", panels::to_state(&now))]);
-            *pinned.borrow_mut() = now;
+            let now = panels::toggle(&slots.borrow(), key.as_str());
+            put(now);
+        }
+    });
+    ui.on_stat_move({
+        let slots = slots.clone();
+        move |from, to| {
+            let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else { return };
+            let (now, _) = panels::move_slot(&slots.borrow(), from, to);
+            put_slots(now);
         }
     });
     ui.on_layout_changed(keep_on_screen_soon);

@@ -13,7 +13,7 @@ use crate::breakdown_view;
 use agent_start_core::breakdowns::{self, GpuUse, VramInputs};
 use agent_start_core::hermes_ctx::Why;
 use agent_start_core::ram_breakdown::{AppRam, RamScan};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
@@ -336,29 +336,38 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) 
     w.set_total_requests("1,204".into());
     w.set_total_served("61h 5m".into());
     let fact = |l: &str, v: &str| HistFact { label: l.into(), value: v.into() };
-    let model = |l: &str, line: &str, out: &str| HistModel { label: l.into(), line: line.into(), out: out.into() };
+    let model = |l: &str, out: &str, speed: &str, share: f32| HistModel {
+        label: l.into(), out: out.into(), speed: speed.into(), share,
+    };
     let day = |l: &str, line: &str, out: &str, models: Vec<HistModel>| HistDay {
-        label: l.into(), line: line.into(), out: out.into(),
+        label: l.into(), line: line.into(), out: out.into(), requests: "38".into(), served: "2h 10m".into(),
         facts: ModelRc::new(VecModel::from(vec![
-            fact("Requests", "38"), fact("Tokens in", "120K"), fact("Speed", "44.0 tok/s"),
-            fact("Time served", "2h 10m"), fact("GPU energy", "31.2 Wh"), fact("Tokens per Wh", "1,240"),
+            fact("Tokens in", "120K"), fact("Speed", "44.0 tok/s"), fact("GPU energy", "31.2 Wh"),
+            fact("Tokens per Wh", "1,240"),
         ])),
+        note: crate::DAY_ENERGY_NOTE.into(),
         models: ModelRc::new(VecModel::from(models)),
     };
     w.set_days(ModelRc::new(VecModel::from(vec![
         day("Today", "38 requests · 44.0 tok/s", "14.2K", vec![
-            model("Qwen3-30B-A3B-Q4_K_M", "30 requests · 46.3 tok/s", "11K"),
-            model("gemma-3-12b-it", "8 requests · 36.1 tok/s", "3,204"),
+            model("Qwen3-30B-A3B-Q4_K_M", "11K", "46.3 tok/s", 0.775),
+            model("gemma-3-12b-it", "3,204", "36.1 tok/s", 0.225),
         ]),
-        day("Yesterday", "112 requests · 40.2 tok/s", "38K", vec![]),
+        day("Yesterday", "112 requests · 40.2 tok/s", "38K", vec![
+            model("Qwen3-30B-A3B-Q4_K_M", "38K", "40.2 tok/s", 1.0),
+        ]),
         day("Fri 12 Dec", "0 requests", "–", vec![]),
         day("Thu 11 Dec", "64 requests · 41.9 tok/s", "21.7K", vec![]),
     ])));
-    w.set_note(agent_start_core::history_view::NOTE.into());
     shoot(win, &ui, 330, 900, &dir.join(format!("history-{t}.bmp")));
-    // the day page
+    // the day page: Details closed, then open; a one-model day (no share bar)
     w.set_open_day(0);
     shoot(win, &ui, 330, 900, &dir.join(format!("history-day-{t}.bmp")));
+    w.set_day_details(true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-day-details-{t}.bmp")));
+    w.set_day_details(false);
+    w.set_open_day(1);
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-day-one-model-{t}.bmp")));
     w.set_open_day(-1);
     // a bar under the pointer: its day in the caption's place, lighter
     let caps: Vec<String> = (0..30).map(|i| format!("Sun 13 Dec · {} tokens out", agent_start_core::ui_text::count(1000.0 + i as f64))).collect();
@@ -392,9 +401,9 @@ fn scaled(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
     scheme(&ui, false);
     overview_figures(&ui);
     serving(&ui);
-    ui.set_pin_vram(true);
-    ui.set_pin_context(true);
-    ui.set_pin_decode(true);
+    set_pin(&ui, "vram", true);
+    set_pin(&ui, "context", true);
+    set_pin(&ui, "decode", true);
     shoot(win, &ui, 495, 1300, &dir.join("scaled150-overview-dark.bmp"));
     ui.set_view(3);
     ui.global::<SettingsData>().set_page(2);
@@ -497,8 +506,8 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     scheme(&ui, light);
     overview_figures(&ui);
     serving(&ui);
-    ui.set_pin_context(true);
-    ui.set_pin_vram(false);
+    set_pin(&ui, "context", true);
+    set_pin(&ui, "vram", false);
     hermes_context(&ui);
     shoot(win, &ui, 330, 900, &dir.join(format!("ctx-hermes-collapsed-{t}.bmp")));
     ui.set_ctx_open(true);
@@ -527,7 +536,7 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     ui.set_ctx_number("96K of 128K".into());
     engine_context(&ui, true, "");
     // RAM: many apps, then a quiet PC with the engine off
-    ui.set_pin_context(false);
+    set_pin(&ui, "context", false);
     ui.set_ram_open(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("ram-many-{t}.bmp")));
     ui.set_serving(false);
@@ -544,7 +553,7 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     // VRAM: Strata's parts while serving, then the engine off (display and other apps only)
     overview_figures(&ui);
     serving(&ui);
-    ui.set_pin_vram(true);
+    set_pin(&ui, "vram", true);
     ui.set_vram_open(true);
     breakdown_view::show_ram(&ui, Some((32768.0, 11264.0)), Some(9830.4), "Strata", Some(&many_apps()));
     shoot(win, &ui, 330, 900, &dir.join(format!("vram-strata-{t}.bmp")));
@@ -561,6 +570,87 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     breakdown_view::show_vram(&ui, Some(&off));
     shoot(win, &ui, 330, 900, &dir.join(format!("vram-off-{t}.bmp")));
 }
+
+/// Pins or unpins one stat as its pin button does (the design's order, as an old state.json gives it).
+fn set_pin(ui: &AppWindow, key: &str, on: bool) {
+    let now: Vec<i32> = ui.get_stat_slots().iter().collect();
+    let pinned = now.iter().position(|s| *s == crate::panels::MORE).is_some_and(|more| {
+        now[..more].contains(&(crate::panels::DEFAULT_ORDER.iter().position(|d| *d == key).unwrap() as i32))
+    });
+    if pinned != on {
+        crate::show_stat_slots(ui, &crate::panels::toggle(&now, key));
+    }
+}
+
+/// Draws the window as it is now, without hiding it (a pointer held down stays down).
+fn frame(win: &Rc<MinimalSoftwareWindow>, w: u32, h: u32, path: &std::path::Path) {
+    let mut buf = vec![Rgb565Pixel(0); (w * h) as usize];
+    slint::platform::update_timers_and_animations();
+    win.request_redraw();
+    win.draw_if_needed(|r| {
+        r.render(&mut buf, w as usize);
+    });
+    std::fs::write(path, bmp(&buf, w, h)).unwrap();
+}
+
+/// Overview's stats dragged with the pointer, as the user does it: the grip on hover, mid-drag (the stat dimmed, the
+/// drop line in the gap), and the order after the drop (Video memory moved under More stats, between Generating
+/// and Reading prompt). The window's callback does what main.rs does.
+fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let t = if light { "light" } else { "dark" };
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, light);
+    overview_figures(&ui);
+    serving(&ui);
+    set_pin(&ui, "vram", true);
+    ui.set_expanded(true);
+    let weak = ui.as_weak();
+    ui.on_stat_move(move |from, to| {
+        let Some(ui) = weak.upgrade() else { return };
+        let now: Vec<i32> = ui.get_stat_slots().iter().collect();
+        crate::show_stat_slots(&ui, &crate::panels::move_slot(&now, from as usize, to as usize).0);
+    });
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 5, 2, 3, 4]);
+    let (w, h) = (330u32, 900u32);
+    win.set_size(slint::PhysicalSize::new(w, h));
+    ui.show().unwrap();
+    let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+    // the pointer over Video memory's label: its grip shows in the margin
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(60.0, VRAM_LABEL_Y) });
+    frame(win, w, h, &dir.join(format!("stats-grip-{t}.bmp")));
+    // pressed on the grip and moved down to the lower half of Generating
+    win.dispatch_event(WindowEvent::PointerMoved { position: at(8.0, VRAM_LABEL_Y) });
+    win.dispatch_event(WindowEvent::PointerPressed { position: at(8.0, VRAM_LABEL_Y), button: PointerEventButton::Left });
+    for y in [VRAM_LABEL_Y + 10.0, VRAM_LABEL_Y + 60.0, DROP_Y - 20.0, DROP_Y] {
+        win.dispatch_event(WindowEvent::PointerMoved { position: at(8.0, y) });
+        slint::platform::update_timers_and_animations();
+    }
+    frame(win, w, h, &dir.join(format!("stats-drag-{t}.bmp")));
+    win.dispatch_event(WindowEvent::PointerReleased { position: at(8.0, DROP_Y), button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerExited);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "vram dropped after Generating");
+    frame(win, w, h, &dir.join(format!("stats-reordered-{t}.bmp")));
+    // from the keys: Tab reaches Memory's grip; Down moves it past More stats (unpinned), and the focus follows it
+    let key = |k: slint::platform::Key| {
+        win.dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+        win.dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+        slint::platform::update_timers_and_animations();
+    };
+    key(slint::platform::Key::Tab);
+    key(slint::platform::Key::DownArrow);
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![5, 0, 2, 3, 1, 4], "Down crossed More stats");
+    frame(win, w, h, &dir.join(format!("stats-keys-{t}.bmp")));
+    key(slint::platform::Key::UpArrow);
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "Up pinned it again");
+    ui.hide().unwrap();
+}
+
+/// Where stats_drag points (logical px, from the picture overview-fold with Video memory pinned): Video memory's
+/// label row, and the lower half of the Generating row under More stats.
+const VRAM_LABEL_Y: f32 = 244.0;
+const DROP_Y: f32 = 458.0;
 
 fn serving(ui: &AppWindow) {
     ui.set_state_title("Serving".into());
@@ -579,28 +669,22 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     scheme(&ui, light);
     overview_figures(&ui);
     serving(&ui);
-    for (k, on) in [("memory", true), ("vram", true), ("context", true), ("decode", true), ("prompt", true)] {
-        match k {
-            "memory" => ui.set_pin_memory(on),
-            "vram" => ui.set_pin_vram(on),
-            "context" => ui.set_pin_context(on),
-            "decode" => ui.set_pin_decode(on),
-            _ => ui.set_pin_prompt(on),
-        }
+    for k in ["memory", "vram", "context", "decode", "prompt"] {
+        set_pin(&ui, k, true);
     }
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-serving-{t}.bmp")));
     // the default pins (memory only), More stats open
-    ui.set_pin_vram(false);
-    ui.set_pin_context(false);
-    ui.set_pin_decode(false);
-    ui.set_pin_prompt(false);
+    set_pin(&ui, "vram", false);
+    set_pin(&ui, "context", false);
+    set_pin(&ui, "decode", false);
+    set_pin(&ui, "prompt", false);
     ui.set_expanded(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-fold-{t}.bmp")));
     ui.set_expanded(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-default-{t}.bmp")));
     // loading: Cancel, the waiting line
-    ui.set_pin_vram(true);
-    ui.set_pin_decode(true);
+    set_pin(&ui, "vram", true);
+    set_pin(&ui, "decode", true);
     ui.set_serving(false);
     ui.set_busy(true);
     ui.set_state_title("Loading".into());
@@ -791,8 +875,8 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     crate::show_warning(&ui, "");
     ui.set_update_note("".into());
     ui.set_update_asking(false);
-    ui.set_pin_vram(false);
-    ui.set_pin_decode(false);
+    set_pin(&ui, "vram", false);
+    set_pin(&ui, "decode", false);
     ui.set_ram_open(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-ram-{t}.bmp")));
     ui.set_ram_open(false);
@@ -837,6 +921,7 @@ fn window_pictures() {
     slint::platform::set_platform(Box::new(Offscreen(win.clone()))).unwrap();
     for light in [false, true] {
         overview(&win, &dir, light);
+        stats_drag(&win, &dir, light);
         breakdown_pictures(&win, &dir, light);
         picker(&win, &dir, light);
         models(&win, &dir, light);
