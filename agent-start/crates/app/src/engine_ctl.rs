@@ -121,6 +121,11 @@ pub trait Pc: Send + Sync {
     fn cpu_seconds(&self, _pids: &[u32]) -> Option<f64> {
         None
     }
+    /// The GPU-fit pre-check before a start (blocking, bounded; on a worker). None: no answer. The default runs
+    /// nothing (the test PCs); the real PC runs the engine's read-only fit tool.
+    fn fit_precheck(&self, _cfg: &serde_json::Value) -> Option<bool> {
+        None
+    }
 }
 
 /// The PC itself.
@@ -129,6 +134,12 @@ pub struct WinPc;
 impl Pc for WinPc {
     fn cpu_seconds(&self, pids: &[u32]) -> Option<f64> {
         agent_start_system::engine_sys::cpu_seconds(pids)
+    }
+    fn fit_precheck(&self, cfg: &serde_json::Value) -> Option<bool> {
+        if agent_start_core::engines::backend_of(cfg) != "llama_cpp" {
+            return None;
+        }
+        agent_start_system::fit_run::precheck(&agent_start_core::pyjson::from_serde(cfg))
     }
     fn build(&self, home: &Path, cfg: &serde_json::Value, tx: Sender<WatchEv>, t0: Instant)
     -> (Arc<dyn Supervisor>, Watchers) {
@@ -180,6 +191,8 @@ impl Pc for WinPc {
 pub enum Ev {
     Ready,
     StartFailed(String),
+    /// the GPU-fit pre-check of start `token` answered (fits; None = no answer): the launch follows
+    FitPre(u64, Option<bool>),
     Stopped(StopResult),
     Status { status: Status, engine_mb: Option<f64> },
     /// one metrics poll of the run `epoch` (None = no usable answer)
@@ -313,6 +326,12 @@ pub struct EngineCtl {
     /// the VRAM worker's last reading (when, used MB, total MB) and the live GPU-fit check (llama.cpp only)
     pub vram_now: Arc<Mutex<Option<(Instant, f64, f64)>>>,
     fit: crate::fit_probe::FitProbe,
+    /// the start waiting for its GPU-fit pre-check (its token), and that check's verdict: will not fully fit
+    fit_pending: Option<u64>,
+    fit_token: u64,
+    gpu_fit_pre: bool,
+    /// test switch: the pre-check runs (off for the stub-built app the tests use; the real app turns it on)
+    pub fit_precheck_on: bool,
     meter: agent_start_core::usage_history::EnergyMeter,
     /// serving seconds not yet in the history, the poll they were last counted at, the model they belong to
     served_acc: f64,
@@ -355,7 +374,9 @@ impl EngineCtl {
     /// Reads <data folder>\config.json (AGENT_START_HOME, else %APPDATA%\AgentStart). Without one the button stays
     /// off and says why: nothing is guessed.
     pub fn new() -> Self {
-        Self::with(data_dir(), Arc::new(WinPc))
+        let mut me = Self::with(data_dir(), Arc::new(WinPc));
+        me.fit_precheck_on = true; // the real app runs the GPU-fit pre-check before a llama.cpp start
+        me
     }
 
     /// The controller for the data folder `home`, acting on the PC through `pc`.
@@ -433,6 +454,10 @@ impl EngineCtl {
             energy_j: Arc::new(Mutex::new(None)),
             vram_now: Arc::new(Mutex::new(None)),
             fit: crate::fit_probe::FitProbe::default(),
+            fit_pending: None,
+            fit_token: 0,
+            gpu_fit_pre: false,
+            fit_precheck_on: false,
             meter: Default::default(),
             served_acc: 0.0,
             served_last: None,
@@ -471,7 +496,29 @@ impl EngineCtl {
         }
     }
 
+    /// A start: llama.cpp's GPU-fit pre-check first (main._start_server: side by side, the tool and the server
+    /// would each see the other's video memory), at most FIT_PRECHECK_WAIT_S; the launch follows its answer.
     fn start_engine(&mut self) {
+        if self.mgr.is_none() {
+            return;
+        }
+        self.gpu_fit_pre = false;
+        if self.fit_precheck_on && agent_start_core::engines::backend_of(&self.cfg) == "llama_cpp" {
+            self.fit_token += 1;
+            let (token, pc, cfg, tx) = (self.fit_token, self.pc.clone(), self.cfg.clone(), self.tx.clone());
+            let spawned = std::thread::Builder::new().name("fit-precheck".into()).spawn(move || {
+                let _ = tx.send(Ev::FitPre(token, pc.fit_precheck(&cfg)));
+            });
+            if spawned.is_ok() {
+                self.fit_pending = Some(token);
+                self.ui = Ui::Starting(Instant::now());
+                return;
+            }
+        }
+        self.launch_engine();
+    }
+
+    fn launch_engine(&mut self) {
         let Some(m) = self.mgr.clone() else { return };
         let (t1, t2) = (self.tx.clone(), self.tx.clone());
         let ready = Box::new(move || {
@@ -964,7 +1011,12 @@ impl EngineCtl {
 
     /// The live check's verdict for the window: serving, the model loaded, and running partly on the CPU.
     pub fn gpu_fit_slow(&self) -> bool {
-        self.ui == Ui::Serving && self.loaded != Some(false) && self.fit.slow()
+        self.ui == Ui::Serving && self.loaded != Some(false) && (self.fit.slow() || self.gpu_fit_pre)
+    }
+
+    /// The pre-check said this start will not fully fit on the GPU (shown while it loads).
+    pub fn gpu_fit_loading(&self) -> bool {
+        matches!(self.ui, Ui::Starting(_)) && self.gpu_fit_pre
     }
 
     /// Off and nothing in between (the picker may change the engine itself only then).
@@ -985,6 +1037,14 @@ impl EngineCtl {
                 if self.sweep.is_some() {
                     self.sweep_cancel(); // the main button while the list is open: cancel
                 }
+            }
+            Ui::Starting(_) if self.fit_pending.is_some() => {
+                // cancelled during the GPU-fit pre-check: nothing was launched (its answer is dropped); the apps
+                // closed for this start come back, as after a cancelled start
+                self.fit_pending = None;
+                self.ui = Ui::Idle;
+                self.note = None;
+                self.reopen();
             }
             Ui::Starting(_) | Ui::Serving => {
                 let force = self.busy_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
@@ -1107,6 +1167,18 @@ impl EngineCtl {
                     self.check_game_stop();
                     self.idle_check(sample.as_ref());
                 }
+                Ev::FitPre(token, fits) => {
+                    if self.fit_pending != Some(token) || !matches!(self.ui, Ui::Starting(_)) {
+                        continue; // cancelled meanwhile: nothing is launched
+                    }
+                    self.fit_pending = None;
+                    self.gpu_fit_pre = fits == Some(false);
+                    if self.update_installing.get() {
+                        self.ui = Ui::Idle; // the installer runs now: nothing starts
+                        continue;
+                    }
+                    self.launch_engine();
+                }
                 Ev::StartFailed(e) => {
                     self.ui = Ui::Idle;
                     self.note = Some(e);
@@ -1194,6 +1266,7 @@ impl EngineCtl {
                             if self.ui != Ui::Serving {
                                 self.new_run(); // found running (adopted): a run of its own
                                 self.new_start();
+                                self.gpu_fit_pre = false; // not this app's start: its pre-check says nothing
                             }
                             self.ui = Ui::Serving;
                             self.model = status.model_id;

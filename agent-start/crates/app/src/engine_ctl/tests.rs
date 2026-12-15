@@ -177,6 +177,9 @@ struct FakePc {
     toasts: Mutex<Vec<Shown>>,
     /// the old supervisor's state is copied into the next one built (the PC does not change with the settings)
     carry: Mutex<Option<(bool, bool)>>,
+    /// the GPU-fit pre-check's answer (a recorder: nothing is run) and how often it was asked
+    fit: Mutex<Option<bool>>,
+    fit_asked: AtomicUsize,
 }
 
 impl FakePc {
@@ -191,6 +194,8 @@ impl FakePc {
             launched: Mutex::new(Vec::new()),
             toasts: Mutex::new(Vec::new()),
             carry: Mutex::new(None),
+            fit: Mutex::new(None),
+            fit_asked: AtomicUsize::new(0),
         })
     }
     fn builds(&self) -> usize {
@@ -219,6 +224,10 @@ impl FakePc {
 }
 
 impl Pc for FakePc {
+    fn fit_precheck(&self, _cfg: &Value) -> Option<bool> {
+        self.fit_asked.fetch_add(1, Ordering::SeqCst);
+        *self.fit.lock().unwrap()
+    }
     fn build(
         &self,
         _home: &std::path::Path,
@@ -964,4 +973,31 @@ fn an_engine_switch_refused_by_a_running_reply_keeps_the_engine() {
     let v: Value = serde_json::from_slice(&std::fs::read(h.join("config.json")).unwrap()).unwrap();
     assert_eq!(v["backend"], "llama_cpp");
     assert!(c.pending_engine.is_none(), "not carried into a later stop");
+}
+
+#[test]
+fn the_gpu_fit_precheck_runs_before_the_launch_and_its_verdict_shows() {
+    let (mut c, pc, _h) = ctl(None); // llama.cpp
+    c.fit_precheck_on = true;
+    *pc.fit.lock().unwrap() = Some(false);
+    serve(&mut c, &pc);
+    assert_eq!(pc.fit_asked.load(Ordering::SeqCst), 1, "asked once, before the launch");
+    assert!(c.gpu_fit_slow(), "won't fully fit: the serving line says so");
+    // cancelled while the check runs: nothing is launched, its late answer is dropped
+    let (mut c, pc, _h) = ctl(None);
+    c.fit_precheck_on = true;
+    *pc.fit.lock().unwrap() = Some(true);
+    c.start_engine();
+    assert!(matches!(c.ui, Ui::Starting(_)) && c.fit_pending.is_some());
+    c.toggle();
+    assert_eq!(c.ui, Ui::Idle);
+    std::thread::sleep(Duration::from_millis(100));
+    c.drain();
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "nothing launched");
+    assert_eq!(c.ui, Ui::Idle);
+    // switched off (the stub-built app): never asked
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    assert_eq!(pc.fit_asked.load(Ordering::SeqCst), 0);
+    assert!(!c.gpu_fit_slow());
 }

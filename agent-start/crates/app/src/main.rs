@@ -1674,6 +1674,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     ("Preparing", rgb(0xe0a63c), s)
                 }
             };
+            if c.gpu_fit_loading() {
+                // the GPU-fit pre-check: this start will not fully fit on the graphics card
+                (detail, detail_color) = (fit_probe::GPU_FIT_LOADING.to_string(), rgb(0xe0a63c));
+            }
             if c.gpu_fit_slow() {
                 // the live GPU-fit check: generating with the card full and the engine busy on the CPU
                 (detail, detail_color) = (fit_probe::GPU_FIT_SERVING.to_string(), rgb(0xe0a63c));

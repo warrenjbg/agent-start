@@ -7,6 +7,8 @@
 use agent_start_core::fit_watch::{self, FitConfig, FitState};
 
 /// The detail line while the verdict holds (engines.base.gpu_fit_serving).
+/// engines.base gpu_fit_loading: the pre-check's verdict while the model loads.
+pub const GPU_FIT_LOADING: &str = "Won't fully fit on the GPU · will run partly on the CPU (slower)";
 pub const GPU_FIT_SERVING: &str = "Running partly on the CPU (slower) · a smaller context or model would fit the GPU";
 /// a VRAM reading older than this is not used
 pub const VRAM_FRESH_S: f64 = 10.0;

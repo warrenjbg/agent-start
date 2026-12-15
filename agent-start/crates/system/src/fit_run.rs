@@ -100,6 +100,30 @@ pub fn run(check: &FitCheck, engine_program: &str) -> Option<String> {
     fit_check::read_output(status.code().map(i64::from), Some(&stdout))
 }
 
+/// app_workers.FIT_PRECHECK_WAIT_S: a start waits at most this long for the GPU-fit pre-check.
+pub const FIT_PRECHECK_WAIT_S: f64 = 6.0;
+
+/// The engine's GPU-fit pre-check for this start (app_workers._fit_check_worker): Some(false) = it will not fully
+/// fit on the GPU, Some(true) = it fits, None = no answer (no check for this config, the tool refused or silent, or
+/// no answer within FIT_PRECHECK_WAIT_S). The tool runs only through run() (beside the saved llama-server.exe). A
+/// start never depends on it. Blocking up to FIT_PRECHECK_WAIT_S: call it from a worker thread.
+pub fn precheck(cfg: &PyValue) -> Option<bool> {
+    let prog = llama_models::configured_program(cfg)?;
+    let mut chk = llama_fit::fit_check(cfg, &WinFitFs)?;
+    chk.timeout_s = chk.timeout_s.min(FIT_PRECHECK_WAIT_S - 1.0);
+    let cfg = cfg.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("fit-run".into())
+        .spawn(move || {
+            let out = run(&chk, &prog).unwrap_or_default();
+            let _ = tx.send(llama_fit::parse_fit(&out, &cfg, &WinFitFs).fits);
+        })
+        .ok()?;
+    // the tool's own limit ends it; an answer later than this is not waited for
+    rx.recv_timeout(Duration::from_secs_f64(FIT_PRECHECK_WAIT_S)).ok().flatten()
+}
+
 /// True when the NVIDIA driver is installed (its nvml.dll exists; it is not loaded).
 pub fn has_nvidia() -> bool {
     let env: Vec<(String, String)> = std::env::vars().collect();
