@@ -888,6 +888,11 @@ impl EngineCtl {
     }
 
     /// Off and nothing in between (the picker may change the engine itself only then).
+    /// Where a second start's request goes (core::protocol: the same handling as a click on this run's toasts).
+    pub fn toast_sender(&self) -> Sender<ToastAction> {
+        self.toast_tx.clone()
+    }
+
     /// Settings' "Add a running app": the apps the detector would offer for closing, with the protected list
     /// ignored (detector.list_whitelist_candidates), as a job for a worker thread. A read-only scan: nothing is
     /// closed. Empty when no supervisor is built (no settings).

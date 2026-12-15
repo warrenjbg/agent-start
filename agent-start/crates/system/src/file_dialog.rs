@@ -14,12 +14,15 @@ pub enum Kind {
 }
 
 /// Open the dialog on its own thread; the answer (Some(path) or None for cancel / failure) arrives on the returned
-/// channel. `start`: the folder it opens in, used only when it is a folder on a local fixed drive.
-pub fn pick(title: &str, kind: Kind, start: Option<String>) -> mpsc::Receiver<Option<String>> {
+/// channel. `start`: the folder it opens in, used only when it and every link on the way stay on a local fixed
+/// drive. `owner_title`: the title of this app's window that owns the dialog (only this process's windows count).
+pub fn pick(title: &str, kind: Kind, start: Option<String>, owner_title: &str) -> mpsc::Receiver<Option<String>> {
     let (tx, rx) = mpsc::channel();
     let title = title.to_string();
     #[cfg(windows)]
-    let owner = foreground();
+    let owner = crate::singleton::own_window(owner_title).unwrap_or(0);
+    #[cfg(not(windows))]
+    let _ = owner_title;
     let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
         #[cfg(windows)]
         let got = win::show(owner, &title, &kind, start.as_deref());
@@ -36,12 +39,6 @@ pub fn pick(title: &str, kind: Kind, start: Option<String>) -> mpsc::Receiver<Op
         return rx2;
     }
     rx
-}
-
-#[cfg(windows)]
-fn foreground() -> isize {
-    // SAFETY: a plain query of the foreground window's handle
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
 }
 
 #[cfg(windows)]
@@ -94,7 +91,8 @@ mod win {
                 dlg.SetFileTypes(&specs).ok()?;
             }
             // the folder it opens in: only a folder on a local fixed drive (a share is never touched for this)
-            if let Some(dir) = start.filter(|d| crate::hf_download::is_local_fixed_path(d))
+            if let Some(dir) =
+                start.filter(|d| crate::hf_download::is_local_fixed_path(d) && crate::hf_download::path_stays_local(d))
                 && std::path::Path::new(dir).is_dir()
             {
                 let d = HSTRING::from(dir);
@@ -103,7 +101,8 @@ mod win {
                 }
             }
             let hwnd = HWND(owner as *mut _);
-            dlg.Show(Some(hwnd)).ok()?; // an error: cancelled
+            // an error: cancelled (owner 0: no owner window found, the dialog stands alone)
+            dlg.Show(if owner != 0 { Some(hwnd) } else { None }).ok()?;
             let item = dlg.GetResult().ok()?;
             let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
             let s = p.to_string().ok();

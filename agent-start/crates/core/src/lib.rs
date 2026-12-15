@@ -28,6 +28,7 @@ pub mod model_files;
 pub mod model_menu;
 pub mod ntpath;
 pub mod pyjson;
+pub mod protocol;
 pub mod pyutil;
 pub mod ram_breakdown;
 pub mod ram_plan;

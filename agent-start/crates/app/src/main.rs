@@ -786,7 +786,8 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppH
                 let mut c = cc.borrow_mut();
                 if c.browse.is_none() {
                     let (title, kind, start) = $which.dialog(&c);
-                    c.browse = Some(($which, agent_start_system::file_dialog::pick(title, kind, start)));
+                    let rx = agent_start_system::file_dialog::pick(title, kind, start, "Settings · Agent Start");
+                    c.browse = Some(($which, rx));
                 }
                 drop(c);
                 rd();
@@ -1070,9 +1071,39 @@ fn open_history(slot: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // one running copy (AgentStart.Singleton, as the Python app and the installer's AppMutex): a second start hands
+    // its request over (a fixed event per action, no text) and exits. A review run on a throwaway data folder
+    // (AGENT_START_HOME) takes no part, so it never signals the user's running copy.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let action = agent_start_core::protocol::parse(&argv);
+    let tray_start = argv.iter().any(|a| a == "--tray");
+    let instance = if review_home() {
+        None
+    } else {
+        use agent_start_system::singleton::{self, Names, Start};
+        match singleton::start(&Names::real(), action, tray_start) {
+            Start::First(i) => Some(i),
+            Start::Exit => return Ok(()),
+        }
+    };
     let ui = AppWindow::new()?;
     let mem = WinMemory;
     let ctl = Rc::new(RefCell::new(EngineCtl::new()));
+    if let Some(inst) = &instance {
+        use agent_start_core::protocol::Action;
+        use agent_start_core::toasts::ToastAction;
+        let tx = ctl.borrow().toast_sender();
+        inst.watch(move |a| {
+            let _ = tx.send(match a {
+                Action::Show => ToastAction::Open,
+                Action::GameOff => ToastAction::GameOff,
+                Action::ResumeOn => ToastAction::ResumeOn,
+                Action::NotGame => ToastAction::NotGame,
+            });
+        });
+    }
+    // an agentstart: URL that started this first copy (a toast left by an earlier run): nothing to act on, as in
+    // Python (that alert is gone); the window just opens
     ctl.borrow().start_status_worker();
     ctl.borrow_mut().start_metrics_worker();
     let engine_mb_shared = Arc::new(Mutex::new(0.0f64));
@@ -1274,6 +1305,7 @@ fn main() -> Result<(), slint::PlatformError> {
             c.drain();
             if std::mem::take(&mut c.show_window_req) {
                 let _ = ui.show(); // the controller asked for the window (an old toast's button, a question)
+                agent_start_system::singleton::bring_forward("Agent Start");
             }
             *engine_mb_shared.lock().unwrap() = c.engine_mb;
             let name = c.name.clone();
