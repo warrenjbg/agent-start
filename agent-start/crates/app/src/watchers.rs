@@ -96,6 +96,29 @@ impl Watchers {
     }
 }
 
+/// The resume watch's state, handed from one set of watcher threads to the next when the supervisor is rebuilt:
+/// the same target with its original start time (both sets share one clock), or nothing if it was not watching.
+pub struct ResumeHandle(Arc<(Mutex<ResumeCore>, Condvar)>);
+
+impl ResumeHandle {
+    pub fn take(&self) -> ResumeWatcher {
+        let w = std::mem::take(&mut self.0.0.lock().unwrap().resume);
+        self.0.1.notify_all();
+        w
+    }
+
+    pub fn put(&self, w: ResumeWatcher) {
+        self.0.0.lock().unwrap().resume = w;
+        self.0.1.notify_all();
+    }
+}
+
+impl Watchers {
+    pub fn resume_handle(&self) -> ResumeHandle {
+        ResumeHandle(self.resume.clone())
+    }
+}
+
 /// The engine's settings changed (a model or engine switch rebuilt the supervisor): both threads end at their next
 /// wake-up instead of watching for an engine that is gone. Nothing they hold is acted on after this.
 impl Drop for Watchers {

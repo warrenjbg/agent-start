@@ -541,6 +541,11 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
 
 type SettingsSlot = Rc<RefCell<Option<(SettingsWindow, Rc<RefCell<settings_ctl::SettingsCtl>>)>>>;
 
+/// A run on a throwaway data folder (AGENT_START_HOME): the PC's real Start with Windows entry is not changed.
+fn review_home() -> bool {
+    std::env::var_os("AGENT_START_HOME").is_some_and(|v| !v.is_empty())
+}
+
 /// Start with Windows as the registry says now: on, and whether the entry starts this program.
 fn autostart_now() -> settings_ctl::AutostartNow {
     use agent_start_system::autostart;
@@ -593,25 +598,44 @@ fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &Engine
     w.set_message_error(c.error);
 }
 
+enum SaveErr {
+    Cfg(agent_start_core::config_store::ConfigError),
+    /// the engine in config.json is no longer the one the window shows (changed in Model… meanwhile)
+    Engine,
+}
+
+impl From<agent_start_core::config_store::ConfigError> for SaveErr {
+    fn from(e: agent_start_core::config_store::ConfigError) -> Self {
+        SaveErr::Cfg(e)
+    }
+}
+
 /// Write a Settings change to config.json (locked, the Python app's format); the supervisor reads it again.
+/// `engine`: an engine file's change applies only while config.json still names that engine.
 fn settings_write(
     ctl: &Rc<RefCell<EngineCtl>>,
     c: &Rc<RefCell<settings_ctl::SettingsCtl>>,
     write: engine_ctl::ConfigWrite,
+    engine: Option<String>,
 ) {
     let path = agent_start_system::engine_sys::data_dir().join("config.json");
-    let res = agent_start_core::config_store::update::<agent_start_core::config_store::ConfigError>(&path, |cfg| {
+    let res = agent_start_core::config_store::update::<SaveErr>(&path, |cfg| {
+        if engine.as_ref().is_some_and(|e| agent_start_core::engines::backend_of(&cfg.to_serde()) != *e) {
+            return Err(SaveErr::Engine);
+        }
         write(cfg);
         Ok(())
     });
-    match res {
-        Ok(_) => ctl.borrow_mut().config_changed(),
-        Err(e) => {
-            let mut c = c.borrow_mut();
-            c.message = format!("Save failed: {e:?}");
-            c.error = true;
+    let msg = match res {
+        Ok(_) => {
+            ctl.borrow_mut().config_changed();
+            return;
         }
-    }
+        Err(SaveErr::Engine) => "Not saved: the engine was changed meanwhile · open Settings again".to_string(),
+        Err(SaveErr::Cfg(e)) => format!("Save failed: {e:?}"),
+    };
+    let mut c = c.borrow_mut();
+    (c.message, c.error) = (msg, true);
 }
 
 /// "Settings…": the choices the Rust app acts on. Read again at every open.
@@ -674,6 +698,14 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         let (cc, rd) = (c.clone(), redraw.clone());
         w.on_autostart_toggled(move |on| {
             use agent_start_system::autostart;
+            if review_home() {
+                let mut c = cc.borrow_mut();
+                (c.message, c.error) = ("Not changed: this run uses a test data folder (AGENT_START_HOME), and Start \
+                    with Windows is the PC's real setting".into(), true);
+                drop(c);
+                rd();
+                return;
+            }
             let keys = autostart::Keys::default();
             let res = if on {
                 match autostart::own_exe() {
@@ -699,7 +731,7 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>) {
             w.$set(move |arg: $t| {
                 let write = cc.borrow_mut().$method(arg_of(&arg));
                 if let Some(write) = write {
-                    settings_write(&ctl, &cc, write);
+                    settings_write(&ctl, &cc, write, None);
                 }
                 rd();
             });
@@ -717,7 +749,8 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         w.on_save_launcher(move |path| {
             let write = cc.borrow_mut().set_launcher(&path, &agent_start_system::launchers::read_launcher);
             if let Some(write) = write {
-                settings_write(&ctl, &cc, write);
+                let engine = cc.borrow().engine_id.clone();
+                settings_write(&ctl, &cc, write, Some(engine));
             }
             rd();
         });
@@ -727,7 +760,8 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         w.on_save_program(move |path| {
             let write = cc.borrow_mut().set_program(&path, &|p| std::path::Path::new(p).is_file());
             if let Some(write) = write {
-                settings_write(&ctl, &cc, write);
+                let engine = cc.borrow().engine_id.clone();
+                settings_write(&ctl, &cc, write, Some(engine));
             }
             rd();
         });

@@ -91,8 +91,31 @@ pub fn clean_whitelist(names: &[String]) -> Vec<String> {
     out
 }
 
-fn list_write(key: &'static str, list: Vec<String>) -> ConfigWrite {
-    Arc::new(move |c: &mut PyValue| c.set(key, PyValue::List(list.iter().cloned().map(PyValue::Str).collect())))
+fn set_list(c: &mut PyValue, key: &str, list: Vec<String>) {
+    c.set(key, PyValue::List(list.into_iter().map(PyValue::Str).collect()));
+}
+
+/// Protected apps: add or remove one name in the list ON DISK (inside the locked write), so a change made
+/// elsewhere meanwhile is kept.
+fn protected_write(name: String, add: bool) -> ConfigWrite {
+    Arc::new(move |c: &mut PyValue| {
+        let mut cur = strs(c.get("user_whitelist"));
+        if add {
+            cur.push(name.clone());
+        } else {
+            cur.retain(|n| norm(n.trim()) != norm(name.trim()));
+        }
+        set_list(c, "user_whitelist", clean_whitelist(&cur));
+    })
+}
+
+/// Not a game: game_watch.exclude_add / exclude_remove on the list on disk.
+fn not_game_write(name: String, add: bool) -> ConfigWrite {
+    Arc::new(move |c: &mut PyValue| {
+        let cur = serde_json::json!({ "game_exclude": strs(c.get("game_exclude")) });
+        let next = if add { game_watch::exclude_add(&cur, &name) } else { game_watch::exclude_remove(&cur, &name) };
+        set_list(c, "game_exclude", serde_json::from_value(next["game_exclude"].clone()).unwrap_or_default());
+    })
 }
 
 /// The Behaviour rows: (key, label, choices, chosen index). Choices as the Python Settings shows them.
@@ -168,9 +191,9 @@ impl SettingsCtl {
             self.say(format!("{name} is already protected"), false);
             return None;
         }
-        self.protected = next.clone();
+        self.protected = next;
         self.say(format!("{name} is protected: it is never closed for the engine"), false);
-        Some(list_write("user_whitelist", next))
+        Some(protected_write(name, true))
     }
 
     pub fn remove_protected(&mut self, i: usize) -> Option<ConfigWrite> {
@@ -180,7 +203,7 @@ impl SettingsCtl {
         let gone = self.protected.remove(i);
         self.protected = clean_whitelist(&self.protected);
         self.say(format!("{gone} is no longer protected"), false);
-        Some(list_write("user_whitelist", self.protected.clone()))
+        Some(protected_write(gone, false))
     }
 
     /// "Not a game": programs that never count as a game, even in a game folder (game_watch.exclude_add).
@@ -193,8 +216,8 @@ impl SettingsCtl {
             return None;
         }
         self.say(format!("{} never counts as a game", next.last().cloned().unwrap_or_default()), false);
-        self.not_game = next.clone();
-        Some(list_write("game_exclude", next))
+        self.not_game = next;
+        Some(not_game_write(name.to_string(), true))
     }
 
     pub fn remove_not_game(&mut self, i: usize) -> Option<ConfigWrite> {
@@ -202,9 +225,9 @@ impl SettingsCtl {
         let cur = serde_json::json!({ "game_exclude": self.not_game });
         let next: Vec<String> =
             serde_json::from_value(game_watch::exclude_remove(&cur, &name)["game_exclude"].clone()).unwrap_or_default();
-        self.not_game = next.clone();
+        self.not_game = next;
         self.say(format!("{name} can count as a game again"), false);
-        Some(list_write("game_exclude", next))
+        Some(not_game_write(name, false))
     }
 
     /// Strata: the launcher file (parsed by `read`, never run). Its keys are written as the model menu writes them;
@@ -291,12 +314,14 @@ mod tests {
         assert!(c.add_protected("OBS64.exe").is_none(), "the same app in another spelling");
         assert!(c.add_protected("notepad").is_none() && c.error);
         let w = c.add_protected(r"C:\Tools\Discord.exe").unwrap();
-        let mut cfg = PyValue::Dict(vec![]);
+        // the list on disk, where another app added one meanwhile: kept
+        let mut cfg = loads(r#"{"user_whitelist": ["obs64.exe", "Steam.exe"]}"#).unwrap();
         w(&mut cfg);
-        assert_eq!(strs(cfg.get("user_whitelist")), vec!["Discord.exe", "obs64.exe"]);
+        assert_eq!(strs(cfg.get("user_whitelist")), vec!["Discord.exe", "obs64.exe", "Steam.exe"]);
+        assert_eq!(c.protected, vec!["Discord.exe", "obs64.exe"]);
         let w = c.remove_protected(0).unwrap();
         w(&mut cfg);
-        assert_eq!(strs(cfg.get("user_whitelist")), vec!["obs64.exe"]);
+        assert_eq!(strs(cfg.get("user_whitelist")), vec!["obs64.exe", "Steam.exe"]);
     }
 
     #[test]
@@ -304,7 +329,7 @@ mod tests {
         let mut c = ctl();
         assert!(c.add_not_game("X.EXE").is_none());
         let w = c.add_not_game(r"D:\Mods\Vortex.exe").unwrap();
-        let mut cfg = PyValue::Dict(vec![]);
+        let mut cfg = loads(r#"{"game_exclude": ["x.exe"]}"#).unwrap();
         w(&mut cfg);
         assert_eq!(strs(cfg.get("game_exclude")), vec!["x.exe", "Vortex.exe"]);
         c.remove_not_game(0).unwrap()(&mut cfg);

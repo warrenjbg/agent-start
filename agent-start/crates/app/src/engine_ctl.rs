@@ -142,8 +142,10 @@ pub struct EngineCtl {
     keep_records: bool,
     /// Settings changed config.json while the engine ran: reload once it is off
     reload_when_idle: bool,
-    /// the game / app a stop was made for, while its closing is watched (re-armed after a reload)
-    resume_title: Option<String>,
+    /// the watcher threads' resume watch: handed to the next set when the supervisor is rebuilt
+    resume_handle: Option<crate::watchers::ResumeHandle>,
+    /// when a refused reload was last retried (Settings changed config.json while the old engine still held on)
+    reload_retry_at: Option<Instant>,
 }
 
 /// The Behaviour rows' values (Settings).
@@ -192,9 +194,11 @@ impl EngineCtl {
         let mut watch = WatchController::new(&saved);
         watch.cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         let mut watch_rx = None;
+        let mut resume_handle = None;
         if let Some(m) = &mgr {
             let (wtx, wrx) = channel();
             let w = Watchers::start(Arc::new(cfg_copy.clone()), m.clone(), wtx, t0);
+            resume_handle = Some(w.resume_handle());
             watch.watchers = Some(Box::new(w));
             watch_rx = Some(wrx);
         }
@@ -239,7 +243,8 @@ impl EngineCtl {
             pending_switch: None,
             keep_records: false,
             reload_when_idle: false,
-            resume_title: None,
+            resume_handle,
+            reload_retry_at: None,
         }
     }
 
@@ -302,10 +307,14 @@ impl EngineCtl {
     pub fn sweep_cancel(&mut self) {
         self.sweep = None;
         self.ui = Ui::Idle;
+        if std::mem::take(&mut self.keep_records) {
+            self.reopen(); // the start after a model switch was cancelled: the old model's closed apps come back
+        }
     }
 
     pub fn sweep_skip(&mut self) {
         self.sweep = None;
+        self.keep_records = false; // nothing closed now: the kept records stay as they are
         self.start_engine();
     }
 
@@ -496,7 +505,7 @@ impl EngineCtl {
     /// fresh watchers and workers. Only while nothing runs (Idle): a running engine is never left without the
     /// supervisor that knows it.
     pub fn reload(&mut self) -> bool {
-        if self.ui != Ui::Idle {
+        if self.reload_blocked().is_some() {
             return false;
         }
         let home = data_dir();
@@ -504,8 +513,13 @@ impl EngineCtl {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.verified.store(false, Ordering::SeqCst);
         self.pids.lock().unwrap().clear();
+        // the new threads start disarmed: the controller must know that, or it never arms them again
+        self.watch.arm_games(false);
+        self.watch.arm_memory(false);
+        let resume = self.resume_handle.take().map(|h| h.take()); // the watch for a closing game, as it is
         self.watch.watchers = None; // ends the old watcher threads
         self.watch_rx = None;
+        self.reload_when_idle = false;
         self.mgr = mgr;
         self.setup_error = setup_error;
         self.name = name;
@@ -513,12 +527,13 @@ impl EngineCtl {
         if let Some(m) = &self.mgr {
             let (wtx, wrx) = channel();
             let w = Watchers::start(Arc::new(self.cfg.clone()), m.clone(), wtx, self.t0);
+            let handle = w.resume_handle();
+            if let Some(r) = resume {
+                handle.put(r); // same target, same start time (one clock): expiry and cancel carry over
+            }
+            self.resume_handle = Some(handle);
             self.watch.watchers = Some(Box::new(w));
             self.watch_rx = Some(wrx);
-            // a game the engine was turned off for is still watched for closing (the old watcher thread ended)
-            if let Some(t) = self.resume_title.clone() {
-                self.watch.arm_resume(Some(&t));
-            }
         }
         self.metrics = MetricsStore::new(MAX_REQUESTS);
         self.metrics_fails = 0;
@@ -530,8 +545,36 @@ impl EngineCtl {
         true
     }
 
-    /// Write one change to config.json (locked read-modify-write, the Python app's format) and reload.
+    /// Why the supervisor may not be rebuilt now: something runs, or the old one still has a process of its own or
+    /// something on its port (a start that never answered, an identity it could not confirm). A new supervisor would
+    /// not know that process and could never stop it.
+    fn reload_blocked(&self) -> Option<String> {
+        if self.ui != Ui::Idle {
+            return Some(format!("{} is not off", self.name));
+        }
+        let m = self.mgr.as_ref()?;
+        let (name, port) = (&self.name, m.port());
+        (m.own_spawn_alive() || m.is_running())
+            .then(|| format!("{name} still holds port {port} · turn it off (or wait for it to end) first"))
+    }
+
+    /// The change would leave something the engine cannot start (engine.plan_launch on the result; Python's
+    /// switch_model runs the same check before it stops a serving model).
+    fn trial(&self, write: &ConfigWrite) -> Result<(), String> {
+        let path = data_dir().join("config.json");
+        let mut cfg = config_store::load_config(&path).map_err(|e| format!("Settings unreadable: {e:?}"))?;
+        write(&mut cfg);
+        let cfg = cfg.to_serde();
+        get_engine(&cfg).plan_launch(&cfg, &WinHost).map(|_| ()).map_err(|e| e.0)
+    }
+
+    /// Write one change to config.json (locked read-modify-write, the Python app's format) and reload. Refused,
+    /// with nothing written, when the supervisor may not be rebuilt now.
     fn write_config(&mut self, write: &ConfigWrite, label: &str) -> bool {
+        if let Some(why) = self.reload_blocked() {
+            self.note = Some(format!("Not changed: {why}"));
+            return false;
+        }
         let path = data_dir().join("config.json");
         let res = config_store::update::<config_store::ConfigError>(&path, |c| {
             write(c);
@@ -553,6 +596,10 @@ impl EngineCtl {
     /// The model picker's choice. Off: saved now. Serving: the engine is turned off (the normal, safe stop), then
     /// the choice is saved and the new model started; a running reply keeps the old model. Busy states: refused.
     pub fn apply_config(&mut self, write: ConfigWrite, label: String) -> Result<(), String> {
+        if let Some((game, _)) = &self.game_stop {
+            return Err(format!("{} is waiting to turn off for {game} · switch after that", self.name));
+        }
+        self.trial(&write).map_err(|e| format!("Can't switch to {label}: {e}"))?;
         match self.ui {
             Ui::Idle => {
                 if self.write_config(&write, &label) {
@@ -584,6 +631,9 @@ impl EngineCtl {
     pub fn switch_engine(&mut self, write: ConfigWrite, name: &str) -> Result<(), String> {
         if self.ui != Ui::Idle {
             return Err(format!("Turn {} off first to change the engine", self.name));
+        }
+        if let Some((game, _)) = &self.game_stop {
+            return Err(format!("{} is waiting to turn off for {game}", self.name));
         }
         if self.write_config(&write, name) {
             self.note = Some(format!("Engine set to {name}"));
@@ -642,10 +692,9 @@ impl EngineCtl {
     /// files): the copy the watchers and the next start use is read again. While the engine runs, the supervisor is
     /// kept and the change applies after Turn off.
     pub fn config_changed(&mut self) {
-        if self.ui == Ui::Idle {
-            self.reload();
-        } else {
-            self.reload_when_idle = true;
+        if !self.reload() {
+            self.reload_when_idle = true; // after Turn off (or once the old engine's port is free)
+            self.reload_retry_at = Some(Instant::now());
         }
     }
 
@@ -693,6 +742,7 @@ impl EngineCtl {
                         continue;
                     }
                     if apps.is_empty() {
+                        self.keep_records = false; // nothing to close: the kept records stay as they are
                         if plan.as_ref().is_some_and(|p| !p.enough_now) {
                             let name = &self.name;
                             self.note =
@@ -730,7 +780,12 @@ impl EngineCtl {
                         parts.push(format!("{name}: {why}"));
                     }
                     if std::mem::take(&mut self.keep_records) {
-                        self.records.extend(res.records); // a model switch: the old model's closed apps stay listed
+                        // a model switch: the old model's closed apps stay listed (each exe once)
+                        for r in res.records {
+                            if !self.records.iter().any(|k| k.exe.eq_ignore_ascii_case(&r.exe)) {
+                                self.records.push(r);
+                            }
+                        }
                     } else {
                         self.records = res.records;
                     }
@@ -779,7 +834,6 @@ impl EngineCtl {
                         let stopped_for = stop_game.as_ref().map(|g| g.0.as_str());
                         let cause = if r.cancelled_start { cancel_game.as_deref() } else { stopped_for };
                         self.watch.arm_resume(cause);
-                        self.resume_title = cause.map(str::to_string);
                         self.ui = Ui::Idle;
                         self.loaded = None;
                         let switch = self.pending_switch.take();
@@ -795,8 +849,12 @@ impl EngineCtl {
                         if let Some((write, label)) = switch {
                             // a model switch: the closed apps stay closed, the new model starts (main._switch_start)
                             if self.write_config(&write, &label) {
+                                let kept = std::mem::take(&mut self.records);
+                                self.begin_turn_on(); // a new start clears the records: the old model's come back
+                                self.records = kept;
                                 self.keep_records = true;
-                                self.begin_turn_on();
+                            } else {
+                                self.reopen(); // not switched: the apps closed for the old model come back
                             }
                         }
                     } else if r.error.as_deref() == Some("busy") && stop_game.is_some() {
@@ -863,7 +921,12 @@ impl EngineCtl {
             }
         }
         self.drain_watch();
-        if self.ui == Ui::Idle && std::mem::take(&mut self.reload_when_idle) {
+        // a Settings change waiting for the engine to be off: retried at most every 10 s (the check probes the port)
+        if self.reload_when_idle
+            && self.ui == Ui::Idle
+            && self.reload_retry_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.reload_retry_at = Some(Instant::now());
             self.reload();
         }
     }
@@ -883,7 +946,6 @@ impl EngineCtl {
                     w.on_memory_app(h, &title, ram, &why, Some(Src::App(r)));
                 }
                 WatchEv::Closed(t, _secs) => {
-                    h.resume_title = None; // it fired: a reload must not watch for it again
                     w.on_resume_closed(h, &t)
                 }
             });
@@ -945,7 +1007,6 @@ impl EngineCtl {
 
     /// A start (ours, or an engine found running): a new serving session for the alerts.
     fn new_start(&mut self) {
-        self.resume_title = None; // the new session cancels the watch for a closing game (watch.new_session)
         self.start_token += 1;
         self.watch_reset = true;
         self.game_stop = None;
