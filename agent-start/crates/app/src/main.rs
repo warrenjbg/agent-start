@@ -76,7 +76,7 @@ fn start_vram_worker(
                 let (value, frac) = match (snap.available, snap.total_mb) {
                     (Some(true), Some(total)) if total > 0.0 => {
                         let used = snap.samples.last().map_or(0.0, |s| s.1);
-                        (breakdowns::free_words(total - used), (used / total).clamp(0.0, 1.0))
+                        (breakdowns::used_of_total(used, total, false), (used / total).clamp(0.0, 1.0))
                     }
                     (None, _) => ("–".to_string(), 0.0),
                     _ => ("Unavailable".to_string(), 0.0),
@@ -2558,8 +2558,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 let engine = c.engine_mb.min(used);
                 let apps = (used - engine).max(0.0);
                 let num = |mb: f64| format!("{:.1} GB", mb / 1024.0);
-                // the headline is what is free; the legend says the rest in the same unit
-                ui.set_mem_number(breakdowns::free_words(m.avail_mb).into());
+                // the headline is what is in use of the whole; the legend says what is free, in the same unit
+                ui.set_mem_number(breakdowns::used_of_total(used, m.total_mb, true).into());
                 ui.set_mem_engine((engine / m.total_mb) as f32);
                 ui.set_mem_apps((apps / m.total_mb) as f32);
                 // the engine's entry only while it holds memory (off: Apps and Free alone)

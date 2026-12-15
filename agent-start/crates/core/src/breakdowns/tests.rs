@@ -275,6 +275,16 @@ fn what_the_model_needs() {
     assert_eq!(need(None, 65536.0, 1.0), None);
     assert_eq!(need(Some(f64::NAN), 65536.0, 1.0), None);
     assert_eq!(need(Some(5.0), 0.0, 1.0), None);
-    assert_eq!(free_words(49561.6), "48.4 GB free");
-    assert_eq!(free_words(-1.0), "0.0 GB free");
+}
+
+#[test]
+fn headers_say_used_of_total() {
+    // the owner's figures: 50.2 GB in use of a 64 GB PC, 14.9 GB of a 15.9 GB card
+    assert_eq!(used_of_total(50.2 * 1024.0, 65536.0, true), "50.2 of 64 GB");
+    assert_eq!(used_of_total(50.2 * 1024.0, 65_300.0, true), "50.2 of 64 GB", "RAM: the total in whole GB");
+    assert_eq!(used_of_total(14.9 * 1024.0, 15.9 * 1024.0, false), "14.9 of 15.9 GB");
+    assert_eq!(used_of_total(12.4 * 1024.0, 16384.0, false), "12.4 of 16 GB");
+    // junk: never more in use than the whole, never below zero
+    assert_eq!(used_of_total(-1.0, 16384.0, false), "0.0 of 16 GB");
+    assert_eq!(used_of_total(20000.0, 16384.0, false), "16.0 of 16 GB");
 }

@@ -401,13 +401,13 @@ fn scheme(ui: &AppWindow, light: bool) {
 /// The figures every Overview picture shares: 32 GB of RAM, 16 GB of video memory, the last 7 requests.
 fn overview_figures(ui: &AppWindow) {
     ui.set_model_name("Qwen3-30B-A3B-Q4_K_M".into());
-    ui.set_mem_number("11.0 GB free".into());
+    ui.set_mem_number("21.0 of 32 GB".into());
     ui.set_mem_engine(0.30);
     ui.set_mem_apps(0.356);
     ui.set_legend_engine("Strata 9.6 GB".into());
     ui.set_legend_apps("Apps 11.4 GB".into());
     ui.set_legend_free("Free 11.0 GB".into());
-    ui.set_vram_number("3.6 GB free".into());
+    ui.set_vram_number("12.4 of 16 GB".into());
     ui.set_vram_frac(0.775);
     breakdown_view::show_ram(ui, Some((32768.0, 11264.0)), 9830.4, "Strata", Some(&many_apps()));
     breakdown_view::show_vram(ui, Some(&strata_vram(Some(9216.0))));
@@ -494,7 +494,7 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     ui.set_legend_engine("".into());
     ui.set_legend_apps("Apps 3.6 GB".into());
     ui.set_legend_free("Free 28.4 GB".into());
-    ui.set_mem_number("28.4 GB free".into());
+    ui.set_mem_number("3.6 of 32 GB".into());
     breakdown_view::show_ram(&ui, Some((32768.0, 29081.6)), 0.0, "Strata", Some(&few_apps()));
     shoot(win, &ui, 330, 900, &dir.join(format!("ram-few-{t}.bmp")));
     ui.set_ram_open(false);
@@ -511,7 +511,7 @@ fn breakdown_pictures(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, li
     ui.set_state_title("Off".into());
     ui.set_state_tone(0);
     ui.set_status_detail("".into());
-    ui.set_vram_number("14.4 GB free".into());
+    ui.set_vram_number("1.6 of 16 GB".into());
     ui.set_vram_frac(0.1);
     let mut off = strata_vram(None);
     (off.engine_on, off.used_mb) = (false, 1638.4);
@@ -620,7 +620,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_state_tone(0);
     ui.set_status_detail("· Strata".into());
     ui.set_mem_engine(0.0);
-    ui.set_mem_number("20.6 GB free".into());
+    ui.set_mem_number("11.4 of 32 GB".into());
     breakdown_view::show_ram(&ui, Some((32768.0, 21094.4)), 0.0, "Strata", Some(&many_apps()));
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6 GB".into());
@@ -732,7 +732,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     // serving with the card nearly full: the warning line, the amber bar, and an update question
     serving(&ui);
     ui.set_message("".into());
-    ui.set_vram_number("0.4 GB free".into());
+    ui.set_vram_number("15.6 of 16 GB".into());
     ui.set_vram_frac(0.975);
     ui.set_warning(crate::fit_probe::GPU_FIT_SERVING.into());
     ui.set_update_note("Install v1.14.0 (19 MB)? The app restarts; Strata keeps running".into());

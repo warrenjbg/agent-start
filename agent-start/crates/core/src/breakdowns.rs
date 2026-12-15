@@ -167,9 +167,15 @@ pub fn need(need_mb: Option<f64>, total_mb: f64, avail_mb: f64) -> Option<Need> 
     })
 }
 
-/// The section's headline figure: "48.4 GB free".
-pub fn free_words(free_mb: f64) -> String {
-    format!("{:.1} GB free", pos(free_mb) / 1024.0)
+/// The section's headline figure: what is in use of the whole, "50.2 of 64 GB" (RAM: `whole_total`, the total in
+/// whole GB as Windows' own pages round it) or "14.9 of 15.9 GB" (a card: one decimal, "16" for 16.0). What is free
+/// is the legend's.
+pub fn used_of_total(used_mb: f64, total_mb: f64, whole_total: bool) -> String {
+    let total = pos(total_mb) / 1024.0;
+    let used = (pos(used_mb) / 1024.0).min(total);
+    let t = if whole_total { format!("{total:.0}") } else { format!("{total:.1}") };
+    let t = t.strip_suffix(".0").unwrap_or(&t);
+    format!("{used:.1} of {t} GB")
 }
 
 /// What the VRAM bar is built from (MB unless named otherwise).
