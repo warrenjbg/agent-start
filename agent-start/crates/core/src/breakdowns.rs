@@ -1,0 +1,360 @@
+//! The Overview's colour-segmented bars: what fills the RAM, the video memory and the context window, as slices
+//! that add up to the whole (the last slice is Free). Pure: the process table, the GPU counters, the engine log and
+//! Hermes' answer are read elsewhere and handed in. Not a port: the Python app has no such view.
+
+use crate::ram_breakdown::RamScan;
+
+/// The colour a slice is drawn in. The window maps each to a theme token (ui/theme.slint, `Theme.seg`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// the engine itself (the mono accent)
+    Engine,
+    /// the engine's second part (rest of Strata in the VRAM bar)
+    EngineRest,
+    /// one of the muted categorical colours, by place (0..CATS)
+    Cat(u8),
+    /// everything grouped as "Other apps" / "Display & other apps"
+    Other,
+    /// Windows & services
+    System,
+    /// VRAM the engine keeps free on purpose (drawn as a quiet outline)
+    Reserve,
+    /// free: the track
+    Free,
+}
+
+/// How many categorical colours the theme has.
+pub const CATS: u8 = 8;
+/// The RAM bar names this many apps; the rest are "Other apps".
+pub const TOP_APPS: usize = 5;
+
+impl Tone {
+    /// The number the window's `Theme.seg(int)` takes.
+    pub fn code(self) -> i32 {
+        match self {
+            Tone::Engine => 10,
+            Tone::EngineRest => 11,
+            Tone::Cat(i) => i32::from(i % CATS),
+            Tone::Other => 12,
+            Tone::System => 13,
+            Tone::Reserve => 14,
+            Tone::Free => 15,
+        }
+    }
+}
+
+/// One slice of a bar: its name, its size (MB, or tokens for the context) and its colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slice {
+    pub label: String,
+    pub value: f64,
+    pub tone: Tone,
+}
+
+/// A bar's slices with the whole they share. Every value is >= 0 and the values add up to `total`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Breakdown {
+    pub slices: Vec<Slice>,
+    pub total: f64,
+}
+
+impl Breakdown {
+    /// (start, width) of each slice as fractions of the whole, for the bar.
+    pub fn spans(&self) -> Vec<(f64, f64)> {
+        let mut at = 0.0f64;
+        self.slices
+            .iter()
+            .map(|s| {
+                let w = if self.total > 0.0 { (s.value / self.total).clamp(0.0, 1.0) } else { 0.0 };
+                let span = (at.min(1.0), w.min((1.0 - at).max(0.0)));
+                at += w;
+                span
+            })
+            .collect()
+    }
+
+    /// A slice's share of the whole, "24%" ("<1%" for a sliver, "0%" for nothing).
+    pub fn pct(&self, value: f64) -> String {
+        pct(value, self.total)
+    }
+}
+
+/// "24%", "<1%" for a sliver above zero, "0%".
+pub fn pct(value: f64, total: f64) -> String {
+    if total <= 0.0 || value <= 0.0 || !value.is_finite() {
+        return "0%".into();
+    }
+    let p = value / total * 100.0;
+    if p < 1.0 { "<1%".into() } else { format!("{:.0}%", p.min(100.0)) }
+}
+
+/// "9.6 GB" for MB, one decimal ("0.1 GB" for anything above zero but under 0.05 GB).
+pub fn gb(mb: f64) -> String {
+    let g = mb.max(0.0) / 1024.0;
+    if g > 0.0 && g < 0.05 { "0.1 GB".into() } else { format!("{g:.1} GB") }
+}
+
+fn pos(v: f64) -> f64 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// The RAM bar: the engine (its processes), the TOP_APPS biggest apps each in its own colour, "Other apps",
+/// "Windows & services" (in use but in no app's private memory: the kernel, drivers, caches, shared pages) and Free.
+/// `scan`: the last grouping of the process table by private working set (None: none yet, the apps are one slice);
+/// `engine_mb`: what the bar books to the engine; `engine_name`: "Strata" / "llama.cpp".
+/// Private working sets can add up to more than the RAM in use (a scan is older than the figure): the apps are then
+/// scaled down together so the bar never claims more than is in use.
+pub fn ram(total_mb: f64, avail_mb: f64, engine_mb: f64, engine_name: &str, scan: Option<&RamScan>) -> Breakdown {
+    let total = pos(total_mb);
+    let free = pos(avail_mb).min(total);
+    let used = total - free;
+    let engine = pos(engine_mb).min(used);
+    let budget = used - engine;
+    let mut slices = Vec::new();
+    if engine > 0.0 {
+        slices.push(Slice { label: engine_name.to_string(), value: engine, tone: Tone::Engine });
+    }
+    match scan {
+        Some(scan) => {
+            let groups: Vec<_> = scan.groups.iter().filter(|g| g.mb.is_finite() && g.mb > 0.0).collect();
+            let sum: f64 = groups.iter().map(|g| g.mb).sum();
+            let k = if sum > budget && sum > 0.0 { budget / sum } else { 1.0 };
+            let top = groups.len().min(TOP_APPS);
+            for (i, g) in groups[..top].iter().enumerate() {
+                slices.push(Slice { label: g.name.clone(), value: g.mb * k, tone: Tone::Cat(i as u8) });
+            }
+            let rest: f64 = groups[top..].iter().map(|g| g.mb).sum::<f64>() * k;
+            if rest > 0.0 {
+                slices.push(Slice { label: "Other apps".into(), value: rest, tone: Tone::Other });
+            }
+            let system = (budget - sum * k).max(0.0);
+            if system > 0.0 {
+                slices.push(Slice { label: "Windows & services".into(), value: system, tone: Tone::System });
+            }
+        }
+        None if budget > 0.0 => slices.push(Slice { label: "Apps".into(), value: budget, tone: Tone::Other }),
+        None => {}
+    }
+    slices.push(Slice { label: "Free".into(), value: free, tone: Tone::Free });
+    Breakdown { slices, total }
+}
+
+/// What the VRAM bar is built from (MB unless named otherwise).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VramInputs {
+    /// the card's size and what is in use on it now (NVML)
+    pub total_mb: f64,
+    pub used_mb: f64,
+    /// the engine's processes' dedicated GPU memory (the performance counters); None: not read
+    pub engine_mb: Option<f64>,
+    /// the expert cache the engine log states (GiB)
+    pub cache_gib: Option<f64>,
+    /// the VRAM the engine keeps free (MiB, its log or its `--vram-reserve-mib`)
+    pub reserve_mib: Option<f64>,
+    /// the engine runs (else no engine slices, and the reserve is not held)
+    pub engine_on: bool,
+    pub engine_name: String,
+}
+
+/// The VRAM bar: the expert cache, the rest of the engine, display & other apps, the reserve the engine keeps free,
+/// and Free. The engine's share is its processes' counters; where they were not read, the cache the log states
+/// stands in for it. What is in use and not the engine's is "Display & other apps". The reserve is carved out of
+/// what is free (it is free memory the engine will not fill), never more than that.
+pub fn vram(v: &VramInputs) -> Breakdown {
+    let total = pos(v.total_mb);
+    let used = pos(v.used_mb).min(total);
+    let mut slices = Vec::new();
+    let mut engine = 0.0;
+    if v.engine_on {
+        let cache = v.cache_gib.map(|g| pos(g) * 1024.0);
+        engine = v.engine_mb.map(pos).or(cache).unwrap_or(0.0).min(used);
+        let cache = cache.unwrap_or(0.0).min(engine);
+        if cache > 0.0 {
+            slices.push(Slice { label: "Expert cache".into(), value: cache, tone: Tone::Engine });
+        }
+        let rest = engine - cache;
+        if rest > 0.0 {
+            let label = if cache > 0.0 { format!("Rest of {}", v.engine_name) } else { v.engine_name.clone() };
+            slices.push(Slice { label, value: rest, tone: Tone::EngineRest });
+        }
+    }
+    let others = used - engine;
+    if others > 0.0 {
+        slices.push(Slice { label: "Display & other apps".into(), value: others, tone: Tone::Other });
+    }
+    let free = total - used;
+    let reserve = if v.engine_on { v.reserve_mib.map(pos).unwrap_or(0.0).min(free) } else { 0.0 };
+    if reserve > 0.0 {
+        slices.push(Slice { label: format!("{} reserve", v.engine_name), value: reserve, tone: Tone::Reserve });
+    }
+    slices.push(Slice { label: "Free".into(), value: free - reserve, tone: Tone::Free });
+    Breakdown { slices, total }
+}
+
+/// "235.2K", "1M", "1.5M", "812": tokens the way the context breakdown names them, on the same 1024 base as the
+/// section's own figure (text_util::fmt_tokens: a 131072 window is "128K" in both), one decimal where it says more.
+pub fn tokens(n: f64) -> String {
+    let n = pos(n);
+    let trim = |s: String| s.strip_suffix(".0").map(str::to_string).unwrap_or(s);
+    if n >= 1024.0 * 1024.0 {
+        trim(format!("{:.1}", n / (1024.0 * 1024.0))) + "M"
+    } else if n >= 1024.0 {
+        trim(format!("{:.1}", n / 1024.0)) + "K"
+    } else {
+        format!("{n:.0}")
+    }
+}
+
+/// One file Hermes loads into the prompt (AGENTS.md, a memory file...).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextFile {
+    pub label: String,
+    pub est_tokens: f64,
+    pub loaded: bool,
+}
+
+/// The context window split by category, ready to draw: the slices (the last one Free), the header
+/// ("24% used · 240.8K / 1M"), where the figures come from, and the files Hermes loads.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ContextView {
+    pub bar: Breakdown,
+    pub header: String,
+    /// "From Hermes · estimated", "Engine figures · Hermes not connected"
+    pub source: String,
+    pub from_hermes: bool,
+    pub files: Vec<ContextFile>,
+}
+
+/// Hermes' `session.context_breakdown` answer, as parsed by `parse_hermes`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HermesContext {
+    /// (id, label, tokens), in Hermes' order
+    pub categories: Vec<(String, String, f64)>,
+    pub context_max: f64,
+    pub context_used: f64,
+    pub estimated: bool,
+    pub source: String,
+    pub model: String,
+    pub files: Vec<ContextFile>,
+}
+
+/// Parse a `session.context_breakdown` result (the JSON-RPC `result` object, or the whole response holding one).
+/// None for an error answer, a malformed one or one without a window size. Unknown fields are ignored; a category
+/// or file row that is not well formed is skipped rather than guessed.
+pub fn parse_hermes(text: &str) -> Option<HermesContext> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let r = if v.get("result").is_some() { &v["result"] } else if v.get("error").is_some() { return None } else { &v };
+    let num = |x: &serde_json::Value| x.as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+    let context_max = num(&r["context_max"]).filter(|m| *m > 0.0)?;
+    let categories = r["categories"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    let label = c["label"].as_str().filter(|s| !s.trim().is_empty())?;
+                    let id = c["id"].as_str().unwrap_or(label);
+                    Some((id.to_string(), label.trim().to_string(), num(&c["tokens"])?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let files = r["context_files"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| {
+                    let label = f["label"].as_str().or_else(|| f["path"].as_str())?;
+                    Some(ContextFile {
+                        label: label.to_string(),
+                        est_tokens: num(&f["est_tokens"]).unwrap_or(0.0),
+                        loaded: f["loaded"].as_bool().unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(HermesContext {
+        categories,
+        context_max,
+        context_used: num(&r["context_used"]).unwrap_or(0.0),
+        estimated: r["context_estimated"].as_bool().unwrap_or(false),
+        source: r["context_source"].as_str().unwrap_or("").to_string(),
+        model: r["model"].as_str().unwrap_or("").to_string(),
+        files,
+    })
+}
+
+fn header(used: f64, window: f64) -> String {
+    let p = if window > 0.0 { (used / window * 100.0).round().clamp(0.0, 100.0) } else { 0.0 };
+    format!("{p:.0}% used · {} / {}", tokens(used), tokens(window))
+}
+
+/// The view from Hermes' categories. The used figure is what the categories add up to, unless Hermes' own
+/// `context_used` is larger (a provider-reported count); the window is Hermes' `context_max`. Categories past
+/// the window are cut so the bar never claims more than the window. Empty categories (Hermes has not built the
+/// agent yet) give one "Used" slice of `context_used`.
+pub fn context_from_hermes(h: &HermesContext) -> ContextView {
+    let window = h.context_max;
+    let mut slices = Vec::new();
+    let mut left = window;
+    let mut place = 0u8;
+    for (_, label, t) in &h.categories {
+        let v = t.min(left);
+        if v <= 0.0 {
+            continue;
+        }
+        left -= v;
+        slices.push(Slice { label: label.clone(), value: v, tone: Tone::Cat(place) });
+        place = place.saturating_add(1);
+    }
+    let sum = window - left;
+    if slices.is_empty() && h.context_used > 0.0 {
+        let v = h.context_used.min(window);
+        slices.push(Slice { label: "Used".into(), value: v, tone: Tone::Cat(0) });
+        left -= v;
+    }
+    let used = window - left;
+    slices.push(Slice { label: "Free".into(), value: left, tone: Tone::Free });
+    let shown = used.max(h.context_used.min(window)).max(sum);
+    ContextView {
+        bar: Breakdown { slices, total: window },
+        header: header(shown, window),
+        source: if h.estimated { "From Hermes · estimated".into() } else { "From Hermes".into() },
+        from_hermes: true,
+        files: h.files.clone(),
+    }
+}
+
+/// The fallback view from the engine's own figures (no Hermes): prompt and replies where the engine reports them
+/// apart (in the engine's accent and its second shade, as the section always drew them), else one "Used" slice,
+/// then Free. `reason`: why Hermes' split is not shown.
+pub fn context_from_engine(used: f64, window: f64, split: Option<(f64, f64)>, reason: &str) -> ContextView {
+    let window = pos(window);
+    let mut slices = Vec::new();
+    let mut left = window;
+    let mut add = |label: &str, v: f64, tone: Tone, left: &mut f64| {
+        let v = pos(v).min(*left);
+        if v > 0.0 {
+            *left -= v;
+            slices.push(Slice { label: label.into(), value: v, tone });
+        }
+    };
+    match split {
+        Some((prompt, replies)) => {
+            add("Prompt", prompt, Tone::Engine, &mut left);
+            add("Replies", replies, Tone::EngineRest, &mut left);
+        }
+        None => add("Used", used, Tone::Engine, &mut left),
+    }
+    slices.push(Slice { label: "Free".into(), value: left, tone: Tone::Free });
+    ContextView {
+        bar: Breakdown { slices, total: window },
+        header: header(pos(used).min(window), window),
+        source: if reason.is_empty() { "Engine figures".into() } else { format!("Engine figures · {reason}") },
+        from_hermes: false,
+        files: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,15 @@
+{"jsonrpc": "2.0", "id": 7, "result": {"categories": [
+  {"color": "var(--context-usage-system)", "id": "system_prompt", "label": "System prompt", "tokens": 9214},
+  {"color": "var(--context-usage-tools)", "id": "tool_definitions", "label": "Tools", "tokens": 18730},
+  {"color": "var(--context-usage-rules)", "id": "rules", "label": "Rules", "tokens": 3120},
+  {"color": "var(--context-usage-skills)", "id": "skills", "label": "Skills", "tokens": 2410},
+  {"color": "var(--context-usage-mcp)", "id": "mcp", "label": "MCP tools", "tokens": 5604},
+  {"color": "var(--context-usage-memory)", "id": "memory", "label": "Memory", "tokens": 1870},
+  {"color": "var(--context-usage-conversation)", "id": "conversation", "label": "Messages", "tokens": 199852}],
+ "estimated_total": 240800, "context_max": 1048576, "context_percent": 24, "context_used": 240800,
+ "context_estimated": true, "context_source": "provider_usage_plus_estimate", "model": "qwen4-35b-a3b-ud-q4_k_xl",
+ "context_files": [
+  {"label": "AGENTS.md", "path": "C:\\work\\AGENTS.md", "chars": 11800, "est_tokens": 2950, "loaded": true, "status": "loaded"},
+  {"label": "SOUL.md", "path": "C:\\hermes\\SOUL.md", "chars": 680, "est_tokens": 170, "loaded": true, "status": "loaded"},
+  {"label": "CLAUDE.md", "path": "C:\\work\\CLAUDE.md", "chars": 40211, "est_tokens": 10052, "loaded": false, "status": "shadowed"}],
+ "prompt_cache": {"guaranteed_until": null, "estimated_until": null, "tier": null, "confidence": "unknown", "reason": "local"}}}

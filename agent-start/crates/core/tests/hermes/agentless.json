@@ -1,0 +1,2 @@
+{"jsonrpc": "2.0", "id": 3, "result": {"categories": [], "context_max": 524288, "context_percent": 9,
+ "context_used": 47185, "estimated_total": 0, "context_estimated": false, "context_source": "provider_usage", "model": ""}}

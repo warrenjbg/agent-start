@@ -2,6 +2,7 @@
 //! name, with its checks ported alongside.
 
 pub mod alias_controller;
+pub mod breakdowns;
 pub mod cmdline;
 pub mod config_store;
 pub mod crash_note;

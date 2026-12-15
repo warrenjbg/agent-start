@@ -1,0 +1,7 @@
+{"jsonrpc": "2.0", "id": 5, "result": {"categories": [
+  {"color": "x", "id": "system_prompt", "label": "System prompt", "tokens": 30000},
+  {"color": "x", "id": "conversation", "label": "Messages", "tokens": 120000},
+  {"color": "x", "id": "broken", "label": "Broken", "tokens": -5},
+  {"color": "x", "id": "nolabel", "tokens": 10}],
+ "context_max": 131072, "context_percent": 100, "context_used": 131072, "estimated_total": 150000,
+ "context_estimated": true, "context_source": "local_estimate", "model": "m", "future_field": {"a": 1}}}
