@@ -3,7 +3,10 @@
 //!   AGENT_START_SHOT_DIR=<folder> cargo test -p agent-start window_pictures -- --ignored
 //! One test draws every window in turn (Slint takes one platform per process).
 
-use crate::{AppWindow, ChoiceRow, HistRow, HistoryWindow, PickRow, PickerWindow, RamRow, SettingsWindow, SweepRow, Theme};
+use crate::{
+    AppWindow, ChoiceRow, FileRow, HistRow, HistoryData, ModelsData, PickRow, PickerData, RamRow, SettingsData, SweepRow,
+    Theme,
+};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -60,143 +63,189 @@ fn strs(v: &[&str]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(v.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()))
 }
 
-fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
-    let ui = PickerWindow::new().unwrap();
-    ui.set_engines(strs(&["Strata", "llama.cpp"]));
-    ui.set_engine_index(1);
-    ui.set_source(r"Models in C:\Users\me\Downloads\llama-models".into());
-    let rows = [("Qwen3-30B-A3B-Q4_K_M · 17.3 GB", true), ("gemma-3-12b-it-Q4_K_M · 6.8 GB", false),
-                ("Qwen3-30B-A3B-Q4_K_M · 17.3 GB · Other", false)];
-    ui.set_rows(ModelRc::new(VecModel::from(
-        rows.iter().map(|(l, c)| PickRow { label: (*l).into(), current: *c }).collect::<Vec<_>>(),
+fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
+    let t = if light { "light" } else { "dark" };
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, light);
+    overview_figures(&ui);
+    serving(&ui);
+    let w = ui.global::<PickerData>();
+    w.set_engines(strs(&["Strata", "llama.cpp"]));
+    w.set_engine_index(1);
+    w.set_source(r"Models in C:\Users\me\Downloads\llama-models".into());
+    let rows = [("Qwen3-30B-A3B-Q4_K_M", "17.3 GB", true), ("gemma-3-12b-it-Q4_K_M", "6.8 GB", false),
+                ("Qwen3-30B-A3B-Q4_K_M", "17.3 GB · Other", false)];
+    w.set_rows(ModelRc::new(VecModel::from(
+        rows.iter().map(|(l, d, c)| PickRow { label: (*l).into(), detail: (*d).into(), current: *c }).collect::<Vec<_>>(),
     )));
-    ui.set_chosen(1);
-    ui.set_ctx_labels(strs(&["Auto (llama.cpp decides)", "8K tokens", "16K tokens", "32K tokens"]));
-    ui.set_ctx_index(3);
-    ui.set_vision_possible(true);
-    ui.set_vision_on(true);
-    ui.set_vision_label("Pictures · mmproj-gemma-3-12b-f16".into());
-    ui.set_message("llama.cpp is on: switching turns it off and starts the new model".into());
-    ui.set_can_apply(true);
-    ui.set_apply_label("Switch (restarts it)".into());
-    ui.set_can_search(true);
-    shoot(win, &ui, 460, 520, &dir.join("picker.bmp"));
-    // after "Search this PC": the builds found, and the models found beside the models folder's
-    ui.set_source("Models in the models folder and on this PC".into());
-    ui.set_builds(strs(&["CUDA · b5123 · llama-b5123-bin-win-cuda-x64", "Vulkan · winget", "CPU · b4800 · bin"]));
-    ui.set_build_index(0);
-    ui.set_message("Found 3 models and CUDA · b5123 · llama-b5123-bin-win-cuda-x64 (best of 3 builds).".into());
-    ui.set_apply_label("Use this model".into());
-    shoot(win, &ui, 460, 560, &dir.join("picker-search.bmp"));
-    // "Largest that fits the GPU" measured
-    ui.set_ctx_labels(strs(&["Auto (llama.cpp decides)", "Largest that fits the GPU", "8K tokens", "16K tokens",
-                             "32K tokens", "26,112 tokens (fits the GPU)"]));
-    ui.set_ctx_index(5);
-    ui.set_message("Fits the GPU at 26,112 tokens".into());
-    shoot(win, &ui, 460, 560, &dir.join("picker-fit.bmp"));
-    ui.set_searching(true);
-    ui.set_builds(strs(&[]));
-    ui.set_message("Searching this PC for llama.cpp and .gguf models…".into());
-    shoot(win, &ui, 460, 520, &dir.join("picker-searching.bmp"));
-    // Strata: a launcher the whole-PC search found (nobody picked it), and another engine asked while serving
-    ui.set_searching(false);
-    ui.set_engine_index(0);
-    ui.set_source("".into());
-    ui.set_rows(ModelRc::new(VecModel::from(vec![PickRow { label: "Qwen3-235B  ·  run-qwen.bat  · found in Strata".into(),
-                                                          current: false }])));
-    ui.set_chosen(0);
-    ui.set_ctx_labels(strs(&["Auto"]));
-    ui.set_ctx_index(0);
-    ui.set_vision_possible(false);
-    ui.set_message(r"Found on this PC in D:\AI\Strata · Use this model starts D:\AI\Strata\.venv\Scripts\python.exe as \
-                     run-qwen.bat says".into());
-    ui.set_apply_label("Use this model".into());
-    shoot(win, &ui, 460, 420, &dir.join("picker-strata-found.bmp"));
-    ui.set_engine_index(1);
-    ui.set_message("Strata is running. Turn it off and switch to llama.cpp? Its apps come back; llama.cpp is not \
-                     started.".into());
-    ui.set_apply_label("Turn off and switch".into());
-    shoot(win, &ui, 460, 420, &dir.join("picker-engine-ask.bmp"));
+    w.set_chosen(1);
+    w.set_ctx_labels(strs(&["Auto (llama.cpp decides)", "8K tokens", "16K tokens", "32K tokens"]));
+    w.set_ctx_index(3);
+    w.set_vision_possible(true);
+    w.set_vision_on(true);
+    w.set_vision_label("Pictures · mmproj-gemma-3-12b-f16".into());
+    w.set_message("llama.cpp is on: switching turns it off and starts the new model".into());
+    w.set_can_apply(true);
+    w.set_apply_label("Switch (restarts it)".into());
+    w.set_can_search(true);
+    ui.set_picker_open(true);
+    shoot(win, &ui, 330, 600, &dir.join(format!("picker-{t}.bmp")));
+    // after "Search this PC": the builds found
+    w.set_builds(strs(&["CUDA · b5123 · llama-b5123-bin-win-cuda-x64", "Vulkan · winget", "CPU · b4800 · bin"]));
+    w.set_build_index(0);
+    w.set_message("Found 3 models and CUDA · b5123 (best of 3 builds).".into());
+    w.set_apply_label("Use this model".into());
+    shoot(win, &ui, 330, 600, &dir.join(format!("picker-search-{t}.bmp")));
+    // Strata, nothing found yet, searching; then another engine asked while serving
+    w.set_builds(strs(&[]));
+    w.set_engine_index(0);
+    w.set_rows(ModelRc::new(VecModel::from(Vec::<PickRow>::new())));
+    w.set_ctx_labels(strs(&[]));
+    w.set_vision_possible(false);
+    w.set_searching(true);
+    w.set_message("Searching this PC for Strata launchers…".into());
+    w.set_can_apply(false);
+    shoot(win, &ui, 330, 600, &dir.join(format!("picker-empty-{t}.bmp")));
 }
 
-fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
-    let ui = SettingsWindow::new().unwrap();
+fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
+    let t = if light { "light" } else { "dark" };
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, light);
+    ui.set_view(1);
+    let w = ui.global::<ModelsData>();
+    let row = |n: &str, s: &str, note: &str, sel: bool, ch: bool| FileRow {
+        name: n.into(), size: s.into(), note: note.into(), selectable: sel, chosen: ch,
+    };
+    w.set_folder(r"C:\Users\me\Downloads\llama-models".into());
+    w.set_free("212 GB free".into());
+    w.set_rows(ModelRc::new(VecModel::from(vec![
+        row("Qwen3-30B-A3B-Q4_K_M.gguf", "17.3 GB", "in use", false, false),
+        row("gemma-3-12b-it-Q4_K_M.gguf", "6.8 GB", "", true, true),
+        row("mmproj-gemma-3-12b-f16.gguf", "851 MB", "", true, false),
+    ])));
+    w.set_can_delete(true);
+    w.set_repo("unsloth/gemma-3-4b-it-GGUF".into());
+    w.set_hf_rows(ModelRc::new(VecModel::from(vec![
+        row("gemma-3-4b-it-Q4_K_M.gguf", "2.5 GB", "", true, true),
+        row("gemma-3-4b-it-Q8_0.gguf", "4.1 GB", "", true, false),
+    ])));
+    w.set_can_download(true);
+    w.set_downloading(true);
+    w.set_dl_status("1.2 of 2.5 GB · 48% · 41 MB/s · about 32 s left".into());
+    shoot(win, &ui, 330, 700, &dir.join(format!("models-{t}.bmp")));
+    // the delete question, in place
+    w.set_question("Delete gemma-3-12b-it-Q4_K_M.gguf (6.8 GB) for good? It does not go to the Recycle Bin.".into());
+    w.set_downloading(false);
+    w.set_dl_status("Download failed: the repo is private or gated".into());
+    w.set_dl_tone(2);
+    shoot(win, &ui, 330, 700, &dir.join(format!("models-delete-{t}.bmp")));
+    // empty
+    w.set_question("".into());
+    w.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
+    w.set_hint("No .gguf files in this folder yet · download one below".into());
+    w.set_hf_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
+    w.set_repo("".into());
+    w.set_can_delete(false);
+    w.set_can_download(false);
+    w.set_dl_status("".into());
+    shoot(win, &ui, 330, 700, &dir.join(format!("models-empty-{t}.bmp")));
+}
+
+fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
+    let t = if light { "light" } else { "dark" };
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, light);
+    ui.set_view(3);
+    let w = ui.global::<SettingsData>();
     let row =
         |label: &str, choices: &[&str], index: i32| ChoiceRow { label: label.into(), choices: strs(choices), index };
     let act = ["Turn llama.cpp off", "Ask", "Do nothing"];
-    ui.set_choices(ModelRc::new(VecModel::from(vec![
+    w.set_choices(ModelRc::new(VecModel::from(vec![
         row("A game starts", &act, 0),
         row("Memory runs low", &act, 1),
         row("That app closes", &["Ask", "Turn llama.cpp on", "Do nothing"], 0),
         row("Idle with no requests", &["Keep running", "15 min", "30 min", "1 hour", "2 hours"], 2),
     ])));
-    ui.set_reopen_after(true);
-    ui.set_autostart(true);
-    ui.set_autostart_hint(
-        "On for another copy of Agent Start (the Python app) · switching it on here starts this one instead".into(),
-    );
-    ui.set_alias_supported(true);
-    ui.set_alias(true);
-    ui.set_alias_label("Keep Hermes' \u{201c}llama\u{201d} alias in step".into());
-    ui.set_protected(strs(&["obs64.exe", "Discord.exe"]));
-    ui.set_not_game(strs(&[]));
-    ui.set_engine_name("llama.cpp".into());
-    ui.set_is_llama(true);
-    ui.set_program(r"C:\llama.cpp\llama-server.exe".into());
-    ui.set_args(r#"-m "C:\My Models\Qwen3-30B-A3B-Q4_K_M.gguf" --port 9931 -c 32768 --alias qwen3"#.into());
-    ui.set_port_labels(strs(&["Same as Strata · 8080", "Own port · 9931"]));
-    ui.set_port_index(1);
-    ui.set_models_folder(r"C:\Users\me\Downloads\llama-models".into());
-    ui.set_message("Discord.exe is protected: it is never closed for the engine".into());
-    ui.set_tray(true);
-    ui.set_updates_daily(true);
-    ui.set_updates_available(true);
-    ui.set_version("v1.9.0".into());
-    ui.set_update_text("Up to date · v1.9.0".into());
-    ui.set_api_url("http://127.0.0.1:9931/v1".into());
-    ui.set_data_folder(r"C:\Users\me\AppData\Roaming\AgentStart".into());
-    shoot(win, &ui, 500, 1300, &dir.join("settings.bmp"));
-    // "Add a running app…" open, the tray switched off
-    ui.set_running_open(true);
-    ui.set_running(strs(&["chrome.exe", "Code.exe", "Spotify.exe", "steamwebhelper.exe"]));
-    ui.set_tray(false);
-    ui.set_updates_available(false);
-    ui.set_update_text("".into());
-    shoot(win, &ui, 500, 1340, &dir.join("settings-running.bmp"));
+    w.set_reopen_after(true);
+    w.set_autostart(true);
+    w.set_alias_supported(true);
+    w.set_alias(true);
+    w.set_alias_label("Keep Hermes' \u{201c}llama\u{201d} alias in step".into());
+    w.set_protected(strs(&["obs64.exe", "Discord.exe"]));
+    w.set_not_game(strs(&[]));
+    w.set_engine_name("llama.cpp".into());
+    w.set_is_llama(true);
+    w.set_program(r"C:\llama.cpp\llama-server.exe".into());
+    w.set_args(r#"-m "C:\My Models\Qwen3-30B-A3B-Q4_K_M.gguf" --port 9931 -c 32768"#.into());
+    w.set_port_labels(strs(&["Same as Strata · 8080", "Own port · 9931"]));
+    w.set_port_index(1);
+    w.set_models_folder(r"C:\Users\me\Downloads\llama-models".into());
+    w.set_tray(true);
+    w.set_updates_daily(true);
+    w.set_updates_available(true);
+    w.set_version("v1.9.0".into());
+    w.set_update_text("Up to date · v1.9.0".into());
+    w.set_api_url("http://127.0.0.1:9931/v1".into());
+    w.set_data_folder(r"C:\Users\me\AppData\Roaming\AgentStart".into());
+    w.set_saved_flash(true);
+    shoot(win, &ui, 330, 700, &dir.join(format!("settings-{t}.bmp")));
+    // scrolled down to the engine, with a refused argument under its field
+    w.set_last_field("args".into());
+    w.set_message("Not saved: --port needs a number".into());
+    w.set_message_error(true);
+    w.set_running_open(true);
+    w.set_running(strs(&["chrome.exe", "Code.exe", "Spotify.exe"]));
+    win.set_size(slint::PhysicalSize::new(330, 700));
+    ui.show().unwrap();
+    win.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(160.0, 300.0), delta_x: 0.0, delta_y: -560.0,
+    });
+    ui.hide().unwrap();
+    shoot(win, &ui, 330, 700, &dir.join(format!("settings-error-{t}.bmp")));
 }
 
-fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path) {
-    let ui = HistoryWindow::new().unwrap();
+fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
+    let t = if light { "light" } else { "dark" };
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, light);
+    ui.set_view(2);
+    let w = ui.global::<HistoryData>();
     let bars: Vec<f32> = (0..30).map(|i| if i % 7 == 3 { 0.0 } else { ((i * 37) % 100) as f32 / 100.0 }).collect();
-    ui.set_bars(ModelRc::new(VecModel::from(bars)));
-    ui.set_axis(strs(&["16 Nov", "Tokens out per day", "Today"]));
-    ui.set_columns(strs(&["Day", "Requests", "Tokens in", "Tokens out", "Tok/s", "Served", "GPU Wh", "Tok/Wh"]));
-    ui.set_total_label("Last 30 days".into());
-    ui.set_total(strs(&["1,204", "3.42 M", "418 K", "41.7", "61 h 05 m", "842", "1,108"]));
+    w.set_bars(ModelRc::new(VecModel::from(bars)));
+    w.set_axis(strs(&["16 Nov", "Tokens out per day", "Today"]));
+    w.set_total_label("Last 30 days".into());
+    w.set_total(strs(&["1,204", "3.42 M", "418 K", "41.7", "61 h 05 m", "842", "1,108"]));
     let row = |d: bool, l: &str, c: &[&str]| HistRow { is_day: d, label: l.into(), cells: strs(c) };
-    ui.set_rows(ModelRc::new(VecModel::from(vec![
+    w.set_rows(ModelRc::new(VecModel::from(vec![
         row(true, "Today", &["38", "120 K", "14.2 K", "44.0", "2 h 10 m", "31.2", "1,240"]),
         row(false, "Qwen3-30B-A3B-Q4_K_M", &["30", "98.1 K", "11.0 K", "46.3", "1 h 40 m", "24.0", "1,310"]),
         row(false, "gemma-3-12b-it", &["8", "21.9 K", "3,204", "36.1", "30 m", "7.20", "980"]),
         row(true, "Yesterday", &["112", "402 K", "38.0 K", "40.2", "6 h 02 m", "–", "–"]),
         row(true, "Fri 12 Dec", &["0", "–", "–", "–", "< 1 m", "–", "–"]),
     ])));
-    ui.set_note(agent_start_core::history_view::NOTE.into());
-    shoot(win, &ui, 744, 640, &dir.join("history.bmp"));
+    w.set_note(agent_start_core::history_view::NOTE.into());
+    shoot(win, &ui, 330, 700, &dir.join(format!("history-{t}.bmp")));
     // a bar under the pointer: its day in the caption's place, the other bars dimmed
     let caps: Vec<String> = (0..30).map(|i| format!("Day {i}: {} tokens out", 1000 + i)).collect();
-    ui.set_captions(ModelRc::new(VecModel::from(caps.into_iter().map(SharedString::from).collect::<Vec<_>>())));
-    win.set_size(slint::PhysicalSize::new(744, 640));
+    w.set_captions(ModelRc::new(VecModel::from(caps.into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    win.set_size(slint::PhysicalSize::new(330, 700));
     ui.show().unwrap();
-    let pos = slint::LogicalPosition::new(300.0, 120.0);
-    win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: pos });
-    let mut buf = vec![Rgb565Pixel(0); 744 * 640];
+    win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(150.0, 90.0) });
+    let mut buf = vec![Rgb565Pixel(0); 330 * 700];
     win.request_redraw();
     win.draw_if_needed(|r| {
-        r.render(&mut buf, 744);
+        r.render(&mut buf, 330);
     });
-    std::fs::write(dir.join("history-hover.bmp"), bmp(&buf, 744, 640)).unwrap();
+    std::fs::write(dir.join(format!("history-hover-{t}.bmp")), bmp(&buf, 330, 700)).unwrap();
     ui.hide().unwrap();
+    // nothing yet
+    w.set_bars(ModelRc::new(VecModel::from(vec![0.0f32; 30])));
+    w.set_rows(ModelRc::new(VecModel::from(Vec::<HistRow>::new())));
+    w.set_total(strs(&["0", "–", "–", "–", "–", "–", "–"]));
+    w.set_table_note("No requests in the last 30 days".into());
+    w.set_captions(strs(&[]));
+    shoot(win, &ui, 330, 700, &dir.join(format!("history-empty-{t}.bmp")));
 }
 
 fn floats(v: &[f32]) -> ModelRc<f32> {
@@ -351,9 +400,11 @@ fn window_pictures() {
     let dir = std::path::PathBuf::from(dir);
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(win.clone()))).unwrap();
-    picker(&win, &dir);
-    settings(&win, &dir);
-    history(&win, &dir);
-    overview(&win, &dir, false);
-    overview(&win, &dir, true);
+    for light in [false, true] {
+        overview(&win, &dir, light);
+        picker(&win, &dir, light);
+        models(&win, &dir, light);
+        history(&win, &dir, light);
+        settings(&win, &dir, light);
+    }
 }

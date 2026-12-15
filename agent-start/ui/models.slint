@@ -1,7 +1,9 @@
-// The models window (minimal): the .gguf files of the models folder, deleting the one the user picked after a
-// question that names it and its size, and downloading a .gguf from a public Hugging Face repo. All behaviour lives
-// in Rust (core::folder_flow, model_files, hf_download); this file only draws and forwards clicks.
-import { Theme } from "theme.slint";
+// Models: the .gguf files of the models folder, deleting the one the user picked after a question in place that
+// names it and its size, and downloading a .gguf from a public Hugging Face repo. All behaviour lives in Rust
+// (core::folder_flow, model_files, hf_download; app::models_ctl); this file only draws and forwards clicks. Its
+// figures and callbacks are the ModelsData global.
+import { Theme, Motion } from "theme.slint";
+import { Button, Divider, SectionName, Link, Badge } from "widgets.slint";
 import { LineEdit, ScrollView } from "std-widgets.slint";
 
 export struct FileRow {
@@ -12,102 +14,16 @@ export struct FileRow {
     chosen: bool,
 }
 
-export component Btn inherits Rectangle {
-    in property <string> label;
-    in property <bool> enabled: true;
-    in property <bool> primary;
-    in property <bool> danger;
-    callback clicked();
-    height: 30px;
-    min-width: max(84px, label-text.preferred-width + 24px);
-    border-radius: 8px;
-    background: !root.enabled ? Theme.neutral-fill
-        : root.danger ? (ta.has-hover ? Theme.danger : Theme.danger)
-        : root.primary ? (ta.has-hover ? Theme.accent : Theme.accent)
-        : (ta.has-hover ? Theme.neutral-fill : Theme.neutral-fill);
-    label-text := Text {
-        text: root.label;
-        color: !root.enabled ? Theme.muted : root.primary ? Theme.on-accent : Theme.text;
-        font-size: Theme.fs-body;
-    }
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-}
-
-component FileList inherits Rectangle {
-    in property <[FileRow]> rows;
-    in property <string> hint;
-    callback choose(int);
-    background: Theme.surface;
-    border-radius: Theme.radius-block;
-    min-height: 120px;
-    vertical-stretch: 1;
-    if root.rows.length == 0: Text {
-        text: root.hint;
-        color: Theme.muted;
-        font-size: Theme.fs-body;
-    }
-    ScrollView {
-        VerticalLayout {
-            padding: 6px;
-            for row[i] in root.rows: Rectangle {
-                height: 28px;
-                border-radius: 6px;
-                background: row.chosen ? Theme.neutral-fill
-                    : rt.has-hover && row.selectable ? Theme.neutral-fill : transparent;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 8px;
-                    Text {
-                        text: row.name;
-                        color: row.selectable ? Theme.text : Theme.muted;
-                        font-size: Theme.fs-body;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: row.note;
-                        color: Theme.muted;
-                        font-size: Theme.fs-label;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: row.size;
-                        color: Theme.text-2;
-                        font-size: Theme.fs-body;
-                        vertical-alignment: center;
-                    }
-                }
-                rt := TouchArea {
-                    enabled: row.selectable;
-                    clicked => { root.choose(i); }
-                }
-            }
-        }
-    }
-}
-
-export component ModelsWindow inherits Window {
-    title: "Models · Agent Start";
-    background: Theme.bg;
-    preferred-width: 520px;
-    preferred-height: 640px;
-    default-font-size: Theme.fs-body;
-
-    in property <string> folder;
-    in property <string> free;
+export global ModelsData {
+    in-out property <string> folder;
+    in-out property <string> free;
     // in this folder
-    in property <[FileRow]> rows;
-    in property <string> hint;
-    in property <bool> can-delete;
-    in property <string> question;      // non-empty: the delete question is up
-    in property <string> message;
-    in property <int> message-tone;     // 0 info, 1 warn, 2 error
+    in-out property <[FileRow]> rows;
+    in-out property <string> hint;
+    in-out property <bool> can-delete;
+    in-out property <string> question;      // non-empty: the delete question is up
+    in-out property <string> message;
+    in-out property <int> message-tone;     // 0 info, 1 warn, 2 error
     callback choose(int);
     callback ask();
     callback keep();
@@ -115,123 +31,197 @@ export component ModelsWindow inherits Window {
     callback refresh();
     // download
     in-out property <string> repo;
-    in property <[FileRow]> hf-rows;
-    in property <string> hf-hint: "Paste owner/name or a huggingface.co link, then List.";
-    in property <bool> can-download;
-    in property <bool> downloading;
-    in property <string> dl-status;
-    in property <int> dl-tone;
+    in-out property <[FileRow]> hf-rows;
+    in-out property <string> hf-hint: "Paste owner/name or a huggingface.co link, then List.";
+    in-out property <bool> can-download;
+    in-out property <bool> downloading;
+    in-out property <string> dl-status;
+    in-out property <int> dl-tone;
     callback list-files();
     callback hf-choose(int);
     callback download();
     callback cancel-download();
+}
 
-    VerticalLayout {
-        padding: 16px;
-        spacing: 10px;
-        Text {
-            text: "In this folder";
-            color: Theme.text;
-            font-size: 15px;
-            font-weight: 600;
-        }
+// Files as rows with lines between them: the name, then its size and note, quieter; the chosen one filled.
+component FileList inherits VerticalLayout {
+    in property <[FileRow]> rows;
+    in property <string> hint;
+    callback choose(int);
+    spacing: 0px;
+    if root.rows.length == 0: Text {
+        text: root.hint;
+        color: Theme.muted;
+        font-size: Theme.fs-label;
+        wrap: word-wrap;
+    }
+    for row[i] in root.rows: Rectangle {
+        height: 46px;
+        border-radius: 6px;
+        background: row.chosen ? Theme.neutral-fill : rt.has-hover && row.selectable ? Theme.hover : transparent;
+        animate background { duration: Theme.fast; easing: Motion.ease; }
+        accessible-role: list-item;
+        accessible-label: row.name;
+        accessible-item-selected: row.chosen;
+        accessible-action-default => { root.choose(i); }
         HorizontalLayout {
-            spacing: 6px;
-            Text {
-                text: root.folder;
-                color: Theme.muted;
-                font-size: Theme.fs-label;
-                overflow: elide;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
                 horizontal-stretch: 1;
+                spacing: 1px;
+                Text {
+                    text: row.name;
+                    color: row.selectable ? Theme.text : Theme.muted;
+                    font-size: Theme.fs-body;
+                    font-weight: row.chosen ? 600 : 400;
+                    overflow: elide;
+                }
+                Text {
+                    text: row.size;
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    overflow: elide;
+                }
             }
-            // the drive's free space beside it ("212 GB free"), as download_dialog shows it
-            if root.free != "": Text {
-                text: "· " + root.free;
-                color: Theme.muted;
-                font-size: Theme.fs-label;
+            if row.note != "": VerticalLayout {
+                alignment: center;
+                Badge { label: row.note; }
             }
         }
-        FileList {
-            rows: root.rows;
-            hint: root.hint;
-            choose(i) => { root.choose(i); }
+        if i > 0 && !row.chosen: Rectangle {
+            x: 8px;
+            y: 0;
+            width: parent.width - 16px;
+            height: 1px;
+            background: Theme.divider;
         }
-        if root.question != "": Text {
-            text: root.question;
-            color: Theme.text;
-            wrap: word-wrap;
+        rt := TouchArea {
+            enabled: row.selectable;
+            mouse-cursor: row.selectable ? pointer : default;
+            clicked => { root.choose(i); }
         }
-        HorizontalLayout {
+    }
+}
+
+component Tone inherits Text {
+    in property <int> tone;
+    color: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn : Theme.text-2;
+    font-size: Theme.fs-label;
+    wrap: word-wrap;
+}
+
+export component ModelsView inherits Rectangle {
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.pad-window;
             spacing: 8px;
             alignment: start;
-            if root.question == "": Btn {
-                label: "Delete…";
-                enabled: root.can-delete;
-                clicked => { root.ask(); }
+            HorizontalLayout {
+                spacing: 8px;
+                SectionName { text: "In this folder"; horizontal-stretch: 1; }
+                Link { text: "Refresh"; clicked => { ModelsData.refresh(); } }
             }
-            if root.question == "": Btn {
-                label: "Refresh";
-                clicked => { root.refresh(); }
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: ModelsData.folder;
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                // the drive's free space beside it ("212 GB free")
+                if ModelsData.free != "": Text {
+                    text: ModelsData.free;
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                }
             }
-            if root.question != "": Btn {
-                label: "Delete for good";
-                danger: true;
-                clicked => { root.confirm(); }
+            FileList {
+                rows: ModelsData.rows;
+                hint: ModelsData.hint;
+                choose(i) => { ModelsData.choose(i); }
             }
-            if root.question != "": Btn {
-                label: "Keep";
-                clicked => { root.keep(); }
+            // deleting asks in place, naming the file and its size
+            if ModelsData.question == "": HorizontalLayout {
+                alignment: start;
+                Button {
+                    kind: 3;
+                    label: "Delete…";
+                    enabled: ModelsData.can-delete;
+                    clicked => { ModelsData.ask(); }
+                }
             }
-        }
-        if root.message != "": Text {
-            text: root.message;
-            color: root.message-tone == 2 ? Theme.danger : root.message-tone == 1 ? Theme.warn : Theme.text-2;
-            wrap: word-wrap;
-        }
-        Rectangle { height: 1px; background: Theme.divider; }
-        Text {
-            text: "Download from Hugging Face";
-            color: Theme.text;
-            font-size: 15px;
-            font-weight: 600;
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            LineEdit {
-                text <=> root.repo;
-                placeholder-text: "owner/name";
-                horizontal-stretch: 1;
-                accepted => { root.list-files(); }
+            if ModelsData.question != "": VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: ModelsData.question;
+                    color: Theme.text;
+                    font-size: Theme.fs-body;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button {
+                        kind: 3;
+                        label: "Delete for good";
+                        clicked => { ModelsData.confirm(); }
+                    }
+                    Button {
+                        label: "Keep";
+                        clicked => { ModelsData.keep(); }
+                    }
+                }
             }
-            Btn {
-                label: "List";
-                enabled: !root.downloading;
-                clicked => { root.list-files(); }
+            if ModelsData.message != "": Tone {
+                text: ModelsData.message;
+                tone: ModelsData.message-tone;
             }
-        }
-        FileList {
-            rows: root.hf-rows;
-            hint: root.hf-hint;
-            choose(i) => { root.hf-choose(i); }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Btn {
-                label: "Download";
-                primary: true;
-                enabled: root.can-download;
-                clicked => { root.download(); }
+            Rectangle { height: 6px; }
+            Divider { }
+            Rectangle { height: 6px; }
+            SectionName { text: "Download from Hugging Face"; }
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    text <=> ModelsData.repo;
+                    placeholder-text: "owner/name";
+                    horizontal-stretch: 1;
+                    accepted => { ModelsData.list-files(); }
+                }
+                Button {
+                    label: "List";
+                    enabled: !ModelsData.downloading;
+                    clicked => { ModelsData.list-files(); }
+                }
             }
-            if root.downloading: Btn {
-                label: "Cancel";
-                clicked => { root.cancel-download(); }
+            FileList {
+                rows: ModelsData.hf-rows;
+                hint: ModelsData.hf-hint;
+                choose(i) => { ModelsData.hf-choose(i); }
             }
-        }
-        if root.dl-status != "": Text {
-            text: root.dl-status;
-            color: root.dl-tone == 2 ? Theme.danger : root.dl-tone == 1 ? Theme.warn : Theme.text-2;
-            wrap: word-wrap;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Button {
+                    kind: 0;
+                    label: "Download";
+                    enabled: ModelsData.can-download;
+                    clicked => { ModelsData.download(); }
+                }
+                if ModelsData.downloading: Button {
+                    label: "Cancel";
+                    clicked => { ModelsData.cancel-download(); }
+                }
+            }
+            if ModelsData.dl-status != "": Tone {
+                text: ModelsData.dl-status;
+                tone: ModelsData.dl-tone;
+            }
         }
     }
 }

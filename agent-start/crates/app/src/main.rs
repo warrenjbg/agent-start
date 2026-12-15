@@ -284,7 +284,8 @@ fn review_cycle(ctl: Rc<RefCell<EngineCtl>>) -> Option<Timer> {
     Some(timer)
 }
 
-type ModelsSlot = Rc<RefCell<Option<(ModelsWindow, Rc<RefCell<models_ctl::ModelsCtl>>, Timer)>>>;
+/// The Models view's controller (made on first open) and its timer, which applies the workers' results.
+type ModelsSlot = Rc<RefCell<Option<(Rc<RefCell<models_ctl::ModelsCtl>>, Timer)>>>;
 
 fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow> {
     let v: Vec<FileRow> = rows
@@ -292,7 +293,8 @@ fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow
         .map(|(name, size, note, selectable, chosen)| FileRow {
             name: name.into(),
             size: size.into(),
-            note: note.into(),
+            // a note is a small badge beside the name ("in use by llama.cpp"), without the old " · " joiner
+            note: note.trim_start_matches("· ").into(),
             selectable,
             chosen,
         })
@@ -300,7 +302,8 @@ fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow
     ModelRc::new(VecModel::from(v))
 }
 
-fn draw_models(w: &ModelsWindow, c: &models_ctl::ModelsCtl) {
+fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl) {
+    let w = ui.global::<ModelsData>();
     let v = c.view();
     w.set_folder(v.folder.into());
     w.set_free(v.free.into());
@@ -317,35 +320,37 @@ fn draw_models(w: &ModelsWindow, c: &models_ctl::ModelsCtl) {
     w.set_dl_tone(v.dl_tone);
 }
 
-/// "Models…": show the models window (made on first open). Closing it while a delete runs waits for that delete.
-fn open_models(slot: &ModelsSlot, cfg: &serde_json::Value) {
-    // a window that was closed is replaced (its flow ignores every later answer); an open one is shown again
-    let closed = slot.borrow().as_ref().map(|(_, c, _)| c.borrow_mut().flow().closed());
-    match closed {
-        Some(false) => {
-            if let Some((w, _, _)) = slot.borrow().as_ref() {
-                let _ = w.show();
-            }
-            return;
+/// Leaving the Models view closes it, as closing its window did: false while a delete runs (the view stays until
+/// that delete answered; the timer then moves on to `pending`).
+fn leave_models(slot: &ModelsSlot) -> bool {
+    match slot.borrow().as_ref() {
+        Some((c, _)) => {
+            let mut c = c.borrow_mut();
+            c.flow().closed() || c.close()
         }
-        Some(true) => {
-            if let Some((w, c, _)) = slot.borrow().as_ref() {
-                c.borrow_mut().reopen(); // the download state is kept: a running download stays cancellable
-                draw_models(w, &c.borrow());
-                let _ = w.show();
-            }
-            return;
-        }
-        None => {}
+        None => true,
     }
-    let Ok(w) = ModelsWindow::new() else { return };
+}
+
+/// Models: fills the Models view (the controller is made on first open). A view that was left is opened again
+/// with a fresh flow (its flow ignores every later answer); a running download stays cancellable.
+fn open_models(ui: &AppWindow, slot: &ModelsSlot, cfg: &serde_json::Value, pending: &Rc<Cell<i32>>) {
+    let existing = slot.borrow().as_ref().map(|(c, _)| c.clone());
+    if let Some(c) = existing {
+        if c.borrow_mut().flow().closed() {
+            c.borrow_mut().reopen(); // the download state is kept: a running download stays cancellable
+        }
+        draw_models(ui, &c.borrow());
+        return;
+    }
+    let w = ui.global::<ModelsData>();
     let c = Rc::new(RefCell::new(models_ctl::ModelsCtl::new(&settings_ctl::models_folder(cfg))));
     let ua = format!("AgentStart/{}", env!("AGENT_START_VERSION"));
     let redraw = {
-        let (ww, cc) = (w.as_weak(), c.clone());
+        let (ww, cc) = (ui.as_weak(), c.clone());
         move || {
-            if let Some(w) = ww.upgrade() {
-                draw_models(&w, &cc.borrow());
+            if let Some(ui) = ww.upgrade() {
+                draw_models(&ui, &cc.borrow());
             }
         }
     };
@@ -369,9 +374,9 @@ fn open_models(slot: &ModelsSlot, cfg: &serde_json::Value) {
     on!(on_hf_choose, |m, i: i32| m.hf_choose(i.max(0) as usize));
     on!(on_cancel_download, |m| m.cancel_download());
     {
-        let (cc, rd, ww, ua) = (c.clone(), redraw.clone(), w.as_weak(), ua.clone());
+        let (cc, rd, ww, ua) = (c.clone(), redraw.clone(), ui.as_weak(), ua.clone());
         w.on_list_files(move || {
-            let repo = ww.upgrade().map(|w| w.get_repo().to_string()).unwrap_or_default();
+            let repo = ww.upgrade().map(|ui| ui.global::<ModelsData>().get_repo().to_string()).unwrap_or_default();
             cc.borrow_mut().list_files(&repo, &ua);
             rd();
         });
@@ -383,41 +388,31 @@ fn open_models(slot: &ModelsSlot, cfg: &serde_json::Value) {
             rd();
         });
     }
-    {
-        let cc = c.clone();
-        w.window().on_close_requested(move || {
-            if cc.borrow_mut().close() {
-                // hidden; the next "Models…" makes a fresh one. A download under way runs to its end on its worker.
-                slint::CloseRequestResponse::HideWindow
-            } else {
-                slint::CloseRequestResponse::KeepWindowShown // a delete runs: the window waits for its answer
-            }
-        });
-    }
     let timer = Timer::default();
     {
-        let (cc, rd, ww) = (c.clone(), redraw.clone(), w.as_weak());
+        let (cc, rd, ww, pending) = (c.clone(), redraw.clone(), ui.as_weak(), pending.clone());
         timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
             let changed = cc.borrow_mut().poll();
             if changed {
                 rd();
             }
-            // the user closed the window while a delete ran: it goes once that delete answered
+            // the user left the view while a delete ran: it goes once that delete answered
             if cc.borrow_mut().close_pending_done()
-                && let Some(w) = ww.upgrade()
+                && let Some(ui) = ww.upgrade()
             {
-                let _ = w.hide();
+                ui.invoke_navigate(pending.get());
             }
         });
     }
     redraw();
-    let _ = w.show();
-    *slot.borrow_mut() = Some((w, c, timer));
+    *slot.borrow_mut() = Some((c, timer));
 }
 
-type PickerSlot = Rc<RefCell<Option<(PickerWindow, Rc<RefCell<picker_ctl::PickerCtl>>, Timer)>>>;
+/// The model switcher's controller (made on first open) and its timer.
+type PickerSlot = Rc<RefCell<Option<(Rc<RefCell<picker_ctl::PickerCtl>>, Timer)>>>;
 
-fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
+fn draw_picker(ui: &AppWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
+    let w = ui.global::<PickerData>();
     let v = c.view();
     let engines: Vec<SharedString> = picker_ctl::ENGINES.iter().map(|(_, n)| SharedString::from(*n)).collect();
     w.set_engines(ModelRc::new(VecModel::from(engines)));
@@ -425,8 +420,15 @@ fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
     // another engine while this one serves: asked first, then the safe stop (main.set_backend)
     w.set_engine_enabled(ctl.is_idle() || ctl.ui == Ui::Serving);
     w.set_source(v.source.into());
-    let rows: Vec<PickRow> =
-        v.rows.into_iter().map(|(label, current)| PickRow { label: label.into(), current }).collect();
+    // the name on one line, its details (size, launcher, where it was found) quieter under it
+    let rows: Vec<PickRow> = v
+        .rows
+        .into_iter()
+        .map(|(label, current)| {
+            let (name, detail) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
+            PickRow { label: name.trim().into(), detail: detail.trim().into(), current }
+        })
+        .collect();
     w.set_rows(ModelRc::new(VecModel::from(rows)));
     w.set_chosen(v.chosen);
     let ctx: Vec<SharedString> = v.ctx_labels.into_iter().map(SharedString::from).collect();
@@ -464,15 +466,15 @@ fn draw_picker(w: &PickerWindow, c: &picker_ctl::PickerCtl, ctl: &EngineCtl) {
 }
 
 /// Use this model: the chosen row's change through engine_ctl (off: saved; serving: the safe stop first).
-fn apply_pick(cc: &Rc<RefCell<picker_ctl::PickerCtl>>, ctl: &Rc<RefCell<EngineCtl>>, ww: &slint::Weak<PickerWindow>,
+fn apply_pick(cc: &Rc<RefCell<picker_ctl::PickerCtl>>, ctl: &Rc<RefCell<EngineCtl>>, ww: &slint::Weak<AppWindow>,
               rd: &dyn Fn()) {
     let pick = cc.borrow().write();
     let Some((write, label)) = pick else { return };
     let res = ctl.borrow_mut().apply_config(write, label);
     match res {
         Ok(()) => {
-            if let Some(w) = ww.upgrade() {
-                let _ = w.hide();
+            if let Some(ui) = ww.upgrade() {
+                ui.set_picker_open(false);
             }
         }
         Err(e) => {
@@ -484,22 +486,22 @@ fn apply_pick(cc: &Rc<RefCell<picker_ctl::PickerCtl>>, ctl: &Rc<RefCell<EngineCt
 
 /// "Model…": the engine and the model it starts. The list is read again at every open (launchers are parsed, never
 /// run); a choice is written to config.json by engine_ctl, which then reloads.
-fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
+fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
     let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
     let fresh = picker_ctl::PickerCtl::load(&cfg_path);
-    if let Some((w, c, _)) = slot.borrow().as_ref() {
+    if let Some((c, _)) = slot.borrow().as_ref() {
         *c.borrow_mut() = fresh; // the old one's search (if any) is told to stop
-        draw_picker(w, &c.borrow(), &ctl.borrow());
-        let _ = w.show();
+        draw_picker(ui, &c.borrow(), &ctl.borrow());
+        ui.set_picker_open(true);
         return;
     }
-    let Ok(w) = PickerWindow::new() else { return };
+    let w = ui.global::<PickerData>();
     let c = Rc::new(RefCell::new(fresh));
     let redraw = {
-        let (ww, cc, ctl) = (w.as_weak(), c.clone(), ctl.clone());
+        let (ww, cc, ctl) = (ui.as_weak(), c.clone(), ctl.clone());
         move || {
-            if let Some(w) = ww.upgrade() {
-                draw_picker(&w, &cc.borrow(), &ctl.borrow());
+            if let Some(ui) = ww.upgrade() {
+                draw_picker(&ui, &cc.borrow(), &ctl.borrow());
             }
         }
     };
@@ -543,7 +545,7 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
     let timer = Timer::default();
     {
         let (cc, rd) = (c.clone(), redraw.clone());
-        let (ctl, ww) = (ctl.clone(), w.as_weak());
+        let (ctl, ww) = (ctl.clone(), ui.as_weak());
         timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
             let changed = cc.borrow_mut().poll();
             if changed {
@@ -584,7 +586,7 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         });
     }
     {
-        let (cc, rd, ctl, ww) = (c.clone(), redraw.clone(), ctl.clone(), w.as_weak());
+        let (cc, rd, ctl, ww) = (c.clone(), redraw.clone(), ctl.clone(), ui.as_weak());
         w.on_apply(move || {
             let ask = cc.borrow().engine_ask.and_then(|i| picker_ctl::ENGINES.get(i));
             if let Some((id, name)) = ask {
@@ -593,8 +595,8 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
                 if let Some(write) = write {
                     match ctl.borrow_mut().switch_engine(write, name) {
                         Ok(()) => {
-                            if let Some(w) = ww.upgrade() {
-                                let _ = w.hide();
+                            if let Some(ui) = ww.upgrade() {
+                                ui.set_picker_open(false);
                             }
                             return;
                         }
@@ -616,29 +618,23 @@ fn open_picker(slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
         });
     }
     {
-        let (ww, cc) = (w.as_weak(), c.clone());
+        let (ww, cc) = (ui.as_weak(), c.clone());
         w.on_close_window(move || {
             cc.borrow_mut().stop_search();
-            if let Some(w) = ww.upgrade() {
-                let _ = w.hide();
+            if let Some(ui) = ww.upgrade() {
+                ui.set_picker_open(false);
             }
         });
     }
-    {
-        let cc = c.clone();
-        w.window().on_close_requested(move || {
-            cc.borrow_mut().stop_search();
-            slint::CloseRequestResponse::HideWindow
-        });
-    }
     redraw();
-    let _ = w.show();
-    *slot.borrow_mut() = Some((w, c, timer));
+    ui.set_picker_open(true);
+    *slot.borrow_mut() = Some((c, timer));
 }
 
-type SettingsSlot = Rc<RefCell<Option<(SettingsWindow, Rc<RefCell<settings_ctl::SettingsCtl>>, Timer)>>>;
+/// The Settings view's controller (made on first open) and its timer.
+type SettingsSlot = Rc<RefCell<Option<(Rc<RefCell<settings_ctl::SettingsCtl>>, Timer)>>>;
 
-/// What Settings reaches outside its own window: the update schedule, the tray icon, the history window.
+/// What Settings reaches outside its own view: the update schedule, the tray icon, the History view.
 #[derive(Clone)]
 struct AppHooks {
     updates: Rc<RefCell<update_ctl::UpdateCtl>>,
@@ -704,7 +700,8 @@ fn strings(v: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
 }
 
-fn draw_settings(w: &SettingsWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl, hooks: &AppHooks) {
+fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl, hooks: &AppHooks) {
+    let w = ui.global::<SettingsData>();
     let b = ctl.behaviour();
     let rows: Vec<ChoiceRow> = settings_ctl::behaviour_rows(&b)
         .into_iter()
@@ -853,8 +850,8 @@ fn settings_write(
     (c.message, c.error) = (msg, true);
 }
 
-/// "Settings…": the choices the Rust app acts on. Read again at every open.
-fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppHooks) {
+/// Settings: the choices the Rust app acts on. Read again at every open.
+fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppHooks) {
     let home = agent_start_system::engine_sys::data_dir();
     let load = {
         let home = home.clone();
@@ -866,20 +863,19 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppH
             settings_ctl::SettingsCtl::load(&cfg, &state, folder, autostart_now())
         }
     };
-    if let Some((w, c, _)) = slot.borrow().as_ref() {
+    if let Some((c, _)) = slot.borrow().as_ref() {
         *c.borrow_mut() = load();
         hooks.updates.borrow_mut().manual_text.clear();
-        draw_settings(w, &c.borrow(), &ctl.borrow(), hooks);
-        let _ = w.show();
+        draw_settings(ui, &c.borrow(), &ctl.borrow(), hooks);
         return;
     }
-    let Ok(w) = SettingsWindow::new() else { return };
+    let w = ui.global::<SettingsData>();
     let c = Rc::new(RefCell::new(load()));
     let redraw = {
-        let (ww, cc, ctl, hooks) = (w.as_weak(), c.clone(), ctl.clone(), hooks.clone());
+        let (ww, cc, ctl, hooks) = (ui.as_weak(), c.clone(), ctl.clone(), hooks.clone());
         move || {
-            if let Some(w) = ww.upgrade() {
-                draw_settings(&w, &cc.borrow(), &ctl.borrow(), &hooks);
+            if let Some(ui) = ww.upgrade() {
+                draw_settings(&ui, &cc.borrow(), &ctl.borrow(), &hooks);
             }
         }
     };
@@ -891,7 +887,7 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppH
                 let mut c = cc.borrow_mut();
                 if c.browse.is_none() {
                     let (title, kind, start) = $which.dialog(&c);
-                    let rx = agent_start_system::file_dialog::pick(title, kind, start, "Settings · Agent Start");
+                    let rx = agent_start_system::file_dialog::pick(title, kind, start, "Agent Start");
                     c.browse = Some(($which, rx));
                 }
                 drop(c);
@@ -1120,8 +1116,7 @@ fn open_settings(slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl>>, hooks: &AppH
     save_cb!(on_save_program, settings_ctl::Browse::Program);
     save_cb!(on_save_models, settings_ctl::Browse::ModelsFolder);
     redraw();
-    let _ = w.show();
-    *slot.borrow_mut() = Some((w, c, timer));
+    *slot.borrow_mut() = Some((c, timer));
 }
 
 /// A Settings callback's argument as the controller takes it (a typed name, or a row index).
@@ -1146,11 +1141,13 @@ impl ArgOf for i32 {
     }
 }
 
-type HistorySlot = Rc<RefCell<Option<(HistoryWindow, Rc<RefCell<usize>>)>>>;
+/// The History view's range (0 7 days, 1 30 days, 2 all).
+type HistorySlot = Rc<Cell<usize>>;
 
-/// The history window's figures for one range (core::history_view on the live history).
-fn draw_history(w: &HistoryWindow, range_index: usize, ctl: &EngineCtl) {
+/// The History view's figures for one range (core::history_view on the live history).
+fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
     use agent_start_core::history_view as hv;
+    let w = ui.global::<HistoryData>();
     let range = hv::RANGES[range_index.min(2)];
     let today = agent_start_system::usage_file::today();
     let empty = agent_start_core::usage_history::History::default();
@@ -1162,7 +1159,6 @@ fn draw_history(w: &HistoryWindow, range_index: usize, ctl: &EngineCtl) {
     w.set_bars(ModelRc::new(VecModel::from(bars)));
     w.set_axis(strings(v.axis.to_vec()));
     w.set_captions(strings(hv::hover_captions(&v, &today)));
-    w.set_columns(strings(hv::COLUMNS.iter().map(|c| c.to_string()).collect()));
     w.set_total_label(v.total_label.into());
     w.set_total(strings(v.total.to_vec()));
     let rows: Vec<HistRow> = v
@@ -1175,35 +1171,15 @@ fn draw_history(w: &HistoryWindow, range_index: usize, ctl: &EngineCtl) {
     w.set_note(hv::NOTE.into());
 }
 
-/// "History…": the usage history (read from memory, as the Python window reads its UsageHistory).
-fn open_history(slot: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {
-    if let Some((w, range)) = slot.borrow().as_ref() {
-        draw_history(w, *range.borrow(), &ctl.borrow());
-        let _ = w.show();
-        return;
-    }
-    let Ok(w) = HistoryWindow::new() else { return };
-    let range = Rc::new(RefCell::new(1usize)); // 30 days, as Python opens it
-    {
-        let (ww, range, ctl) = (w.as_weak(), range.clone(), ctl.clone());
-        w.on_pick_range(move |i| {
-            *range.borrow_mut() = i.clamp(0, 2) as usize;
-            if let Some(w) = ww.upgrade() {
-                draw_history(&w, *range.borrow(), &ctl.borrow());
-            }
-        });
-    }
-    {
-        let ww = w.as_weak();
-        w.on_close_window(move || {
-            if let Some(w) = ww.upgrade() {
-                let _ = w.hide();
-            }
-        });
-    }
-    draw_history(&w, 1, &ctl.borrow());
-    let _ = w.show();
-    *slot.borrow_mut() = Some((w, range));
+/// History: the usage history (read from memory, as the Python window reads its UsageHistory), 30 days at first.
+fn setup_history(ui: &AppWindow, range: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {
+    let (ww, range, ctl) = (ui.as_weak(), range.clone(), ctl.clone());
+    ui.global::<HistoryData>().on_pick_range(move |i| {
+        range.set(i.clamp(0, 2) as usize);
+        if let Some(ui) = ww.upgrade() {
+            draw_history(&ui, range.get(), &ctl.borrow());
+        }
+    });
 }
 
 /// Keep the main window on the screen once its new size is in place (main_view._keep_on_screen): after it grew
@@ -1498,45 +1474,81 @@ fn main() -> Result<(), slint::PlatformError> {
         move || toggle()
     });
 
-    // the models window: one at a time, made on first open; its own timer applies the workers' results
+    // the views: Models, History and Settings fill the same window (made on first open, kept), the model switcher
+    // is a panel over Overview. Leaving Models while a delete runs waits for that delete, as its window did.
     let models: ModelsSlot = Rc::default();
-    ui.on_open_models({
-        let (models, ctl) = (models.clone(), ctl.clone());
-        move || open_models(&models, &ctl.borrow().cfg().clone())
-    });
-
     let picker: PickerSlot = Rc::default();
-    ui.on_open_picker({
-        let (picker, ctl) = (picker.clone(), ctl.clone());
-        move || open_picker(&picker, &ctl)
-    });
-    let history: HistorySlot = Rc::default();
-    ui.on_open_history({
-        let (history, ctl) = (history.clone(), ctl.clone());
-        move || open_history(&history, &ctl)
-    });
+    let history: HistorySlot = Rc::new(Cell::new(1)); // 30 days, as Python opens it
+    let settings: SettingsSlot = Rc::default();
+    let pending_view = Rc::new(Cell::new(0i32));
+    setup_history(&ui, &history, &ctl);
+    let nav_cell: Rc<RefCell<Option<Rc<dyn Fn(i32)>>>> = Rc::default();
     let hooks = AppHooks {
         updates: updates.clone(),
         tray_on: tray_on.clone(),
         set_tray,
         open_history: {
-            let (history, ctl) = (history.clone(), ctl.clone());
-            Rc::new(move || open_history(&history, &ctl))
+            let nav_cell = nav_cell.clone();
+            Rc::new(move || {
+                let nav = nav_cell.borrow().clone();
+                if let Some(nav) = nav {
+                    nav(2);
+                }
+            })
         },
     };
-    let settings: SettingsSlot = Rc::default();
-    ui.on_open_settings({
-        let (settings, ctl, hooks) = (settings.clone(), ctl.clone(), hooks.clone());
-        move || open_settings(&settings, &ctl, &hooks)
+    let navigate: Rc<dyn Fn(i32)> = {
+        let weak = ui.as_weak();
+        let (models, picker, history, settings) = (models.clone(), picker.clone(), history.clone(), settings.clone());
+        let (ctl, hooks, pending) = (ctl.clone(), hooks.clone(), pending_view.clone());
+        Rc::new(move |to: i32| {
+            let Some(ui) = weak.upgrade() else { return };
+            let from = ui.get_view();
+            if ui.get_picker_open() {
+                if let Some((c, _)) = picker.borrow().as_ref() {
+                    c.borrow_mut().stop_search();
+                }
+                ui.set_picker_open(false);
+            }
+            if from == 1 && to != 1 && !leave_models(&models) {
+                pending.set(to); // a delete runs: the view goes once it answered
+                return;
+            }
+            match to {
+                1 => open_models(&ui, &models, &ctl.borrow().cfg().clone(), &pending),
+                2 => draw_history(&ui, history.get(), &ctl.borrow()),
+                3 => open_settings(&ui, &settings, &ctl, &hooks),
+                _ => {}
+            }
+            ui.set_view(to);
+            keep_on_screen_soon();
+        })
+    };
+    *nav_cell.borrow_mut() = Some(navigate.clone());
+    ui.on_navigate({
+        let navigate = navigate.clone();
+        move |to| navigate(to)
+    });
+    ui.on_open_picker({
+        let (weak, picker, ctl) = (ui.as_weak(), picker.clone(), ctl.clone());
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                open_picker(&ui, &picker, &ctl);
+                keep_on_screen_soon();
+            }
+        }
     });
     if flag("--open-history") {
-        open_history(&history, &ctl); // review: the history without a click
+        navigate(2); // review: the history without a click
     }
     if flag("--open-settings") {
-        open_settings(&settings, &ctl, &hooks); // review: Settings without a click
+        navigate(3); // review: Settings without a click
+    }
+    if flag("--open-models") {
+        navigate(1); // review: Models without a click
     }
     if flag("--open-picker") {
-        open_picker(&picker, &ctl); // review: the picker without a click
+        open_picker(&ui, &picker, &ctl); // review: the picker without a click
     }
 
     // the model submenu's rows: menu id -> model key, and what the submenu shows now
@@ -1715,8 +1727,8 @@ fn main() -> Result<(), slint::PlatformError> {
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
             // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the
             // models window (else the next tick, a second later, tries again)
-            let dialog_open = settings.borrow().as_ref().is_some_and(|(_, cc, _)| cc.borrow().browse.is_some());
-            let models_busy = models.borrow().as_ref().is_some_and(|(_, mc, _)| mc.borrow().holds_exit());
+            let dialog_open = settings.borrow().as_ref().is_some_and(|(cc, _)| cc.borrow().browse.is_some());
+            let models_busy = models.borrow().as_ref().is_some_and(|(mc, _)| mc.borrow().holds_exit());
             let quiet = matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !dialog_open && !models_busy;
             {
                 let mut u = updates.borrow_mut();

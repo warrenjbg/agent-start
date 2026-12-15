@@ -1,99 +1,94 @@
-// Usage history: tokens written per day as bars, then one table - the range's totals, newest day first with its
-// models under it. Rows come from core::history_view; the table is a ListView, so only the rows on screen exist
-// (a year of history stays a handful of items).
-import { Theme } from "theme.slint";
-import { Btn } from "models.slint";
+// History: tokens written per day as bars, the range's totals, then the days, newest first, each with its models
+// under it. Figures come from core::history_view; the days are a ListView, so only the rows on screen exist (a
+// year of history stays a handful of items). Its figures and callbacks are the HistoryData global.
+import { Theme, Motion } from "theme.slint";
+import { Divider, Segment, SegmentBar, SectionName } from "widgets.slint";
 import { ListView } from "std-widgets.slint";
 
 export struct HistRow {
     is-day: bool,
     label: string,
+    // Requests, Tokens in, Tokens out, Tok/s, Served, GPU Wh, Tok/Wh (history_view::COLUMNS after "Day")
     cells: [string],
 }
 
-component Cells inherits HorizontalLayout {
-    in property <string> label;
-    in property <[string]> cells;
-    in property <bool> strong;
-    in property <bool> indent;
-    in property <color> color: Theme.text;
-    spacing: 0px;
-    Rectangle { width: root.indent ? 12px : 0px; }
-    Text {
-        text: root.label;
-        color: root.color;
-        font-weight: root.strong ? 600 : 400;
-        overflow: elide;
-        horizontal-stretch: 1;
-        vertical-alignment: center;
-    }
-    for c in root.cells: Text {
-        text: c;
-        width: 76px;
-        color: root.color;
-        font-weight: root.strong ? 600 : 400;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-    }
-}
-
-component Range inherits Rectangle {
-    in property <string> label;
-    in property <bool> on;
-    callback clicked();
-    width: t.preferred-width + 20px;
-    height: 26px;
-    border-radius: 6px;
-    background: root.on ? Theme.neutral-fill : ta.has-hover ? Theme.neutral-fill : transparent;
-    t := Text { text: root.label; color: root.on ? Theme.text : Theme.text-2; }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-}
-
-export component HistoryWindow inherits Window {
-    title: "Usage history · Agent Start";
-    background: Theme.bg;
-    preferred-width: 744px;
-    preferred-height: 640px;
-    default-font-size: Theme.fs-body;
-
-    in property <int> range-index: 1;
-    in property <[float]> bars;            // 0..1, oldest first
-    in property <[string]> axis;           // left, caption, right
-    in property <[string]> captions;       // per bar, shown in the caption's place while it is hovered
-    in property <[string]> columns;
-    in property <string> total-label;
-    in property <[string]> total;
-    in property <[HistRow]> rows;
-    in property <string> table-note;
-    in property <string> note;
+export global HistoryData {
+    in-out property <int> range-index: 1;
+    in-out property <[float]> bars;            // 0..1, oldest first
+    in-out property <[string]> axis;           // left, caption, right
+    in-out property <[string]> captions;       // per bar, shown in the caption's place while it is hovered
+    in-out property <string> total-label;
+    in-out property <[string]> total;
+    in-out property <[HistRow]> rows;
+    in-out property <string> table-note;
+    in-out property <string> note;
     callback pick-range(int);
-    callback close-window();
+}
 
+global HistFmt {
+    // The quieter second line of a row: everything but the tokens out (shown on the first line).
+    public pure function details(c: [string]) -> string {
+        return c[0] + " requests · " + c[1] + " in · " + c[3] + " tok/s · " + c[4]
+            + (c[5] != "–" && c[5] != "" ? " · " + c[5] + " Wh · " + c[6] + " tok/Wh" : "");
+    }
+}
+
+component DayRow inherits VerticalLayout {
+    in property <HistRow> item;
+    padding-left: root.item.is-day ? 0px : 12px;
+    padding-right: 14px;     // clear of the list's scroll bar
+    padding-top: root.item.is-day ? 10px : 4px;
+    padding-bottom: 4px;
+    spacing: 1px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.item.label;
+            color: root.item.is-day ? Theme.text : Theme.text-2;
+            font-size: root.item.is-day ? Theme.fs-body : Theme.fs-label;
+            font-weight: root.item.is-day ? 600 : 400;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.item.cells[2] + " out";
+            color: root.item.is-day ? Theme.text : Theme.text-2;
+            font-size: root.item.is-day ? Theme.fs-body : Theme.fs-label;
+        }
+    }
+    Text {
+        text: HistFmt.details(root.item.cells);
+        color: Theme.muted;
+        font-size: Theme.fs-label;
+        wrap: word-wrap;
+    }
+}
+
+export component HistoryView inherits Rectangle {
     VerticalLayout {
-        padding: 24px;
-        padding-top: 20px;
-        padding-bottom: 20px;
-        spacing: 12px;
-        HorizontalLayout {
-            spacing: 4px;
-            Text { text: "Usage history"; color: Theme.text; font-size: 16px; font-weight: 600; horizontal-stretch: 1; }
-            Range { label: "7 days"; on: root.range-index == 0; clicked => { root.pick-range(0); } }
-            Range { label: "30 days"; on: root.range-index == 1; clicked => { root.pick-range(1); } }
-            Range { label: "All"; on: root.range-index == 2; clicked => { root.pick-range(2); } }
+        padding: Theme.pad-window;
+        spacing: 10px;
+        SegmentBar {
+            Segment { horizontal-stretch: 1; label: "7 days"; on: HistoryData.range-index == 0; clicked => { HistoryData.pick-range(0); } }
+            Segment { horizontal-stretch: 1; label: "30 days"; on: HistoryData.range-index == 1; clicked => { HistoryData.pick-range(1); } }
+            Segment { horizontal-stretch: 1; label: "All"; on: HistoryData.range-index == 2; clicked => { HistoryData.pick-range(2); } }
         }
         chart := Rectangle {
-            height: 88px;
+            height: 72px;
             // the bar under the pointer (history_dialog._chart_motion): -1 when none
-            property <int> hover: hover-area.has-hover && root.captions.length > 0 && root.bars.length > 0
-                ? floor(hover-area.mouse-x / (self.width / root.bars.length)) : -1;
+            property <int> hover: hover-area.has-hover && HistoryData.captions.length > 0 && HistoryData.bars.length > 0
+                ? floor(hover-area.mouse-x / (self.width / HistoryData.bars.length)) : -1;
+            property <length> slot: self.width / max(1, HistoryData.bars.length);
             hover-area := TouchArea { }
-            for b[i] in root.bars: Rectangle {
-                x: i * (chart.width / max(1, root.bars.length));
-                width: max(1px, chart.width / max(1, root.bars.length) - 2px);
+            for b[i] in HistoryData.bars: Rectangle {
+                x: i * chart.slot;
+                width: max(1px, chart.slot - 2px);
                 height: max(b > 0 ? 2px : 0px, b * (chart.height - 1px));
                 y: chart.height - 1px - self.height;
-                border-radius: 2px;
-                background: chart.hover >= 0 && chart.hover != i ? Theme.accent.with-alpha(0.35) : Theme.accent;
+                border-radius: Theme.radius-bar;
+                background: chart.hover == i || (chart.hover < 0 && i == HistoryData.bars.length - 1) ? Theme.accent
+                    : chart.hover >= 0 ? Theme.history : Theme.second;
+                animate background { duration: Theme.fast; easing: Motion.ease; }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
         }
@@ -102,54 +97,58 @@ export component HistoryWindow inherits Window {
             height: 16px;
             Text {
                 x: 0; width: parent.width; height: parent.height;
-                text: root.axis[0]; color: Theme.muted; font-size: Theme.fs-label;
+                text: chart.hover >= 0 ? "" : HistoryData.axis[0];
+                color: Theme.muted; font-size: Theme.fs-label;
             }
             Text {
                 x: 0; width: parent.width; height: parent.height;
-                text: chart.hover >= 0 && chart.hover < root.captions.length ? root.captions[chart.hover]
-                    : root.axis[1];
-                color: Theme.text-2;
+                text: chart.hover >= 0 && chart.hover < HistoryData.captions.length ? HistoryData.captions[chart.hover]
+                    : HistoryData.axis[1];
+                color: chart.hover >= 0 ? Theme.text : Theme.muted;
                 font-size: Theme.fs-label;
                 horizontal-alignment: center;
             }
             Text {
                 x: 0; width: parent.width; height: parent.height;
-                text: root.axis[2]; color: Theme.muted; font-size: Theme.fs-label; horizontal-alignment: right;
+                text: chart.hover >= 0 ? "" : HistoryData.axis[2];
+                color: Theme.muted; font-size: Theme.fs-label; horizontal-alignment: right;
             }
         }
-        Cells {
-            height: 28px;
-            label: root.columns.length > 0 ? root.columns[0] : "";
-            cells: [root.columns[1], root.columns[2], root.columns[3], root.columns[4], root.columns[5],
-                    root.columns[6], root.columns[7]];
-            color: Theme.muted;
-        }
-        Rectangle { height: 1px; background: Theme.divider; }
-        Cells { height: 32px; label: root.total-label; cells: root.total; strong: true; }
-        Rectangle { height: 1px; background: Theme.divider; }
-        if root.table-note != "": Text { text: root.table-note; color: Theme.muted; wrap: word-wrap; }
-        ListView {
-            vertical-stretch: 1;
-            for r in root.rows: Cells {
-                height: r.is-day ? 32px : 24px;
-                label: r.label;
-                cells: r.cells;
-                strong: r.is-day;
-                indent: !r.is-day;
-                color: r.is-day ? Theme.text : Theme.text-2;
+        Divider { }
+        // the range's totals
+        VerticalLayout {
+            spacing: 2px;
+            HorizontalLayout {
+                SectionName { text: HistoryData.total-label; horizontal-stretch: 1; }
+                Text {
+                    text: HistoryData.total.length > 2 ? HistoryData.total[2] + " tokens out" : "";
+                    color: Theme.text;
+                    font-size: Theme.fs-number;
+                }
             }
-        }
-        Rectangle { height: 1px; background: Theme.divider; }
-        HorizontalLayout {
-            spacing: 16px;
-            Text {
-                text: root.note;
+            if HistoryData.total.length > 6: Text {
+                text: HistFmt.details(HistoryData.total);
                 color: Theme.muted;
                 font-size: Theme.fs-label;
                 wrap: word-wrap;
-                horizontal-stretch: 1;
             }
-            Btn { label: "Close"; clicked => { root.close-window(); } }
+        }
+        Divider { }
+        if HistoryData.table-note != "": Text {
+            text: HistoryData.table-note;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            wrap: word-wrap;
+        }
+        ListView {
+            vertical-stretch: 1;
+            for r in HistoryData.rows: DayRow { item: r; }
+        }
+        Text {
+            text: HistoryData.note;
+            color: Theme.muted;
+            font-size: 11px;
+            wrap: word-wrap;
         }
     }
 }

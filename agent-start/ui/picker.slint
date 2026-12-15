@@ -1,59 +1,35 @@
-// The model picker: the engine, the model (Strata: its run-*.bat launcher; llama.cpp: a .gguf of the models folder)
-// and that model's context / vision choice. All behaviour lives in Rust (core::model_menu, llama_models,
-// engine_profiles; app::picker_ctl); this file only draws and forwards clicks. One short list, no heavy tree.
-import { Theme } from "theme.slint";
-import { Btn } from "models.slint";
-import { ComboBox, ScrollView, Switch } from "std-widgets.slint";
+// The model switcher: a panel over Overview, opened from the model's name. The engine, the model (Strata: its
+// run-*.bat launcher; llama.cpp: a .gguf of the models folder) and that model's context / vision choice. All
+// behaviour lives in Rust (core::model_menu, llama_models, engine_profiles; app::picker_ctl); this file only draws
+// and forwards clicks. Its figures and callbacks are the PickerData global.
+import { Theme, Motion } from "theme.slint";
+import { Button, Toggle, Segment, SegmentBar, Link, Badge, Divider, LabelRow } from "widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 
 export struct PickRow {
-    label: string,
+    label: string,     // the model's name
+    detail: string,    // its quieter details (size, launcher, where it was found)
     current: bool,
 }
 
-component Segment inherits Rectangle {
-    in property <string> label;
-    in property <bool> on;
-    in property <bool> enabled: true;
-    callback clicked();
-    height: 28px;
-    border-radius: 7px;
-    background: root.on ? Theme.neutral-fill : ta.has-hover && root.enabled ? Theme.neutral-fill : transparent;
-    Text {
-        text: root.label;
-        color: root.on ? Theme.text : root.enabled ? Theme.text-2 : Theme.muted;
-        font-size: Theme.fs-body;
-    }
-    ta := TouchArea {
-        enabled: root.enabled && !root.on;
-        mouse-cursor: self.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-}
-
-export component PickerWindow inherits Window {
-    title: "Model · Agent Start";
-    background: Theme.bg;
-    preferred-width: 460px;
-    preferred-height: 520px;
-    default-font-size: Theme.fs-body;
-
-    in property <[string]> engines;
-    in property <int> engine-index;
-    in property <bool> engine-enabled: true;   // the engine changes only while it is off
-    in property <string> source;
-    in property <[PickRow]> rows;
-    in property <int> chosen: -1;
-    in property <[string]> ctx-labels;
-    in-out property <int> ctx-index;   // two-way: a refused entry is put back from Rust
-    in property <bool> vision-possible;
-    in property <bool> vision-on;
-    in property <string> vision-label;
-    in property <string> message;
-    in property <bool> can-apply;
-    in property <string> apply-label: "Use this model";
-    in property <bool> can-search;       // llama.cpp: "Search this PC" for builds and .gguf models
-    in property <bool> searching;
-    in property <[string]> builds;       // the builds the search found (none: no Build row)
+export global PickerData {
+    in-out property <[string]> engines;
+    in-out property <int> engine-index;
+    in-out property <bool> engine-enabled: true;   // the engine changes only while it is off (or asks first)
+    in-out property <string> source;
+    in-out property <[PickRow]> rows;
+    in-out property <int> chosen: -1;
+    in-out property <[string]> ctx-labels;
+    in-out property <int> ctx-index;               // two-way: a refused entry is put back from Rust
+    in-out property <bool> vision-possible;
+    in-out property <bool> vision-on;
+    in-out property <string> vision-label;
+    in-out property <string> message;
+    in-out property <bool> can-apply;
+    in-out property <string> apply-label: "Use this model";
+    in-out property <bool> can-search;             // "Search this PC" for launchers, builds and .gguf models
+    in-out property <bool> searching;
+    in-out property <[string]> builds;             // the builds the search found (none: no Build row)
     in-out property <int> build-index;
     callback search();
     callback build-chosen(int);
@@ -63,136 +39,175 @@ export component PickerWindow inherits Window {
     callback vision-toggled(bool);
     callback apply();
     callback close-window();
+}
 
+export component PickerPanel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.radius-block;
+    border-width: 1px;
+    border-color: Theme.border;
+    // a click inside the panel stays in it (the scrim behind closes it)
+    TouchArea { }
     VerticalLayout {
-        padding: 16px;
+        padding: Theme.pad-block;
         spacing: 10px;
-        Text { text: "Engine"; color: Theme.muted; font-size: Theme.fs-label; }
-        Rectangle {
-            background: Theme.surface;
-            border-radius: 9px;
-            height: 36px;
-            HorizontalLayout {
-                padding: 4px;
-                spacing: 4px;
-                for e[i] in root.engines: Segment {
-                    label: e;
-                    on: i == root.engine-index;
-                    enabled: root.engine-enabled;
-                    clicked => { root.pick-engine(i); }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Switch model";
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Rectangle {
+                width: Theme.hit;
+                height: Theme.hit;
+                border-radius: 6px;
+                background: close-ta.pressed ? Theme.press : close-ta.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Close";
+                accessible-action-default => { PickerData.close-window(); }
+                Text {
+                    text: Theme.i-close;
+                    font-family: Theme.icon-font;
+                    font-size: 11px;
+                    color: close-ta.has-hover ? Theme.text : Theme.muted;
                 }
+                close-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { PickerData.close-window(); }
+                }
+            }
+        }
+        SegmentBar {
+            for e[i] in PickerData.engines: Segment {
+                horizontal-stretch: 1;
+                label: e;
+                on: i == PickerData.engine-index;
+                enabled: PickerData.engine-enabled;
+                clicked => { PickerData.pick-engine(i); }
             }
         }
         HorizontalLayout {
             spacing: 10px;
             Text {
-                text: root.source;
+                text: PickerData.source;
                 color: Theme.muted;
                 font-size: Theme.fs-label;
                 overflow: elide;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
-            if root.can-search: Text {
-                text: root.searching ? "Searching…" : "Search this PC";
-                color: root.searching ? Theme.muted : st.has-hover ? Theme.accent : Theme.accent;
-                font-size: Theme.fs-label;
-                vertical-alignment: center;
-                st := TouchArea {
-                    enabled: !root.searching;
-                    mouse-cursor: self.enabled ? pointer : default;
-                    clicked => { root.search(); }
-                }
+            if PickerData.can-search: Link {
+                text: PickerData.searching ? "Searching…" : "Search this PC";
+                enabled: !PickerData.searching;
+                clicked => { PickerData.search(); }
             }
         }
-        if root.builds.length > 0: HorizontalLayout {
-            spacing: 10px;
-            Text { text: "Build"; color: Theme.text-2; vertical-alignment: center; horizontal-stretch: 1; }
+        if PickerData.builds.length > 0: LabelRow {
+            label: "Build";
             ComboBox {
-                width: 300px;
-                model: root.builds;
-                current-index <=> root.build-index;
-                selected => { root.build-chosen(self.current-index); }
+                width: 190px;
+                model: PickerData.builds;
+                current-index <=> PickerData.build-index;
+                selected => { PickerData.build-chosen(self.current-index); }
             }
         }
+        // the models: rows with lines between them, the chosen one filled
         Rectangle {
-            background: Theme.surface;
-            border-radius: Theme.radius-block;
-            min-height: 140px;
             vertical-stretch: 1;
+            min-height: 120px;
+            border-width: 1px;
+            border-color: Theme.divider;
+            border-radius: Theme.radius-button;
+            clip: true;
+            if PickerData.rows.length == 0: Text {
+                text: PickerData.searching ? "Looking…" : "No models here yet";
+                color: Theme.muted;
+                font-size: Theme.fs-label;
+            }
             ScrollView {
                 VerticalLayout {
-                    padding: 6px;
                     alignment: start;
-                    for row[i] in root.rows: Rectangle {
-                        height: 30px;
-                        border-radius: 6px;
-                        background: i == root.chosen ? Theme.neutral-fill : rt.has-hover ? Theme.neutral-fill : transparent;
+                    for row[i] in PickerData.rows: Rectangle {
+                        height: 46px;
+                        background: i == PickerData.chosen ? Theme.neutral-fill
+                            : rt.has-hover ? Theme.hover : transparent;
+                        animate background { duration: Theme.fast; easing: Motion.ease; }
+                        accessible-role: list-item;
+                        accessible-label: row.label;
+                        accessible-item-selected: i == PickerData.chosen;
+                        accessible-action-default => { PickerData.choose(i); }
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
                             spacing: 8px;
-                            Text {
-                                text: row.label;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                                overflow: elide;
+                            VerticalLayout {
+                                alignment: center;
                                 horizontal-stretch: 1;
+                                spacing: 1px;
+                                Text {
+                                    text: row.label;
+                                    color: Theme.text;
+                                    font-size: Theme.fs-body;
+                                    font-weight: i == PickerData.chosen ? 600 : 400;
+                                    overflow: elide;
+                                }
+                                if row.detail != "": Text {
+                                    text: row.detail;
+                                    color: Theme.muted;
+                                    font-size: Theme.fs-label;
+                                    overflow: elide;
+                                }
                             }
-                            if row.current: Text {
-                                text: "in use";
-                                color: Theme.accent;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
+                            if row.current: VerticalLayout {
+                                alignment: center;
+                                Badge { label: "in use"; }
                             }
+                        }
+                        if i > 0: Rectangle {
+                            y: 0;
+                            height: 1px;
+                            background: Theme.divider;
                         }
                         rt := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.choose(i); }
+                            clicked => { PickerData.choose(i); }
                         }
                     }
                 }
             }
         }
-        if root.ctx-labels.length > 0: HorizontalLayout {
-            spacing: 10px;
-            Text { text: "Context"; color: Theme.text-2; vertical-alignment: center; horizontal-stretch: 1; }
+        if PickerData.ctx-labels.length > 0: LabelRow {
+            label: "Context";
             ComboBox {
-                width: 220px;
-                model: root.ctx-labels;
-                current-index <=> root.ctx-index;
-                selected => { root.context-chosen(self.current-index); }
+                width: 170px;
+                model: PickerData.ctx-labels;
+                current-index <=> PickerData.ctx-index;
+                selected => { PickerData.context-chosen(self.current-index); }
             }
         }
-        if root.vision-possible: HorizontalLayout {
-            spacing: 10px;
-            Text {
-                text: root.vision-label;
-                color: Theme.text-2;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
-            }
-            Switch {
-                checked: root.vision-on;
-                toggled => { root.vision-toggled(self.checked); }
+        if PickerData.vision-possible: LabelRow {
+            label: PickerData.vision-label;
+            Toggle {
+                checked: PickerData.vision-on;
+                toggled(on) => { PickerData.vision-toggled(on); }
             }
         }
-        if root.message != "": Text {
-            text: root.message;
+        if PickerData.message != "": Text {
+            text: PickerData.message;
             color: Theme.text-2;
+            font-size: Theme.fs-label;
             wrap: word-wrap;
         }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: end;
-            Btn { label: "Close"; clicked => { root.close-window(); } }
-            Btn {
-                label: root.apply-label;
-                primary: true;
-                enabled: root.can-apply;
-                clicked => { root.apply(); }
-            }
+        Button {
+            kind: 0;
+            h: 36px;
+            label: PickerData.apply-label;
+            enabled: PickerData.can-apply;
+            clicked => { PickerData.apply(); }
         }
     }
 }

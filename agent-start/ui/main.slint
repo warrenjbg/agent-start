@@ -22,10 +22,18 @@ export struct RamRow {
 import { Theme, Motion } from "theme.slint";
 import { Divider, Button, Tick, Bar, Swatch, Pin, Link } from "widgets.slint";
 export { Theme }
-export { ModelsWindow, FileRow } from "models.slint";
-export { PickerWindow, PickRow } from "picker.slint";
-export { SettingsWindow, ChoiceRow } from "settings.slint";
-export { HistoryWindow, HistRow } from "history.slint";
+import { ModelsView, ModelsData, FileRow } from "models.slint";
+import { PickerPanel, PickerData, PickRow } from "picker.slint";
+import { SettingsView, SettingsData, ChoiceRow } from "settings.slint";
+import { HistoryView, HistoryData, HistRow } from "history.slint";
+export { ModelsData, FileRow, PickerData, PickRow, SettingsData, ChoiceRow, HistoryData, HistRow }
+
+// A view fades in when it opens (200 ms; none with Windows' animations off).
+component FadeIn inherits Rectangle {
+    opacity: 0;
+    init => { self.opacity = 1; }
+    animate opacity { duration: Theme.fold; easing: Motion.ease; }
+}
 
 // A stat's label row: label left, its number right, the pin at the far right.
 component StatHead inherits HorizontalLayout {
@@ -356,8 +364,9 @@ export component AppWindow inherits Window {
     title: "Agent Start";
     background: Theme.bg;
     width: Theme.window-width;
-    // the window follows its content: a fold opening grows it, closing shrinks it (one repaint, no flash)
-    height: main.preferred-height;
+    // the window follows its content: a fold opening grows it, closing shrinks it (one repaint, no flash); Models,
+    // History and Settings have a fixed height and scroll; the model switcher needs room for its list
+    height: root.picker-open ? max(main.preferred-height, 600px) : main.preferred-height;
     default-font-family: Theme.font;
     default-font-size: Theme.fs-body;
 
@@ -433,11 +442,13 @@ export component AppWindow inherits Window {
     callback sweep-skip();
     callback sweep-cancel();
 
-    // ---- the views: 0 Overview, 1 Models, 2 History, 3 Settings
+    // ---- the views: 0 Overview, 1 Models, 2 History, 3 Settings (main.rs decides: leaving Models may wait)
     in-out property <int> view;
-    callback open-models();
-    callback open-settings();
-    callback open-history();
+    callback navigate(int);
+    // the model switcher, a panel over Overview
+    in-out property <bool> picker-open;
+    changed view => { root.layout-changed(); }
+    changed picker-open => { root.layout-changed(); }
 
     // the window grew (or may have): main.rs keeps it on the screen
     callback layout-changed();
@@ -447,7 +458,10 @@ export component AppWindow inherits Window {
 
     main := VerticalLayout {
         spacing: 0px;
-        VerticalLayout {
+        if root.view == 1: FadeIn { height: 560px; ModelsView { } }
+        if root.view == 2: FadeIn { height: 560px; HistoryView { } }
+        if root.view == 3: FadeIn { height: 560px; SettingsView { } }
+        if root.view == 0: FadeIn { VerticalLayout {
             padding: Theme.pad-window;
             padding-bottom: 4px;
             spacing: 0px;
@@ -823,16 +837,30 @@ export component AppWindow inherits Window {
             }
         }
 
+        }
+
         // ---- the bottom bar
         Divider { background: Theme.border; }
         HorizontalLayout {
             height: Theme.nav-height;
             padding-left: 8px;
             padding-right: 8px;
-            NavItem { icon: Theme.i-home; label: "Overview"; on: root.view == 0; clicked => { root.view = 0; } }
-            NavItem { icon: Theme.i-models; label: "Models"; on: root.view == 1; clicked => { root.open-models(); } }
-            NavItem { icon: Theme.i-history; label: "History"; on: root.view == 2; clicked => { root.open-history(); } }
-            NavItem { icon: Theme.i-settings; label: "Settings"; on: root.view == 3; clicked => { root.open-settings(); } }
+            NavItem { icon: Theme.i-home; label: "Overview"; on: root.view == 0; clicked => { root.navigate(0); } }
+            NavItem { icon: Theme.i-models; label: "Models"; on: root.view == 1; clicked => { root.navigate(1); } }
+            NavItem { icon: Theme.i-history; label: "History"; on: root.view == 2; clicked => { root.navigate(2); } }
+            NavItem { icon: Theme.i-settings; label: "Settings"; on: root.view == 3; clicked => { root.navigate(3); } }
+        }
+    }
+
+    // ---- the model switcher over everything: a click beside it closes it
+    if root.picker-open: Rectangle {
+        background: Theme.bg.with-alpha(0.72);
+        TouchArea { clicked => { PickerData.close-window(); } }
+        PickerPanel {
+            x: 10px;
+            y: 10px;
+            width: parent.width - 20px;
+            height: parent.height - 20px;
         }
     }
 }
