@@ -164,8 +164,10 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     let w = ui.global::<ModelsData>();
     let row = |n: &str, s: &str, note: &str, sel: bool, ch: bool| FileRow {
         name: n.into(), size: s.into(), note: note.into(), selectable: sel, chosen: ch,
+        usable: sel && note.is_empty() && !n.starts_with("mmproj"),
     };
-    w.set_header("llama-models · 3 models · 24.9 GB".into());
+    w.set_title("llama-models".into());
+    w.set_facts("3 models · 24.9 GB · 212 GB free".into());
     w.set_folder(r"C:\…\Downloads\llama-models".into());
     w.set_free("212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(vec![
@@ -176,6 +178,9 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_can_delete(true);
     w.set_can_use(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-{t}.bmp")));
+    // the pointer over the second row: its delete and Use show; then over refresh: its tooltip
+    hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-hover-{t}.bmp")));
+    hover_shot(win, &ui, (REFRESH_X, 30.0), &dir.join(format!("models-refresh-tip-{t}.bmp")));
     // the delete question, in place
     w.set_question("Delete gemma-3-12b-it-Q4_K_M.gguf (6.8 GB) for good? It does not go to the Recycle Bin.".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-delete-{t}.bmp")));
@@ -190,7 +195,8 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     ])));
     w.set_can_download(false);
     w.set_downloading(true);
-    w.set_dl_status("1.2 of 2.5 GB · 48% · 41 MB/s · about 32 s left".into());
+    w.set_dl_status("1.2 of 2.5 GB · 41 MB/s · less than a minute left".into());
+    w.set_dl_frac(0.48);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-download-{t}.bmp")));
     // two files ticked: one after the other
     w.set_hf_rows(ModelRc::new(VecModel::from(vec![
@@ -199,7 +205,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         row("gemma-3-4b-it-Q8_0.gguf", "4.1 GB", "", false, false),
     ])));
     w.set_download_label("Download 2 files".into());
-    w.set_dl_status("File 1 of 2: gemma-3-4b-it-Q4_K_M.gguf \u{b7} 1.2 of 2.5 GB \u{b7} 48% \u{b7} 41 MB/s".into());
+    w.set_dl_status("File 1 of 2: gemma-3-4b-it-Q4_K_M.gguf \u{b7} 1.2 of 2.5 GB \u{b7} 41 MB/s".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-batch-{t}.bmp")));
     // a cancelled download kept its part: it can be discarded
     w.set_downloading(false);
@@ -207,26 +213,47 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_download_label("Download".into());
     w.set_can_discard(true);
     w.set_dl_status("Cancelled \u{b7} 1.2 GB kept to resume".into());
+    w.set_dl_frac(-1.0);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-discard-{t}.bmp")));
     w.set_can_discard(false);
     // Strata's launchers
     w.set_page(0);
     w.set_strata(true);
-    w.set_header("Strata · 3 launchers".into());
+    w.set_title("Strata".into());
+    w.set_facts("3 launchers".into());
     w.set_rows(ModelRc::new(VecModel::from(vec![
         row("Qwen3-235B", "run-qwen.bat", "in use", true, false),
         row("GLM-4.5-Air", "run-glm.bat", "", true, true),
         row("gpt-oss-120b", "run-oss.bat", "", true, false),
     ])));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-{t}.bmp")));
+    hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-strata-hover-{t}.bmp")));
     // empty
     w.set_strata(false);
-    w.set_header("llama-models · 0 models · 0.0 GB".into());
+    w.set_title("llama-models".into());
+    w.set_facts("0 models · 0.0 GB · 212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
     w.set_hint("No .gguf files in this folder yet · Download one".into());
     w.set_can_delete(false);
     w.set_can_use(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-empty-{t}.bmp")));
+}
+
+/// Where the Models pictures point (logical px): the second row of the list, the refresh button.
+const ROW2_Y: f32 = 118.0;
+const REFRESH_X: f32 = 216.0;
+
+/// The window with the pointer resting at `at` (hover only, nothing pressed), drawn, then the pointer gone.
+fn hover_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), path: &std::path::Path) {
+    use slint::platform::WindowEvent;
+    let (w, h) = (330u32, 900u32);
+    win.set_size(slint::PhysicalSize::new(w, h));
+    ui.show().unwrap();
+    win.dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(at.0, at.1) });
+    frame(win, w, h, path);
+    win.dispatch_event(WindowEvent::PointerExited);
+    slint::platform::update_timers_and_animations();
+    ui.hide().unwrap();
 }
 
 fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {

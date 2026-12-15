@@ -422,6 +422,7 @@ fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow
             note: note.trim_start_matches("· ").into(),
             selectable,
             chosen,
+            usable: false,
         })
         .collect();
     ModelRc::new(VecModel::from(v))
@@ -491,6 +492,9 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     let (items, cur) = picker_ctl::tray_list(&cfg_path);
     let serving = ctl.ui == Ui::Serving;
     let v = c.view();
+    // a row's Use: the tray's "Switch model" would take this key now (not the current one, not while busy)
+    let menu = tray_models::TrayModels::new(items.clone(), cur.clone(), switch_enabled(ctl));
+    let usable = |key: Option<&String>| key.is_some_and(|k| menu.pick(Some(k)).is_ok());
     if strata {
         // Strata's launchers, in the same rows: the name, then the launcher; the configured one marked
         let chosen = w.get_strata_key();
@@ -505,10 +509,12 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
                     note: if current { if serving { "in use" } else { "current" } } else { "" }.into(),
                     selectable: true,
                     chosen: !chosen.is_empty() && key.as_str() == chosen.as_str(),
+                    usable: usable(Some(key)),
                 }
             })
             .collect();
-        w.set_header(format!("Strata · {} launcher{}", rows.len(), if rows.len() == 1 { "" } else { "s" }).into());
+        w.set_title("Strata".into());
+        w.set_facts(format!("{} launcher{}", rows.len(), if rows.len() == 1 { "" } else { "s" }).into());
         w.set_rows(ModelRc::new(VecModel::from(rows)));
         w.set_hint("No launchers found · choose one in Settings › Engine".into());
         w.set_can_delete(false);
@@ -519,8 +525,10 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
             .file_name()
             .map_or_else(|| v.folder.clone(), |f| f.to_string_lossy().into_owned());
         let n = v.rows.len();
-        w.set_header(
-            format!("{folder_name} · {n} model{} · {}", if n == 1 { "" } else { "s" },
+        w.set_title(folder_name.into());
+        let free = if v.free.is_empty() { String::new() } else { format!(" · {}", v.free) };
+        w.set_facts(
+            format!("{n} model{} · {}{free}", if n == 1 { "" } else { "s" },
                     gb(Some(v.total_bytes as f64 / (1024.0 * 1024.0)), 1))
                 .into(),
         );
@@ -534,8 +542,9 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
                     Some(f) => format!("{size} · {f}"),
                     None => size.clone(),
                 };
+                let key = model_key_for(name, &items);
                 FileRow { name: name.into(), size: second.into(), note: badge.into(), selectable: *selectable,
-                          chosen: *chosen }
+                          chosen: *chosen, usable: usable(key.as_ref()) }
             })
             .collect();
         w.set_rows(ModelRc::new(VecModel::from(rows)));
@@ -554,6 +563,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     w.set_can_discard(v.can_discard);
     w.set_downloading(v.downloading);
     w.set_dl_status(v.dl_status.into());
+    w.set_dl_frac(v.dl_frac);
     w.set_dl_tone(v.dl_tone);
 }
 

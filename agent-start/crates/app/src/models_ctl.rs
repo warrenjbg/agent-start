@@ -85,6 +85,8 @@ pub struct View {
     pub downloading: bool,
     pub dl_status: String,
     pub dl_tone: i32,
+    /// how far the file downloads, for the bar (0..1; -1: no bar)
+    pub dl_frac: f32,
     /// "Download" / "Download 3 files"; the selected file has a partial download this app kept (discardable)
     pub download_label: String,
     pub can_discard: bool,
@@ -111,6 +113,7 @@ pub struct ModelsCtl {
     stop: Arc<AtomicBool>,
     dl_status: String,
     dl_tone: i32,
+    dl_frac: f32,
     /// the running download's progress (rate and time left) and the clock it is measured on
     progress: DownloadProgress,
     t0: Instant,
@@ -176,7 +179,7 @@ impl ModelsCtl {
             flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx, listing: None, hf_picked: Vec::new(), batch: Vec::new(),
             batch_total: 0, part_bytes: 0, ua: String::new(),
             listing_busy: false, downloading: false, stop: Arc::new(AtomicBool::new(false)), dl_status: String::new(),
-            dl_tone: 0, progress: DownloadProgress::default(), t0: Instant::now(), free: None,
+            dl_tone: 0, dl_frac: -1.0, progress: DownloadProgress::default(), t0: Instant::now(), free: None,
         };
         me.flow.refresh();
         me.read_free();
@@ -319,6 +322,7 @@ impl ModelsCtl {
     fn say(&mut self, text: &str, t: i32) {
         self.dl_status = text.to_string();
         self.dl_tone = t;
+        self.dl_frac = -1.0; // a plain line: no bar (the progress sets its own after)
         self.dirty.set(true);
     }
 
@@ -343,7 +347,8 @@ impl ModelsCtl {
                 }
                 HfMsg::Progress(d, t) => {
                     self.progress.update(self.t0.elapsed().as_secs_f64(), d as i64, t as i64);
-                    let text = self.progress.text();
+                    // under the bar: the figures without the share (the bar shows it)
+                    let text = self.progress.bar_text();
                     if !text.is_empty() {
                         let name = self.batch_total.checked_sub(self.batch.len() + 1)
                             .and_then(|k| self.hf_picked.get(k))
@@ -351,6 +356,7 @@ impl ModelsCtl {
                             .map(|f| f.name.clone()).unwrap_or_default();
                         let pre = self.batch_prefix(&name);
                         self.say(&format!("{pre}{text}"), 0);
+                        self.dl_frac = self.progress.frac().map_or(-1.0, |f| f as f32);
                     }
                 }
                 HfMsg::Free(n) => {
@@ -424,6 +430,7 @@ impl ModelsCtl {
             downloading: self.downloading,
             dl_status: self.dl_status.clone(),
             dl_tone: self.dl_tone,
+            dl_frac: self.dl_frac,
         }
     }
 
