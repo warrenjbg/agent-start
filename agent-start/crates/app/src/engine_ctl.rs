@@ -258,7 +258,19 @@ pub struct EngineCtl {
     pub model: Option<String>,
     pub engine_mb: f64,
     pub name: String,
-    busy_at: Option<Instant>,
+    /// the busy question (a stop asked for while a reply runs), open in the window: what the stop is for
+    pub busy_ask: Option<StopAct>,
+    /// "when it's done": the stop waiting for the model to be idle, and since when it is idle
+    pub stop_pending: Option<StopAct>,
+    pending_idle_since: Option<Instant>,
+    /// the running stop is that waiting stop: refused as busy, it waits again instead of asking
+    pending_retry: bool,
+    /// the agent runs a tool between two requests (tool name, since), and how the running request looked
+    tool_wait: Option<(String, Instant)>,
+    req_end: Option<agent_start_core::metrics_store::RequestEnd>,
+    was_busy: bool,
+    /// the app exits once the running stop (or cancelled start) has finished
+    exit_pending: bool,
     tx: Sender<Ev>,
     rx: Receiver<Ev>,
     /// clicks on this run's toasts (their buttons, or the toast itself), from Windows' threads
@@ -412,7 +424,14 @@ impl EngineCtl {
             model: None,
             engine_mb: 0.0,
             name,
-            busy_at: None,
+            busy_ask: None,
+            stop_pending: None,
+            pending_idle_since: None,
+            pending_retry: false,
+            tool_wait: None,
+            req_end: None,
+            was_busy: false,
+            exit_pending: false,
             tx,
             rx,
             toast_tx,
@@ -868,18 +887,11 @@ impl EngineCtl {
                 }
             }
             Ui::Serving => {
-                let Some(m) = self.mgr.clone() else { return Err("No engine is set up".into()) };
-                let tx = self.tx.clone();
-                if !m.stop_endpoint(Box::new(move |r| {
-                    let _ = tx.send(Ev::Stopped(r));
-                }), false)
-                {
-                    return Err(format!("{} could not be turned off now", self.name));
+                if self.mgr.is_none() {
+                    return Err("No engine is set up".into());
                 }
-                self.pending_switch = Some((write, label.clone()));
-                self.ui = Ui::Stopping;
-                self.note = Some(format!("Switching to {label}…"));
-                Ok(())
+                // a running reply asks first (when it's done / now / keep running)
+                self.request_stop(StopAct::Switch(write, label))
             }
             _ => Err(format!("{} is starting or stopping · try again in a moment", self.name)),
         }
@@ -900,18 +912,10 @@ impl EngineCtl {
             if self.pending_switch.is_some() || self.pending_engine.is_some() {
                 return Err(format!("Wait until {} has finished", self.name));
             }
-            let Some(m) = self.mgr.clone() else { return Err("No engine is set up".into()) };
-            let tx = self.tx.clone();
-            if !m.stop_endpoint(Box::new(move |r| {
-                let _ = tx.send(Ev::Stopped(r));
-            }), false)
-            {
-                return Err(format!("{} could not be turned off now", self.name));
+            if self.mgr.is_none() {
+                return Err("No engine is set up".into());
             }
-            self.pending_engine = Some((write, name.to_string()));
-            self.ui = Ui::Stopping;
-            self.note = Some(format!("Turning {} off · then switching to {name}…", self.name));
-            return Ok(());
+            return self.request_stop(StopAct::Engine(write, name.to_string()));
         }
         if self.ui != Ui::Idle {
             return Err(format!("Wait until {} has finished", self.name));
@@ -1044,7 +1048,8 @@ impl EngineCtl {
         self.ui == Ui::Idle
     }
 
-    /// Turn on / Turn off. A stop the engine refused as busy is forced by a second click within 30 s.
+    /// Turn on / Turn off. While a reply runs, Turn off asks first (busy_ask); while a stop waits for the reply to
+    /// finish, the button is "Stop now" / "Switch now": that stop, forced.
     pub fn toggle(&mut self) {
         if self.update_installing.get() {
             self.note = Some(INSTALLING_NOTE.into());
@@ -1066,16 +1071,24 @@ impl EngineCtl {
                 self.note = None;
                 self.reopen();
             }
-            Ui::Starting(_) | Ui::Serving => {
-                let force = self.busy_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+            Ui::Serving => {
+                if let Some(act) = self.stop_pending.take() {
+                    self.pending_idle_since = None;
+                    if !self.execute(act, true) {
+                        self.note = Some(format!("{} could not be turned off now", self.name));
+                    }
+                } else if let Err(e) = self.request_stop(StopAct::Off) {
+                    self.note = Some(e);
+                }
+            }
+            Ui::Starting(_) => {
                 let tx = self.tx.clone();
                 if m.stop_endpoint(Box::new(move |r| {
                     let _ = tx.send(Ev::Stopped(r));
-                }), force)
+                }), false)
                 {
                     self.ui = Ui::Stopping;
                     self.note = None;
-                    self.busy_at = None;
                 }
             }
             Ui::Stopping => {}
@@ -1182,9 +1195,11 @@ impl EngineCtl {
                     }
                     self.usage_step(epoch, sample.as_ref());
                     self.fit_step(epoch);
-                    // then a stop waiting for a game / memory, and the idle auto-off (both only through the normal,
-                    // safe Turn off)
+                    self.track_request_end(sample.as_ref().and_then(|s| s.last_end.as_ref()));
+                    // then a stop waiting for a game / memory or for the reply to finish, and the idle auto-off (all
+                    // only through the normal, safe Turn off)
                     self.check_game_stop();
+                    self.check_pending_stop();
                     self.idle_check(sample.as_ref());
                 }
                 Ev::FitPre(token, fits) => {
@@ -1207,6 +1222,7 @@ impl EngineCtl {
                 }
                 Ev::Stopped(r) => {
                     let stop_game = self.last_stop_game.take();
+                    let was_pending = std::mem::take(&mut self.pending_retry);
                     let cancel_game = self.watch.take_cancel_game();
                     if r.released || r.cancelled_start && r.ok {
                         // stopped (or a load cancelled) for a game / an app: offer the turn-on once it closes
@@ -1251,24 +1267,26 @@ impl EngineCtl {
                         self.ui = Ui::Serving;
                         self.game_stop = stop_game;
                         self.game_idle_since = (!self.polled).then(Instant::now);
-                    } else if r.error.as_deref() == Some("busy") && self.pending_engine.take().is_some() {
-                        self.clear_stop_toast();
-                        self.skip_reopen_once = false;
-                        self.ui = Ui::Serving;
-                        self.note =
-                            Some("A reply is running · the engine was not switched; try again when it ends".into());
-                    } else if r.error.as_deref() == Some("busy") && self.pending_switch.take().is_some() {
-                        self.clear_stop_toast();
-                        self.skip_reopen_once = false;
-                        self.ui = Ui::Serving;
-                        self.note =
-                            Some("A reply is running · the model was not switched; try again when it ends".into());
                     } else if r.error.as_deref() == Some("busy") {
+                        // a reply arrived just as the stop ran: nothing was switched or written. A stop that waited
+                        // for the reply waits again; any other asks (when it's done / now / keep running)
                         self.clear_stop_toast();
                         self.skip_reopen_once = false;
                         self.ui = Ui::Serving;
-                        self.busy_at = Some(Instant::now());
-                        self.note = Some("A reply is running · click Turn off again to stop anyway".into());
+                        self.note = None;
+                        let act = if let Some((w, n)) = self.pending_engine.take() {
+                            StopAct::Engine(w, n)
+                        } else if let Some((w, l)) = self.pending_switch.take() {
+                            StopAct::Switch(w, l)
+                        } else {
+                            StopAct::Off
+                        };
+                        if was_pending {
+                            (self.stop_pending, self.pending_idle_since) = (Some(act), None);
+                        } else {
+                            self.busy_ask = Some(act);
+                            self.show_window_req = true;
+                        }
                     } else {
                         self.clear_stop_toast();
                         self.skip_reopen_once = false;
@@ -1295,7 +1313,9 @@ impl EngineCtl {
                             self.loaded = status.loaded;
                             self.engine_mb = engine_mb.unwrap_or(0.0);
                             if !self.polled {
-                                self.check_game_stop(); // no polls: a busy game stop is retried from here
+                                // no polls: a busy game stop, or a stop waiting for the reply, is retried from here
+                                self.check_game_stop();
+                                self.check_pending_stop();
                             }
                             self.alias_check();
                         }
@@ -1350,6 +1370,9 @@ impl EngineCtl {
         }
         if self.ui != Ui::Serving {
             self.game_stop = None; // a game stop belongs to the serving run it was asked in
+        }
+        if !matches!(self.ui, Ui::Serving | Ui::Stopping) {
+            self.clear_busy_state(); // the busy question and a waiting stop belong to the run too
         }
         self.with_watch(|w, h| {
             w.arm(h);
@@ -1496,6 +1519,8 @@ impl EngineCtl {
         }
         let Some((title, reason)) = self.game_stop.take() else { return };
         self.game_idle_since = None;
+        // the game's stop replaces a stop waiting for the reply and the busy question (a waiting switch is dropped)
+        (self.stop_pending, self.busy_ask, self.pending_idle_since) = (None, None, None);
         let Some(m) = self.mgr.clone() else { return };
         let name = self.name.clone();
         let what = if reason == "memory" { "needed the memory" } else { "started" };
@@ -1908,6 +1933,9 @@ fn load(path: &Path) -> Result<serde_json::Value, String> {
     }
     config_store::load_config(path).map(|c| c.to_serde()).map_err(|e| format!("Settings unreadable: {e:?}"))
 }
+
+mod flow;
+pub use flow::{Busy, StopAct};
 
 #[cfg(test)]
 mod tests;

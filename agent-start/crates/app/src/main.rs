@@ -1475,6 +1475,31 @@ impl Readd {
     }
 }
 
+/// A question asked in place under the engine block (the busy engine, the exit).
+struct Ask {
+    title: String,
+    line: String,
+    note: String,
+    a: String,
+    b: String,
+    b_danger: bool,
+    c: String,
+}
+
+fn show_ask(ui: &AppWindow, ask: Option<Ask>) {
+    let a = ask.unwrap_or(Ask {
+        title: String::new(), line: String::new(), note: String::new(), a: String::new(), b: String::new(),
+        b_danger: false, c: String::new(),
+    });
+    ui.set_ask_title(a.title.into());
+    ui.set_ask_line(a.line.into());
+    ui.set_ask_note(a.note.into());
+    ui.set_ask_a(a.a.into());
+    ui.set_ask_b(a.b.into());
+    ui.set_ask_b_danger(a.b_danger);
+    ui.set_ask_c(a.c.into());
+}
+
 /// A model picked in the tray's "Switch model": checked against the list as it is now, then the picker's switch
 /// path (off: saved; serving: a safe stop, then the new model starts). A refusal goes to the window's note.
 fn tray_model_pick(ctl: &Rc<RefCell<EngineCtl>>, now: &tray_models::TrayModels, key: &str) {
@@ -1703,6 +1728,21 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_toggle_engine({
         let toggle = toggle.clone();
         move || toggle()
+    });
+    ui.on_ask_chosen({
+        let ctl = ctl.clone();
+        move |i| {
+            let mut c = ctl.borrow_mut();
+            c.busy_decide(match i {
+                0 => engine_ctl::Busy::WhenDone,
+                1 => engine_ctl::Busy::Now,
+                _ => engine_ctl::Busy::Keep,
+            });
+        }
+    });
+    ui.on_pending_cancel({
+        let ctl = ctl.clone();
+        move || ctl.borrow_mut().cancel_pending_stop()
     });
 
     // the views: Models, History and Settings fill the same window (made on first open, kept), the model switcher
@@ -2028,6 +2068,28 @@ fn main() -> Result<(), slint::PlatformError> {
                 None => ui.set_ctx_shown(false),
             }
             ui.set_busy(matches!(c.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing));
+            // a stop waiting for the reply: its line, and the button stops now
+            let pending = c.pending_texts();
+            ui.set_pending_line(pending.as_ref().map(|p| p.0.clone()).unwrap_or_default().into());
+            ui.set_main_label(pending.map(|p| p.1).unwrap_or_default().into());
+            // the busy question, in place (busy_dialog.py)
+            let ask = c.busy_ask.as_ref().map(|act| {
+                let (verb, what) = match act {
+                    engine_ctl::StopAct::Off => ("Turn off", String::new()),
+                    engine_ctl::StopAct::Switch(_, label) => ("Switch", format!(" to {}", short(&model_title(label), 30))),
+                    engine_ctl::StopAct::Engine(_, n) => ("Switch", format!(" to {n}")),
+                };
+                Ask {
+                    title: format!("{name} is busy"),
+                    line: c.busy_line(),
+                    note: format!("Stopping now cuts this reply off. {verb}{what} after it finishes instead?"),
+                    a: format!("{verb} when it's done"),
+                    b: format!("{verb} now"),
+                    b_danger: true,
+                    c: "Keep running".into(),
+                }
+            });
+            show_ask(&ui, ask);
             // the sweep list (open while the user chooses)
             match &c.sweep {
                 Some(sw) => {

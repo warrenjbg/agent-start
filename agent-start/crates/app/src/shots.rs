@@ -456,6 +456,32 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     )));
     ui.set_ram_open(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-ram-{t}.bmp")));
+    ui.set_ram_open(false);
+    // Turn off while a reply runs: the busy question, in place (busy_dialog.py)
+    ui.set_status_detail("· 312 tokens · 41.2 tok/s".into());
+    ui.set_state_title("Generating".into());
+    ask(&ui, ["Strata is busy", "Writing a reply · 312 tokens · 41 tok/s",
+              "Stopping now cuts this reply off. Turn off after it finishes instead?", "Turn off when it's done",
+              "Turn off now", "Keep running"], true);
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-busy-{t}.bmp")));
+    // "when it's done": the line with its Cancel, and the button stops now
+    ask(&ui, ["", "", "", "", "", ""], false);
+    ui.set_pending_line("Turns off after this reply".into());
+    ui.set_main_label("Stop now".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-pending-{t}.bmp")));
+    ui.set_pending_line("".into());
+    ui.set_main_label("".into());
+}
+
+/// A question in place: title, activity line, note, and the three answers.
+fn ask(ui: &AppWindow, t: [&str; 6], danger: bool) {
+    ui.set_ask_title(t[0].into());
+    ui.set_ask_line(t[1].into());
+    ui.set_ask_note(t[2].into());
+    ui.set_ask_a(t[3].into());
+    ui.set_ask_b(t[4].into());
+    ui.set_ask_b_danger(danger);
+    ui.set_ask_c(t[5].into());
 }
 
 #[test]

@@ -390,6 +390,23 @@ export component AppWindow inherits Window {
     callback update-decline-clicked();
     callback toggle-engine();
     callback open-picker();
+    // a question asked in place (the busy engine, the exit): a title (empty: none), the model's activity, a note, and
+    // up to three answers - the first in the accent, the second in danger words when ask-b-danger, the third quiet
+    in property <string> ask-title;
+    in property <string> ask-line;
+    in property <string> ask-note;
+    in property <string> ask-a;
+    in property <string> ask-b;
+    in property <bool> ask-b-danger;
+    in property <string> ask-c;
+    callback ask-chosen(int);
+    // a stop waiting for the reply to finish: "Turns off after this reply" and its Cancel
+    in property <string> pending-line;
+    callback pending-cancel();
+    // the main button's words when they are not Turn on / Turn off / Cancel ("Stop now", "Choose launcher"); while
+    // stopping it reads a greyed "Stopping…" and does nothing
+    in property <string> main-label;
+    in property <bool> stopping;
 
     // ---- the stats
     in property <string> mem-number;
@@ -455,6 +472,7 @@ export component AppWindow inherits Window {
     changed expanded => { root.layout-changed(); }
     changed ram-open => { root.layout-changed(); }
     changed sweep-open => { root.layout-changed(); }
+    changed ask-title => { root.layout-changed(); }
 
     main := VerticalLayout {
         spacing: 0px;
@@ -553,8 +571,10 @@ export component AppWindow inherits Window {
                     Button {
                         h: Theme.button-height;
                         kind: root.busy || root.serving ? 1 : 0;
-                        label: root.busy ? "Cancel" : root.serving ? "Turn off" : "Turn on";
-                        icon: root.busy ? "" : Theme.i-power;
+                        enabled: !root.stopping;
+                        label: root.stopping ? "Stopping…" : root.main-label != "" ? root.main-label
+                            : root.busy ? "Cancel" : root.serving ? "Turn off" : "Turn on";
+                        icon: root.busy || root.stopping || (root.main-label != "" && !root.serving) ? "" : Theme.i-power;
                         icon-color: root.serving ? Theme.danger : Theme.on-accent;
                         clicked => { root.toggle-engine(); }
                     }
@@ -562,10 +582,26 @@ export component AppWindow inherits Window {
             }
 
             // ---- one line each, under the block: the full message, a warning, the update
-            if root.message != "" || root.warning != "" || root.update-note != "": VerticalLayout {
+            if root.message != "" || root.warning != "" || root.update-note != "" || root.pending-line != "": VerticalLayout {
                 padding-top: 10px;
                 padding-bottom: 2px;
                 spacing: 6px;
+                if root.pending-line != "": HorizontalLayout {
+                    spacing: 6px;
+                    alignment: center;
+                    Text {
+                        text: root.pending-line + " ·";
+                        color: Theme.text-2;
+                        font-size: Theme.fs-label;
+                        vertical-alignment: center;
+                    }
+                    Link {
+                        text: "Cancel";
+                        font-weight: 600;
+                        color: Theme.text;
+                        clicked => { root.pending-cancel(); }
+                    }
+                }
                 if root.message != "": Text {
                     text: root.message;
                     color: root.message-is-error ? Theme.danger : Theme.text-2;
@@ -600,6 +636,54 @@ export component AppWindow inherits Window {
                     if root.update-asking: Link {
                         text: "Not now";
                         clicked => { root.update-decline-clicked(); }
+                    }
+                }
+            }
+
+            // ---- a question in place: what to do about a busy engine, or about the engine before exit
+            if root.ask-title != "": Section {
+                line: false;
+                padding-top: 10px;
+                Text {
+                    text: root.ask-title;
+                    color: Theme.text;
+                    font-size: Theme.fs-body;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                if root.ask-line != "": Text {
+                    text: root.ask-line;
+                    color: Theme.text-2;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                }
+                if root.ask-note != "": Text {
+                    text: root.ask-note;
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 8px; }
+                Button {
+                    kind: 0;
+                    h: 36px;
+                    label: root.ask-a;
+                    clicked => { root.ask-chosen(0); }
+                }
+                Rectangle { height: 8px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.ask-b != "": Button {
+                        horizontal-stretch: 1;
+                        kind: root.ask-b-danger ? 3 : 1;
+                        label: root.ask-b;
+                        clicked => { root.ask-chosen(1); }
+                    }
+                    if root.ask-c != "": Button {
+                        horizontal-stretch: 1;
+                        kind: 2;
+                        label: root.ask-c;
+                        clicked => { root.ask-chosen(2); }
                     }
                 }
             }

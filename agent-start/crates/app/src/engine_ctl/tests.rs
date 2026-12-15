@@ -24,7 +24,8 @@ use agent_start_system::sweep::CloseResult;
 use agent_start_system::toasts::OnAction;
 use serde_json::{Value, json};
 
-use super::{ConfigWrite, EngineCtl, Ev, INSTALLING_NOTE, Pc, Supervisor, Ui};
+use super::{Busy, ConfigWrite, EngineCtl, Ev, INSTALLING_NOTE, Pc, StopAct, Supervisor, Ui};
+use agent_start_core::metrics_store::RequestEnd;
 use crate::watchers::{WatchEv, WatchProbe, Watchers};
 
 const SRV: &str = r"C:\llama\llama-server.exe";
@@ -735,15 +736,102 @@ fn nothing_turns_the_engine_on_or_off_once_the_update_installer_has_started() {
 }
 
 #[test]
-fn a_busy_stop_is_forced_only_by_a_second_click() {
+fn a_stop_refused_as_busy_asks_and_only_now_forces() {
+    // changed on purpose (busy_dialog.py parity): a refused stop asks "when it's done / now / keep running"
+    // instead of "click Turn off again"
     let (mut c, pc, _h) = ctl(None);
     serve(&mut c, &pc);
     c.toggle();
     pc.sup().fire_stopped(busy());
     pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
-    assert!(c.note.as_deref().unwrap_or_default().contains("click Turn off again"), "{:?}", c.note);
+    assert!(c.busy_ask.as_ref().is_some_and(StopAct::is_off), "the question is open");
+    assert!(c.show_window_req, "the question needs the window");
+    c.busy_decide(Busy::Keep);
+    assert!(c.busy_ask.is_none());
+    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false], "keep running stops nothing");
     c.toggle();
-    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false, true], "the second click forces");
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "asked again", |c| c.busy_ask.is_some());
+    c.busy_decide(Busy::Now);
+    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false, false, true], "only Now forces");
+    assert_eq!(c.ui, Ui::Stopping);
+}
+
+/// One metrics poll of this run: the model generating (with a tool call when `tool`), or idle; `end` is how the last
+/// request ended.
+fn poll(c: &mut EngineCtl, state: &str, tool: Option<&str>, end: Option<RequestEnd>) {
+    use agent_start_core::metrics_store::{LiveSample, MetricsSample};
+    let live = LiveSample {
+        state: Some(state.into()),
+        generated: (state == "generating").then_some(312.0),
+        in_tool_call: tool.is_some(),
+        tool: tool.map(String::from),
+        phase: tool.map(|_| "writing a tool call".into()),
+        ..Default::default()
+    };
+    let sample = MetricsSample { live: Some(live), last_end: end, ..Default::default() };
+    let epoch = c.epoch.load(Ordering::SeqCst);
+    c.tx.send(Ev::Metrics { epoch, sample: Some(sample) }).unwrap();
+    c.drain();
+}
+
+#[test]
+fn turn_off_while_a_reply_runs_asks_and_when_done_waits_for_the_model_to_be_idle() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.polled = true; // the metrics worker runs (the tests drive its polls)
+    poll(&mut c, "generating", None, None);
+    c.toggle();
+    assert_eq!(pc.sup().stop_count(), 0, "a running reply is not cut off by Turn off");
+    assert!(c.busy_ask.is_some());
+    assert!(c.busy_line().starts_with("Writing a reply · 312 tokens"), "{}", c.busy_line());
+    c.busy_decide(Busy::WhenDone);
+    assert_eq!(c.pending_texts().map(|p| p.1), Some("Stop now"));
+    poll(&mut c, "generating", None, None);
+    poll(&mut c, "idle", None, None);
+    assert_eq!(pc.sup().stop_count(), 0, "idle, but not for the grace time yet");
+    c.pending_idle_since = Some(Instant::now() - Duration::from_secs(60));
+    poll(&mut c, "generating", None, None);
+    assert_eq!(pc.sup().stop_count(), 0, "a new reply keeps it waiting");
+    poll(&mut c, "idle", None, None);
+    c.pending_idle_since = Some(Instant::now() - Duration::from_secs(60));
+    poll(&mut c, "idle", None, None);
+    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false], "the normal, unforced stop");
+    let toast = pc.sup().next_toast.lock().unwrap().clone().unwrap_or_default();
+    assert!(toast.1.contains("after the reply finished"), "{toast:?}");
+    // a reply slipped in just then: it waits again, without asking
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    assert!(c.busy_ask.is_none() && c.stop_pending.is_some(), "waits again");
+    // Stop now: that stop, forced
+    c.toggle();
+    assert_eq!(pc.sup().stops.lock().unwrap().clone(), vec![false, true]);
+}
+
+#[test]
+fn an_agent_between_tool_calls_counts_as_busy_and_cancel_keeps_the_engine() {
+    let (mut c, pc, _h) = ctl(None);
+    serve(&mut c, &pc);
+    c.polled = true;
+    poll(&mut c, "generating", Some("web_search"), None);
+    poll(&mut c, "idle", None, Some(RequestEnd { tool_call: true, tool: None }));
+    assert_eq!(c.tool_running(), Some("web_search"), "the sampled tool name");
+    c.toggle();
+    assert!(c.busy_ask.is_some(), "the agent comes back with the tool's result");
+    assert_eq!(c.busy_line(), "Agent is running web_search");
+    c.busy_decide(Busy::WhenDone);
+    assert!(c.pending_texts().is_some_and(|p| p.0.contains("the agent's reply")));
+    c.pending_idle_since = Some(Instant::now() - Duration::from_secs(60));
+    poll(&mut c, "idle", None, None);
+    assert_eq!(pc.sup().stop_count(), 0, "not while the agent runs its tool");
+    c.cancel_pending_stop();
+    assert!(c.stop_pending.is_none() && c.pending_texts().is_none());
+    // the answer came back, and ended the turn: idle now
+    poll(&mut c, "generating", None, None);
+    poll(&mut c, "idle", None, Some(RequestEnd::default()));
+    assert!(c.tool_running().is_none());
+    c.toggle();
+    assert_eq!(pc.sup().stop_count(), 1, "idle: Turn off stops at once");
 }
 
 #[test]
@@ -775,10 +863,16 @@ fn a_switch_refused_by_a_running_reply_keeps_the_old_model() {
     c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
     pc.sup().fire_stopped(busy());
     pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
-    assert!(c.note.as_deref().unwrap_or_default().contains("not switched"), "{:?}", c.note);
+    // changed on purpose: the refused switch asks (when it's done / now / keep running) instead of a note
+    assert!(matches!(c.busy_ask, Some(StopAct::Switch(..))), "the switch is asked about");
     assert_eq!(saved_model(&h), MODEL_A, "nothing written");
     assert_eq!(pc.builds(), 1);
     assert!(c.pending_switch.is_none(), "the switch is not carried into a later stop");
+    c.busy_decide(Busy::Keep);
+    c.toggle();
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_eq!(saved_model(&h), MODEL_A, "a later Turn off switches nothing");
 }
 
 #[test]
@@ -969,7 +1063,7 @@ fn an_engine_switch_refused_by_a_running_reply_keeps_the_engine() {
     c.switch_engine(to_strata, "Strata").unwrap();
     pc.sup().fire_stopped(busy());
     pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
-    assert!(c.note.as_deref().unwrap_or_default().contains("engine was not switched"), "{:?}", c.note);
+    assert!(matches!(c.busy_ask, Some(StopAct::Engine(..))), "asked about (changed on purpose: was a note)");
     let v: Value = serde_json::from_slice(&std::fs::read(h.join("config.json")).unwrap()).unwrap();
     assert_eq!(v["backend"], "llama_cpp");
     assert!(c.pending_engine.is_none(), "not carried into a later stop");

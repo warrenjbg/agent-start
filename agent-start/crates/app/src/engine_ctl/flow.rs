@@ -1,0 +1,244 @@
+//! The safe stop while the model is busy (busy_dialog.py + main.request_stop / _stop_pending): Turn off, a model
+//! switch or an engine switch asked for while a reply runs (or an agent runs a tool between two requests) asks first,
+//! in the window, "when it's done / now / keep running". "When it's done" waits for the model to be idle for the
+//! engine's grace time (the game stop's rule), then runs the normal, unforced stop; a reply that starts meanwhile
+//! keeps it waiting. Nothing here ends a process: every stop is the supervisor's stop_endpoint.
+
+use std::time::Instant;
+
+use agent_start_core::metrics_store::RequestEnd;
+
+use super::{ConfigWrite, EngineCtl, Ev, GAME_STOP_RETRY_S, IDLE_GRACE_S, Ui};
+
+/// main.TOOL_WAIT_S: after a request that ended in a tool call the agent comes back with the tool's result; after
+/// this long without it, it is not coming (config.json "tool_wait_s" overrides).
+const TOOL_WAIT_S: f64 = 600.0;
+
+/// What a stop is for: Turn off, a model switch (the change and its label), an engine switch (the change, the name).
+#[derive(Clone)]
+pub enum StopAct {
+    Off,
+    Switch(ConfigWrite, String),
+    Engine(ConfigWrite, String),
+}
+
+impl StopAct {
+    pub fn is_off(&self) -> bool {
+        matches!(self, StopAct::Off)
+    }
+}
+
+/// The busy question's answers (busy_dialog.DECISIONS).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Busy {
+    WhenDone,
+    Now,
+    Keep,
+}
+
+/// One line for what the model is doing (busy_dialog.describe).
+pub fn describe(act: Option<&agent_start_core::metrics_store::Activity>, tool: Option<&str>, name: &str) -> String {
+    if let Some(tool) = tool.filter(|_| act.is_none()) {
+        return format!("Agent is running {}", agent_start_core::text_util::short(tool, 24));
+    }
+    let Some(act) = act else { return format!("{name} is working on a request.") };
+    let queued = if act.queued > 0 { format!(" · {} more waiting", act.queued) } else { String::new() };
+    let n = |v: f64| agent_start_core::text_util::thousands(v.round() as i64);
+    match act.kind {
+        "reading" => match (act.frac, act.total) {
+            (Some(f), Some(t)) if t > 0.0 => format!("Reading a prompt · {:.0}% of {} tokens{queued}", 100.0 * f, n(t)),
+            _ => format!("Reading a prompt{queued}"),
+        },
+        "generating" => {
+            let mut parts = vec!["Writing a reply".to_string()];
+            if let Some(t) = act.tokens {
+                parts.push(format!("{} tokens", n(t)));
+            }
+            if let Some(r) = act.rate.filter(|r| *r > 0.0) {
+                parts.push(format!("{r:.0} tok/s"));
+            }
+            parts.join(" · ") + &queued
+        }
+        _ => format!("{} request{} waiting", act.queued, if act.queued == 1 { "" } else { "s" }),
+    }
+}
+
+impl EngineCtl {
+    /// What makes stopping now cut something off: a running request, or an agent between tool calls. Only while
+    /// the polls answer (main.request_stop: unknown is not asked about) and only while serving.
+    pub fn busy_now(&self) -> bool {
+        self.ui == Ui::Serving
+            && self.polled
+            && self.metrics_fails == 0
+            && (self.metrics.activity().is_some() || self.tool_wait.is_some())
+    }
+
+    /// The busy question's activity line (it follows the model while the question is open).
+    pub fn busy_line(&self) -> String {
+        let act = self.metrics.activity();
+        describe(act.as_ref(), self.tool_wait.as_ref().map(|t| t.0.as_str()), &self.name)
+    }
+
+    /// "Agent running <tool>": the agent's tool between two requests (the model itself is idle).
+    pub fn tool_running(&self) -> Option<&str> {
+        self.tool_wait.as_ref().filter(|_| self.metrics.activity().is_none()).map(|t| t.0.as_str())
+    }
+
+    /// Turn off / a switch while serving: straight away when the model is idle, else the question.
+    pub(super) fn request_stop(&mut self, act: StopAct) -> Result<(), String> {
+        if self.busy_now() {
+            self.busy_ask = Some(act);
+            self.show_window_req = true;
+            return Ok(());
+        }
+        if self.execute(act, false) { Ok(()) } else { Err(format!("{} could not be turned off now", self.name)) }
+    }
+
+    /// The stop itself (main._execute): the supervisor's stop, the switch kept for when it has stopped.
+    pub(super) fn execute(&mut self, act: StopAct, force: bool) -> bool {
+        let Some(m) = self.mgr.clone() else { return false };
+        let tx = self.tx.clone();
+        if !m.stop_endpoint(
+            Box::new(move |r| {
+                let _ = tx.send(Ev::Stopped(r));
+            }),
+            force,
+        ) {
+            return false;
+        }
+        (self.busy_ask, self.stop_pending, self.pending_idle_since) = (None, None, None);
+        self.note = match act {
+            StopAct::Off => None,
+            StopAct::Switch(write, label) => {
+                let n = format!("Switching to {label}…");
+                self.pending_switch = Some((write, label));
+                Some(n)
+            }
+            StopAct::Engine(write, name) => {
+                let n = format!("Turning {} off · then switching to {name}…", self.name);
+                self.pending_engine = Some((write, name));
+                Some(n)
+            }
+        };
+        self.ui = Ui::Stopping;
+        true
+    }
+
+    /// The busy question's answer. Now: the forced stop; when it's done: wait for the model to be idle; keep
+    /// running: nothing (an exit waiting on this stop is dropped too).
+    pub fn busy_decide(&mut self, d: Busy) {
+        let Some(act) = self.busy_ask.take() else { return };
+        if self.ui != Ui::Serving {
+            return; // it stopped meanwhile
+        }
+        match d {
+            Busy::Now => {
+                if !self.execute(act, true) {
+                    self.note = Some(format!("{} could not be turned off now", self.name));
+                }
+            }
+            Busy::WhenDone => {
+                self.stop_pending = Some(act);
+                self.pending_idle_since = None;
+            }
+            Busy::Keep => self.exit_pending = false,
+        }
+    }
+
+    /// "Cancel" on the pending line: the engine keeps running.
+    pub fn cancel_pending_stop(&mut self) {
+        if self.stop_pending.take().is_some() {
+            self.pending_idle_since = None;
+            self.exit_pending = false;
+        }
+    }
+
+    /// The pending line and the main button while a stop waits: ("Turns off after this reply · ", "Stop now").
+    pub fn pending_texts(&self) -> Option<(String, &'static str)> {
+        let act = self.stop_pending.as_ref().filter(|_| self.ui == Ui::Serving)?;
+        let what = if act.is_off() { "Turns off" } else { "Switches model" };
+        let whose = if self.tool_running().is_some() { "the agent's reply" } else { "this reply" };
+        Some((format!("{what} after {whose}"), if act.is_off() { "Stop now" } else { "Switch now" }))
+    }
+
+    /// Every poll while a stop waits (main._check_pending_stop): run it once the model has been idle for the
+    /// engine's grace time; without polls (no idle signal) it is tried every GAME_STOP_RETRY_S. A game stop wins.
+    pub(super) fn check_pending_stop(&mut self) {
+        if self.stop_pending.is_none() || self.ui != Ui::Serving || self.game_stop.is_some() {
+            return;
+        }
+        if !self.polled {
+            if self.pending_idle_since.is_none_or(|t| t.elapsed().as_secs_f64() >= GAME_STOP_RETRY_S) {
+                self.pending_idle_since = Some(Instant::now());
+                self.run_pending();
+            }
+            return;
+        }
+        if self.metrics_fails > 0 {
+            return; // unknown is not idle
+        }
+        if self.metrics.activity().is_some() || self.tool_wait.is_some() {
+            self.pending_idle_since = None; // busy (again), or the agent runs a tool: keep waiting
+            return;
+        }
+        let grace = self.mgr.as_ref().map_or(IDLE_GRACE_S, |m| m.engine().idle_grace_s().unwrap_or(IDLE_GRACE_S));
+        match self.pending_idle_since {
+            None => self.pending_idle_since = Some(Instant::now()),
+            Some(t) if t.elapsed().as_secs_f64() >= grace => self.run_pending(),
+            Some(_) => {}
+        }
+    }
+
+    /// The waiting stop, unforced: a reply that slipped in makes the engine refuse it, and it waits again.
+    fn run_pending(&mut self) {
+        let Some(act) = self.stop_pending.take() else { return };
+        if self.update_installing.get() {
+            return; // the installer runs and the app exits in a moment
+        }
+        let off = act.is_off();
+        if off && let Some(m) = &self.mgr {
+            // the toast says why it stopped now (the window may be hidden in the tray)
+            m.set_next_toast(&format!("{} turned off", self.name), "Turned off after the reply finished · freed {freed}.");
+        }
+        self.pending_retry = true;
+        if !self.execute(act.clone(), false) {
+            self.pending_retry = false;
+            self.clear_stop_toast();
+            self.stop_pending = Some(act);
+        }
+    }
+
+    /// How the last request ended (main._track_request_end): one that ended in a tool call means the agent sends
+    /// another once its tool ran, so the model is not done yet.
+    pub(super) fn track_request_end(&mut self, last_end: Option<&RequestEnd>) {
+        if let Some(act) = self.metrics.activity() {
+            if act.kind == "reading" {
+                self.req_end = None; // a new request: the previous one's sample says nothing about it
+            } else if act.kind == "generating" && (act.phase.is_some() || act.tool_call) {
+                self.req_end = Some(RequestEnd { tool_call: act.tool_call, tool: act.tool.clone() });
+            }
+            self.was_busy = true;
+            return;
+        }
+        if last_end.is_some() || self.was_busy {
+            let end = last_end.cloned().or_else(|| self.req_end.clone()).unwrap_or_default();
+            self.tool_wait = if end.tool_call {
+                let sampled = self.req_end.as_ref().filter(|s| s.tool_call).and_then(|s| s.tool.clone());
+                Some((end.tool.or(sampled).unwrap_or_else(|| "a tool".into()), Instant::now()))
+            } else {
+                None
+            };
+            (self.req_end, self.was_busy) = (None, false);
+        }
+        let wait = self.cfg.get("tool_wait_s").and_then(serde_json::Value::as_f64).filter(|w| *w > 0.0);
+        if self.tool_wait.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f64() > wait.unwrap_or(TOOL_WAIT_S)) {
+            self.tool_wait = None; // the agent never came back
+        }
+    }
+
+    /// Not serving any more: nothing of the busy question, a waiting stop or an agent's tool outlives the run.
+    pub(super) fn clear_busy_state(&mut self) {
+        (self.busy_ask, self.stop_pending, self.pending_idle_since) = (None, None, None);
+        (self.tool_wait, self.req_end, self.was_busy) = (None, None, false);
+    }
+}
