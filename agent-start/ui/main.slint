@@ -155,7 +155,8 @@ component MemorySection inherits Section {
     in property <string> number;
     in property <float> engine;
     in property <float> apps;
-    in property <[Seg]> segs;               // the coloured slices (empty: the engine / apps bar)
+    in property <[Seg]> segs;               // folded: engine / apps / free only (empty: the engine / apps bar)
+    in property <[Seg]> segs-open;          // open: every app in its own colour, as the list under it names them
     in property <string> legend-engine;     // empty: the engine is off (no segment, no entry)
     in property <string> legend-apps;
     in property <string> legend-free;
@@ -194,7 +195,7 @@ component MemorySection inherits Section {
     Rectangle { height: 6px; }
     Rectangle {
         height: Theme.bar-height;
-        if root.segs.length > 0: SegBar { width: parent.width; segs: root.segs; }
+        if root.segs.length > 0: SegBar { width: parent.width; segs: root.ram-open ? root.segs-open : root.segs; }
         if root.segs.length == 0: Bar {
             width: parent.width;
             a: root.engine;
@@ -217,14 +218,7 @@ component MemorySection inherits Section {
         spacing: 12px;
         alignment: start;
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
-        // the apps are several colours in the bar: their total without a swatch
-        if root.segs.length > 0: Text {
-            text: root.legend-apps;
-            color: Theme.muted;
-            font-size: Theme.fs-label;
-            vertical-alignment: center;
-        }
-        if root.segs.length == 0: Swatch { color: Theme.apps; label: root.legend-apps; }
+        Swatch { color: Theme.apps; label: root.legend-apps; }
         Swatch { outlined: true; label: root.legend-free; }
         // the need: the bar's mark, then its figure
         if root.need-line != "": HorizontalLayout {
@@ -247,7 +241,11 @@ component MemorySection inherits Section {
 component VramSection inherits Section {
     in property <string> number;
     in property <float> frac;
-    in property <[Seg]> segs;
+    in property <[Seg]> segs;               // folded: the engine / other / free (empty: one plain bar)
+    in property <[Seg]> segs-open;          // open: each app in its own colour, as the list names them
+    in property <string> legend-engine;     // "Strata 7.6 GB" (empty: no engine on the card)
+    in property <string> legend-other;
+    in property <string> legend-free;
     in property <[SegRow]> rows;
     in property <string> caption;
     in-out property <bool> open;
@@ -275,10 +273,18 @@ component VramSection inherits Section {
         }
     }
     Rectangle { height: 6px; }
-    if root.segs.length > 0: SegBar { segs: root.segs; }
+    if root.segs.length > 0: SegBar { segs: root.open ? root.segs-open : root.segs; }
     if root.segs.length == 0: Bar {
         a: root.frac;
         a-color: root.full ? Theme.warn : Theme.second;
+    }
+    if root.segs.length > 0 && !root.open: HorizontalLayout {
+        padding-top: Theme.legend-gap;
+        spacing: 12px;
+        alignment: start;
+        if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
+        Swatch { color: Theme.apps; label: root.legend-other; }
+        Swatch { outlined: true; label: root.legend-free; }
     }
     if root.full: VerticalLayout {
         padding-top: Theme.legend-gap;
@@ -295,7 +301,8 @@ component ContextSection inherits Section {
     in property <string> number;
     in property <string> note;       // "last request": the figure is not a request running now
     in property <int> tone;          // 0 normal, 1 nearly full (warn), 2 full (danger)
-    in property <[Seg]> segs;        // the window by category (Hermes) or prompt / replies (the engine), then free
+    in property <[Seg]> segs;        // folded: used (Hermes) or prompt / replies (the engine), then free
+    in property <[Seg]> segs-open;   // open: the window by category (Hermes), as the list names them
     in property <[SegRow]> legend;   // collapsed: the biggest one or two slices as swatches
     in property <[SegRow]> rows;     // open: every slice with its tokens and share
     in property <string> header;     // "24% used · 240.8K / 1M"
@@ -332,7 +339,7 @@ component ContextSection inherits Section {
         }
     }
     Rectangle { height: 6px; }
-    SegBar { segs: root.segs; }
+    SegBar { segs: root.open ? root.segs-open : root.segs; }
     if !root.open: VerticalLayout {
         padding-top: Theme.legend-gap;
         HorizontalLayout {
@@ -591,10 +598,15 @@ export component AppWindow inherits Window {
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
     in property <[Seg]> ram-segs;
+    in property <[Seg]> ram-segs-open;
     in-out property <bool> ram-open;
     in property <string> vram-number;
     in property <float> vram-frac;
     in property <[Seg]> vram-segs;
+    in property <[Seg]> vram-segs-open;
+    in property <string> vram-legend-engine;
+    in property <string> vram-legend-other;
+    in property <string> vram-legend-free;
     in property <[SegRow]> vram-rows;
     in property <string> vram-caption;
     in-out property <bool> vram-open;
@@ -603,6 +615,7 @@ export component AppWindow inherits Window {
     in property <string> ctx-note;       // "last request" between requests / after an idle unload
     in property <int> ctx-tone;
     in property <[Seg]> ctx-segs;
+    in property <[Seg]> ctx-segs-open;
     in property <[SegRow]> ctx-legend;
     in property <[SegRow]> ctx-rows;
     in property <string> ctx-header;
@@ -1089,7 +1102,7 @@ export component AppWindow inherits Window {
                 number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                 legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
                 need-tick: root.need-tick; need-line: root.need-line; need-short: root.need-short;
-                segs: root.ram-segs;
+                segs: root.ram-segs; segs-open: root.ram-segs-open;
                 ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                 ram-open <=> root.ram-open;
                 pinned: true;
@@ -1097,7 +1110,9 @@ export component AppWindow inherits Window {
             }
             if root.pin-vram: VramSection {
                 line: root.pin-memory;
-                number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs; rows: root.vram-rows;
+                number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs; segs-open: root.vram-segs-open;
+                legend-engine: root.vram-legend-engine; legend-other: root.vram-legend-other;
+                legend-free: root.vram-legend-free; rows: root.vram-rows;
                 caption: root.vram-caption; open <=> root.vram-open;
                 pinned: true;
                 toggle-pin => { root.toggle-pin("vram"); }
@@ -1105,6 +1120,7 @@ export component AppWindow inherits Window {
             if root.serving && root.ctx-shown && root.pin-context: ContextSection {
                 line: root.pin-memory || root.pin-vram;
                 number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone; segs: root.ctx-segs;
+                segs-open: root.ctx-segs-open;
                 legend: root.ctx-legend;
                 rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source; files: root.ctx-files;
                 open <=> root.ctx-open; files-open <=> root.ctx-files-open;
@@ -1184,20 +1200,24 @@ export component AppWindow inherits Window {
                         number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                         legend-engine: root.legend-engine; legend-apps: root.legend-apps; legend-free: root.legend-free;
                 need-tick: root.need-tick; need-line: root.need-line; need-short: root.need-short;
-                segs: root.ram-segs;
+                segs: root.ram-segs; segs-open: root.ram-segs-open;
                         ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                         ram-open <=> root.ram-open;
                         toggle-pin => { root.toggle-pin("memory"); }
                     }
                     if !root.pin-vram: VramSection {
                         line: !root.pin-memory;
-                        number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs; rows: root.vram-rows;
+                        number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs;
+                        segs-open: root.vram-segs-open;
+                legend-engine: root.vram-legend-engine; legend-other: root.vram-legend-other;
+                legend-free: root.vram-legend-free; rows: root.vram-rows;
                 caption: root.vram-caption; open <=> root.vram-open;
                         toggle-pin => { root.toggle-pin("vram"); }
                     }
                     if root.serving && root.ctx-shown && !root.pin-context: ContextSection {
                         line: !root.pin-memory || !root.pin-vram;
                         number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone; segs: root.ctx-segs;
+                        segs-open: root.ctx-segs-open;
                         legend: root.ctx-legend;
                         rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source; files: root.ctx-files;
                         open <=> root.ctx-open; files-open <=> root.ctx-files-open;
