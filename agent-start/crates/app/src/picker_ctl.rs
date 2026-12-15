@@ -538,6 +538,36 @@ impl PickerCtl {
     }
 }
 
+/// The tray's "Switch model" list: (label, key) per model the picker offers (no search), and the current one's key.
+/// The key is the label without its "  ✓" (picker labels are unique within one list).
+pub fn tray_list(cfg_path: &std::path::Path) -> (Vec<(String, String)>, Option<String>) {
+    let cfg = config_store::load_config(cfg_path).unwrap_or_else(|_| config_store::defaults());
+    tray_items(&list_rows(&cfg).1)
+}
+
+fn tray_key(label: &str) -> String {
+    label.trim_end_matches('✓').trim_end().to_string()
+}
+
+fn tray_items(rows: &[Row]) -> (Vec<(String, String)>, Option<String>) {
+    let items: Vec<(String, String)> = rows.iter().map(|r| (tray_key(&r.label), tray_key(&r.label))).collect();
+    let cur = rows.iter().find(|r| r.current).map(|r| tray_key(&r.label));
+    (items, cur)
+}
+
+/// A tray pick: the config change for the model `key`, chosen as the picker chooses it (its stored context and
+/// vision choice kept). None when the model is no longer listed or already the one configured.
+pub fn tray_write(cfg_path: &std::path::Path, key: &str) -> Option<(ConfigWrite, String)> {
+    let cfg = config_store::load_config(cfg_path).unwrap_or_else(|_| config_store::defaults());
+    tray_write_from(PickerCtl::from_cfg(cfg, &|c| list_rows(c)), key)
+}
+
+fn tray_write_from(mut p: PickerCtl, key: &str) -> Option<(ConfigWrite, String)> {
+    let i = p.rows.iter().position(|r| tray_key(&r.label) == key)?;
+    p.choose(i);
+    p.write()
+}
+
 /// llama.cpp: one row per model. A program without a model yet (set in Settings, or a build the search found)
 /// gets each model's first set-up (`-m <model> --port 9931 --alias <name>`), as Python's not-configured branch
 /// does. `build`: the program chosen among the builds found, in place of the configured one; None keeps it.
@@ -658,6 +688,24 @@ mod tests {
         assert!(cmd.contains(&"--alias".to_string()));
         let table = llama_models::table_of(&c);
         assert!(table.iter().any(|(k, e)| k == r"c:\m\a.gguf" && e.args == ["-c", "8192"]));
+    }
+
+    #[test]
+    fn tray_list_and_pick_go_through_the_picker() {
+        let p = PickerCtl::from_cfg(llama_cfg(), &fake_rows);
+        let (items, cur) = tray_items(&p.rows);
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|(l, k)| !l.contains('✓') && l == k));
+        assert_eq!(cur.as_deref(), Some(items[0].1.as_str()), "the model in use is current");
+        let key = items[1].1.clone();
+        let (write, name) = tray_write_from(PickerCtl::from_cfg(llama_cfg(), &fake_rows), &key).expect("a change");
+        assert_eq!(name, "b");
+        let mut c = llama_cfg();
+        write(&mut c);
+        assert_eq!(&llama_models::launch_cmd(&c)[1..3], ["-m", r"C:\M\b.gguf"]);
+        let same = tray_write_from(PickerCtl::from_cfg(llama_cfg(), &fake_rows), &items[0].1);
+        assert!(same.is_none(), "the model in use: nothing to write");
+        assert!(tray_write_from(PickerCtl::from_cfg(llama_cfg(), &fake_rows), "gone").is_none());
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod picker_ctl;
 mod settings_ctl;
 #[cfg(test)]
 mod shots;
+mod tray_models;
 mod update_ctl;
 mod watchers;
 
@@ -29,7 +30,7 @@ use agent_start_core::text_util::{ContextLevel, context_level, context_readout, 
 use agent_start_core::vram_sampler::{self, VramSampler};
 use agent_start_system::{Memory, Nvml, ProcessTable, WinMemory, WinProcessTable};
 use slint::{Color, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 slint::include_modules!();
@@ -1102,6 +1103,20 @@ fn open_history(slot: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {
     *slot.borrow_mut() = Some((w, range));
 }
 
+/// A model picked in the tray's "Switch model": checked against the list as it is now, then the picker's switch
+/// path (off: saved; serving: a safe stop, then the new model starts). A refusal goes to the window's note.
+fn tray_model_pick(ctl: &Rc<RefCell<EngineCtl>>, now: &tray_models::TrayModels, key: &str) {
+    if now.pick(Some(key)).is_err() {
+        return; // greyed, current or no longer offered: ignored, as tray.py does
+    }
+    let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
+    let Some((write, label)) = picker_ctl::tray_write(&cfg_path, key) else { return };
+    let mut c = ctl.borrow_mut();
+    if let Err(e) = c.apply_config(write, label) {
+        c.note = Some(e);
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     // one running copy (AgentStart.Singleton, as the Python app and the installer's AppMutex): a second start hands
     // its request over (a fixed event per action, no text) and exits. A review run on a throwaway data folder
@@ -1165,6 +1180,9 @@ fn main() -> Result<(), slint::PlatformError> {
     menu.append_items(&[&open_item, &toggle_item, &PredefinedMenuItem::separator(), &quit_item])
         .expect("tray menu");
     // no icon (Explorer not ready at login, say): the app runs on with its window reachable (_ensure_reachable)
+    // "Switch model" (tray.py's submenu): shown from two models on, rebuilt when the list or the state changes
+    let models_sub = Submenu::new(tray_models::MODELS_TEXT, true);
+    let tray_menu = menu.clone();
     let tray: Option<TrayIcon> = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("Agent Start · Idle")
@@ -1300,12 +1318,17 @@ fn main() -> Result<(), slint::PlatformError> {
         open_picker(&picker, &ctl); // review: the picker without a click
     }
 
+    // the model submenu's rows: menu id -> model key, and what the submenu shows now
+    let tray_pick: Rc<RefCell<std::collections::HashMap<MenuId, String>>> = Rc::default();
+    let tray_state: Rc<RefCell<tray_models::TrayModels>> = Rc::default();
+
     // tray events (polled on the UI thread: the tray lives on it)
     let tray_timer = Timer::default();
     {
         let weak = ui.as_weak();
         let (open_id, toggle_id, quit_id) = (open_item.id().clone(), toggle_item.id().clone(), quit_item.id().clone());
         let toggle = toggle.clone();
+        let (tray_pick, tray_state, ctl_t) = (tray_pick.clone(), tray_state.clone(), ctl.clone());
         tray_timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if ev.id == open_id {
@@ -1316,6 +1339,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     toggle();
                 } else if ev.id == quit_id {
                     let _ = slint::quit_event_loop();
+                } else if let Some(key) = tray_pick.borrow().get(&ev.id).cloned() {
+                    // tray_switch: the window comes forward, then the picker's own switch path
+                    if let Some(ui) = weak.upgrade() {
+                        let _ = ui.show();
+                    }
+                    tray_model_pick(&ctl_t, &tray_state.borrow(), &key);
                 }
             }
             while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
@@ -1504,7 +1533,38 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ctl = ctl.clone();
         let mut last: Option<bool> = None;
+        let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
+        // the model list is read again when config.json changes and at least every LIST_S (new launcher files)
+        let mut list: Option<(Option<std::time::SystemTime>, Instant, Vec<(String, String)>, Option<String>)> = None;
+        let mut sub_shown = false;
         tray_sync.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+            const LIST_S: u64 = 30;
+            let mtime = std::fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+            if list.as_ref().is_none_or(|(m, at, ..)| *m != mtime || at.elapsed().as_secs() >= LIST_S) {
+                let (items, cur) = picker_ctl::tray_list(&cfg_path);
+                list = Some((mtime, Instant::now(), items, cur));
+            }
+            let (_, _, items, cur) = list.as_ref().expect("read above");
+            let enabled = {
+                let c = ctl.borrow();
+                matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !c.update_installing.get()
+            };
+            let want = tray_models::TrayModels::new(items.clone(), cur.clone(), enabled);
+            if *tray_state.borrow() != want {
+                while models_sub.remove_at(0).is_some() {}
+                let mut ids = std::collections::HashMap::new();
+                for (label, key, on, checked) in want.rows() {
+                    let item = CheckMenuItem::new(label.replace('&', "&&"), on, checked, None);
+                    ids.insert(item.id().clone(), key);
+                    let _ = models_sub.append(&item);
+                }
+                if want.shown() != sub_shown {
+                    sub_shown = want.shown();
+                    let _ = if sub_shown { tray_menu.insert(&models_sub, 2) } else { tray_menu.remove(&models_sub) };
+                }
+                *tray_pick.borrow_mut() = ids;
+                *tray_state.borrow_mut() = want;
+            }
             let on = ctl.borrow().ui != Ui::Idle;
             if last != Some(on) {
                 last = Some(on);
