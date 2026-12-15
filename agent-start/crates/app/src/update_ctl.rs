@@ -112,9 +112,11 @@ pub struct UpdateCtl {
     install_text: String,
 }
 
-/// An installed build: Inno Setup put its uninstaller next to the exe. Debug builds never count.
+/// An installed build: Inno Setup put its uninstaller next to the exe. Debug builds never count, and neither does a
+/// run on a throwaway data folder (AGENT_START_HOME): it holds no single-instance mutex, so it must never check,
+/// download or start an installer beside the user's real copy.
 pub fn installed() -> bool {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || std::env::var_os("AGENT_START_HOME").is_some_and(|v| !v.is_empty()) {
         return false;
     }
     std::env::current_exe()

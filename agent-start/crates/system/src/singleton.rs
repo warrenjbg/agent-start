@@ -285,7 +285,7 @@ impl Instance {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::sync::mpsc;

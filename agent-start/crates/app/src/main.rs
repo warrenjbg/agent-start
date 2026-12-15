@@ -1335,6 +1335,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut last_scan_ask: Option<Instant> = None;
         let updates = updates.clone();
         let settings = settings.clone();
+        let models = models.clone();
         move || {
             let Some(ui) = weak.upgrade() else { return };
             // ask for a breakdown scan only while the window is on screen, at most every SCAN_S
@@ -1409,9 +1410,11 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             ui.set_message(message.into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
-            // way and no Browse… dialog waiting for an answer (else the next tick, a second later, tries again)
+            // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the
+            // models window (else the next tick, a second later, tries again)
             let dialog_open = settings.borrow().as_ref().is_some_and(|(_, cc, _)| cc.borrow().browse.is_some());
-            let quiet = matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !dialog_open;
+            let models_busy = models.borrow().as_ref().is_some_and(|(_, mc, _)| mc.borrow().holds_exit());
+            let quiet = matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !dialog_open && !models_busy;
             {
                 let mut u = updates.borrow_mut();
                 ui.set_update_note(u.tick(quiet).into());

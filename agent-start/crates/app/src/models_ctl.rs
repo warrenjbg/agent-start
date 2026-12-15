@@ -124,6 +124,12 @@ impl ModelsCtl {
         self.flow.refresh();
     }
 
+    /// Something here would be cut short by the app exiting for an update: a download, a delete, or the delete
+    /// question waiting for an answer.
+    pub fn holds_exit(&self) -> bool {
+        self.downloading || self.flow.busy() || self.flow.asked().is_some()
+    }
+
     /// A close that waited for a delete may go ahead now.
     pub fn close_pending_done(&mut self) -> bool {
         self.flow.closing() && !self.flow.closed() && self.flow.can_close() && self.flow.close()
