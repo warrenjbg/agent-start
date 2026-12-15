@@ -9,6 +9,7 @@ mod breakdown_view;
 mod engine_ctl;
 mod fit_probe;
 mod fit_read;
+mod hermes_poll;
 mod load_watch;
 mod models_ctl;
 mod panels;
@@ -42,6 +43,8 @@ slint::include_modules!();
 
 /// main_view.METRICS_FAILS_SHOWN: failed polls in a row before the speeds say "Metrics unavailable".
 const METRICS_FAILS_SHOWN: u32 = 3;
+/// state.json: "Show Hermes' context breakdown" (on unless set to false)
+const HERMES_CONTEXT_KEY: &str = "hermes_context";
 /// The speed rows show the last 7 requests.
 const BARS: usize = 7;
 
@@ -247,19 +250,39 @@ struct ContextFigures {
 
 /// The context held (an estimate: the largest recent prompt + reply). Strata reports the prompt and the reply
 /// apart, so it is shown as two segments; llama.cpp reports no context figure at all (no section).
-fn context_figures(c: &EngineCtl) -> Option<ContextFigures> {
+fn context_figures(c: &EngineCtl, hermes: &hermes_poll::HermesCtx) -> Option<ContextFigures> {
     let (used, window) = c.metrics.context_readout().filter(|_| context_visible(Some("ACTIVE"), c.metrics_fails))?;
-    let tone = match context_level(Some(used as f64 / window as f64)) {
+    // Hermes' split by category while the switch is on and its last answer is fresh; else the engine's own
+    // figures, labelled as such (with why Hermes' split is missing)
+    let shared = hermes.shared.lock().unwrap();
+    let view = match shared.fresh(Instant::now()).filter(|_| hermes.on) {
+        Some(h) => {
+            let mut v = breakdowns::context_from_hermes(h);
+            if shared.replying {
+                v.source = "Hermes · as of last reply".into(); // the line is narrow
+            }
+            v
+        }
+        None => {
+            let split = c.metrics.context_split().map(|(p, r)| (p as f64, r as f64));
+            let why = if hermes.on { shared.why.words() } else { "" };
+            breakdowns::context_from_engine(used as f64, window as f64, split, why)
+        }
+    };
+    // the figure and its tone follow the bar: Hermes' window when its split is shown
+    let (used, window) = if view.from_hermes {
+        let free = view.bar.slices.last().map_or(0.0, |s| s.value);
+        ((view.bar.total - free).max(0.0) as i64, view.bar.total as i64)
+    } else {
+        (used, window)
+    };
+    let tone = match context_level(Some(used as f64 / window.max(1) as f64)) {
         ContextLevel::Amber => 1,
         ContextLevel::Red => 2,
         ContextLevel::Normal => 0,
     };
     let tok = |n: i64| fmt_tokens(Some(n as f64));
     let number = format!("{} of {}", tok(used), tok(window));
-    // Hermes' split by category needs a client this app does not have yet (see breakdowns::parse_hermes): the
-    // engine's own figures, labelled as such
-    let split = c.metrics.context_split().map(|(p, r)| (p as f64, r as f64));
-    let view = breakdowns::context_from_engine(used as f64, window as f64, split, "");
     Some(ContextFigures { number, tone, view })
 }
 
@@ -901,6 +924,8 @@ struct AppHooks {
     tray_on: Rc<Cell<bool>>,
     set_tray: Rc<dyn Fn(bool)>,
     open_history: Rc<dyn Fn()>,
+    /// "Show Hermes' context breakdown" (state.json hermes_context, on by default) and its reader
+    hermes: Rc<RefCell<hermes_poll::HermesCtx>>,
 }
 
 /// The update line's link and Settings' install button: Install (refused, with a note, while the engine starts or
@@ -1009,6 +1034,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     );
     w.set_alias_supported(b.alias_supported);
     w.set_hermes_default(ctl.hermes_default.pref);
+    w.set_hermes_context(hooks.hermes.borrow().on);
     w.set_alias(b.alias);
     let found = agent_start_core::hermes_alias::find_hermes(
         &std::env::vars().collect::<Vec<_>>(),
@@ -1250,6 +1276,16 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
         let (hooks, rd) = (hooks.clone(), redraw.clone());
         w.on_tray_toggled(move |on| {
             (hooks.set_tray)(on);
+            rd();
+        });
+    }
+    {
+        let (hooks, rd) = (hooks.clone(), redraw.clone());
+        w.on_hermes_context_toggled(move |on| {
+            hooks.hermes.borrow_mut().set_on(on);
+            let state = agent_start_system::engine_sys::data_dir().join("state.json");
+            let v = agent_start_core::pyjson::PyValue::Bool(on);
+            let _ = agent_start_core::config_store::save_state(&state, &[(HERMES_CONTEXT_KEY, v)]);
             rd();
         });
     }
@@ -1816,6 +1852,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
     let engine_vram: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
     let ram_tx = start_ram_worker(ram_scan.clone(), ctl.borrow().pids.clone(), engine_vram.clone());
+    // Hermes' context breakdown (the switch in Settings, on by default): its worker starts at the first read
+    let hermes = Rc::new(RefCell::new(hermes_poll::HermesCtx::new(
+        agent_start_core::config_store::load_state(&agent_start_system::engine_sys::data_dir().join("state.json"))
+            .get(HERMES_CONTEXT_KEY)
+            != Some(&agent_start_core::pyjson::PyValue::Bool(false)),
+        Box::new(|| Box::new(agent_start_system::hermes_link::WinHermesLink::new())),
+    )));
     start_vram_worker(ui.as_weak(), ctl.borrow().energy_j.clone(), ctl.borrow().vram_now.clone());
 
     // tray icon + menu
@@ -2044,6 +2087,7 @@ fn main() -> Result<(), slint::PlatformError> {
         updates: updates.clone(),
         tray_on: tray_on.clone(),
         set_tray,
+        hermes: hermes.clone(),
         open_history: {
             let nav_cell = nav_cell.clone();
             Rc::new(move || {
@@ -2257,6 +2301,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 && agent_start_system::singleton::own_window("Agent Start")
                     .is_some_and(agent_start_system::singleton::is_foreground);
             c.drain();
+            {
+                // Hermes' split: read while the window is on screen and the engine serves, at most every POLL_S, not
+                // while a reply is read or written (its transcript moves; each read would rebuild Hermes' prompt)
+                let shown = ui.window().is_visible() && !ui.window().is_minimized();
+                let replying = c.metrics.activity().is_some_and(|a| matches!(a.kind, "reading" | "generating"));
+                hermes.borrow_mut().tick(Instant::now(), shown, c.ui == Ui::Serving, replying);
+            }
             if ui.window().is_visible() && !ui.window().is_minimized() {
                 c.request_preview(); // while off: what Turn on would close (read-only, at most every 15 s)
             }
@@ -2420,13 +2471,13 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_state_title(title.into());
             ui.set_state_tone(tone);
             {
-                let ctx = context_figures(&c).map(|f| f.number);
+                let ctx = context_figures(&c, &hermes.borrow()).map(|f| f.number);
                 let (toggle, enabled) = tray_toggle(&c);
                 *tray_look_t.borrow_mut() = TrayLook { tone, tip: tray_tip(title, &detail, ctx.as_deref()), toggle, enabled };
             }
             ui.set_status_detail(detail.into());
             ui.set_serving(c.ui == Ui::Serving);
-            match context_figures(&c) {
+            match context_figures(&c, &hermes.borrow()) {
                 Some(f) => {
                     ui.set_ctx_shown(true);
                     ui.set_ctx_number(f.number.into());

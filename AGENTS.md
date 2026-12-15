@@ -99,6 +99,8 @@ concerns in their Rust homes: a file whose name is on the list is protected in e
 | `agent-start/crates/*/folder_flow.rs` | decides which file is handed to the model files delete, and when |
 | `agent-start/crates/*/hermes_alias.rs` | decides what is written to Hermes' configuration |
 | `agent-start/crates/system/src/hermes.rs` | the one place that runs hermes.exe |
+| `agent-start/crates/system/src/hermes_link.rs` | holds a Hermes ticket and talks to Hermes' gateway |
+| `agent-start/crates/*/hermes_ctx.rs` | decides what is sent to Hermes' gateway and judges the ticket |
 | `agent-start/crates/*/fit_check.rs` | decides whether a GPU-fit tool may run, and with what arguments |
 | `agent-start/crates/system/src/fit_run.rs` | runs the GPU-fit tool |
 | `agent-start/crates/*/strata_trust.rs` | decides whether a Strata install nobody picked may be offered |
