@@ -29,11 +29,17 @@ pub enum Start {
     Exit,
 }
 
-/// The mutex and the events, held for the life of the process (closed by Windows at exit).
+/// The mutex and the events, held for the life of the process (closed by Windows at exit). An update lets go of
+/// the mutex just before it starts the installer ([`Instance::release_singleton`]: Setup's AppMutex check must not
+/// see this copy) and takes it back when the installer did not start ([`Instance::acquire_singleton`]). The events
+/// stay open throughout, as in Python.
 pub struct Instance {
-    #[allow(dead_code)]
     mutex: isize,
     events: Vec<(Action, isize)>,
+    /// the mutex's name (for taking it back)
+    name: String,
+    /// the mutex was held and let go by release_singleton (only then does acquire_singleton create it again)
+    released: bool,
 }
 
 /// True when a copy holds the mutex (opened for SYNCHRONIZE only and closed again).
@@ -84,7 +90,7 @@ pub fn start(names: &Names, action: Option<Action>, tray: bool) -> Start {
                 }
                 return Start::Exit;
             }
-            Err(_) => return Start::First(Instance { mutex: 0, events: Vec::new() }), // no mutex: run as before
+            Err(_) => return Start::First(Instance::new(0, Vec::new(), names)), // no mutex: run as before
         };
         if err == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(m);
@@ -119,7 +125,7 @@ pub fn start(names: &Names, action: Option<Action>, tray: bool) -> Start {
                 Some((*a, h.0 as isize))
             })
             .collect();
-        Start::First(Instance { mutex: m.0 as isize, events })
+        Start::First(Instance::new(m.0 as isize, events, names))
     }
 }
 
@@ -196,10 +202,56 @@ pub fn running(_names: &Names) -> bool {
 
 #[cfg(not(windows))]
 pub fn start(_names: &Names, _action: Option<Action>, _tray: bool) -> Start {
-    Start::First(Instance { mutex: 0, events: Vec::new() })
+    Start::First(Instance::new(0, Vec::new(), _names))
 }
 
 impl Instance {
+    fn new(mutex: isize, events: Vec<(Action, isize)>, names: &Names) -> Instance {
+        Instance { mutex, events, name: names.mutex.clone(), released: false }
+    }
+
+    /// Close the mutex handle (main.py _release_singleton): the installer's AppMutex check must not see this copy;
+    /// it waits for our pid instead. The events stay open. A copy that never held the mutex does nothing.
+    pub fn release_singleton(&mut self) {
+        let m = std::mem::take(&mut self.mutex);
+        if m == 0 {
+            return;
+        }
+        self.released = true;
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::{CloseHandle, HANDLE};
+            // SAFETY: the mutex handle start() created and kept; taken out of self above, so closed once
+            unsafe {
+                let _ = CloseHandle(HANDLE(m as *mut _));
+            }
+        }
+    }
+
+    /// Take the mutex back after release_singleton (main.py _acquire_singleton: the installer did not start, so
+    /// this copy runs on and is the single instance again). Only after a real release: a copy that never held the
+    /// mutex (a review run, a failed create) does not create it here.
+    pub fn acquire_singleton(&mut self) {
+        if self.mutex != 0 || !self.released {
+            return;
+        }
+        self.released = false;
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::CreateMutexW;
+            use windows::core::HSTRING;
+            // SAFETY: a plain create by name; the handle is kept in self until release or exit
+            if let Ok(m) = unsafe { CreateMutexW(None, false, &HSTRING::from(self.name.as_str())) } {
+                self.mutex = m.0 as isize;
+            }
+        }
+    }
+
+    /// The mutex is held by this copy.
+    pub fn holds_mutex(&self) -> bool {
+        self.mutex != 0
+    }
+
     /// A thread that waits on the events and hands each one set to `on` (which must not block). Runs for the life
     /// of the process.
     pub fn watch(&self, on: impl Fn(Action) + Send + 'static) {
@@ -266,5 +318,49 @@ mod tests {
         // a second autostart (--tray) tells nothing
         assert!(matches!(start(&n, None, true), Start::Exit));
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn an_update_lets_go_of_the_mutex_and_takes_it_back() {
+        let n = names("release");
+        let Start::First(mut inst) = start(&n, None, false) else { panic!("the first start keeps running") };
+        assert!(inst.holds_mutex() && running(&n));
+        let (tx, rx) = mpsc::channel();
+        inst.watch(move |a| {
+            let _ = tx.send(a);
+        });
+        inst.release_singleton();
+        assert!(!inst.holds_mutex());
+        assert!(!running(&n), "released: the installer's AppMutex check no longer sees this copy");
+        inst.release_singleton(); // twice: nothing more to close
+        // the events stay open: a start in this window finds no mutex, so it would be a first copy itself; the
+        // running copy still hears an event set by name
+        {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+            use windows::core::HSTRING;
+            let ev = &n.events.iter().find(|(a, _)| *a == Action::Show).unwrap().1;
+            // SAFETY: an event of this test's own names, closed at once
+            unsafe {
+                let e = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(ev.as_str())).expect("event kept");
+                let _ = SetEvent(e);
+                let _ = CloseHandle(e);
+            }
+        }
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Action::Show));
+        inst.acquire_singleton();
+        assert!(inst.holds_mutex() && running(&n), "the installer did not start: the single instance again");
+        assert!(matches!(start(&n, None, true), Start::Exit), "a second start sees it again");
+        inst.acquire_singleton(); // held: nothing more
+        assert!(inst.holds_mutex());
+    }
+
+    #[test]
+    fn a_copy_that_never_held_the_mutex_does_not_create_it() {
+        let n = names("never");
+        let mut inst = Instance::new(0, Vec::new(), &n);
+        inst.release_singleton();
+        inst.acquire_singleton();
+        assert!(!inst.holds_mutex() && !running(&n));
     }
 }
