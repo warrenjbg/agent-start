@@ -8,7 +8,7 @@
 export struct SweepRow {
     name: string,
     ram: string,         // "1.2 GB"
-    vram: string,        // "VRAM 0.3 GB" (empty under 0.1 GB)
+    vram: string,        // the Video column: "0.3 GB", "–" under 0.1 GB
     checked: bool,
     unsaved: bool,       // ticked and has windows: the force-close line under it
 }
@@ -958,6 +958,36 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
                 Rectangle { height: 6px; }
+                // the columns' names over the figures (right-aligned, the rows' widths)
+                HorizontalLayout {
+                    padding-left: 30px;
+                    padding-right: 6px;
+                    spacing: 10px;
+                    height: 20px;
+                    Text {
+                        text: "App";
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "RAM";
+                        width: 52px;
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Video";
+                        width: 52px;
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
                 for row[i] in root.sweep-rows: Rectangle {
                     height: row.unsaved ? 50px : 34px;
                     border-radius: 6px;
@@ -981,25 +1011,27 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
                             }
-                            if row.vram != "": Text {
-                                text: row.vram;
-                                color: Theme.muted;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                            }
                             Text {
                                 text: row.ram;
+                                width: 52px;
                                 color: Theme.text-2;
                                 font-size: Theme.fs-label;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
-                                min-width: 52px;
+                            }
+                            Text {
+                                text: row.vram;
+                                width: 52px;
+                                color: row.vram == "–" ? Theme.muted : Theme.text-2;
+                                font-size: Theme.fs-label;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
                             }
                         }
                         if row.unsaved: HorizontalLayout {
                             padding-left: 28px;
                             Text {
-                                text: "Force-closed · unsaved work in it is lost";
+                                text: "Has open windows · unsaved work is lost";
                                 color: Theme.warn;
                                 font-size: Theme.fs-label;
                                 overflow: elide;

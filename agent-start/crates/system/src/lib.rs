@@ -1,6 +1,7 @@
 //! Agent Start's only door to Windows. Everything that reads or changes the PC goes through here, behind traits, so
 //! the logic crates and tests can run against fakes (AGENTS.md rules 1-3).
 
+pub mod app_names;
 pub mod autostart;
 pub mod engine_sys;
 pub mod file_dialog;

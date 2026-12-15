@@ -260,15 +260,17 @@ pub struct SweepChoice {
 }
 
 /// What a row shows besides its name and RAM.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SweepExtra {
     pub vram_mb: Option<f64>,
     pub unsaved: bool,
+    /// the exe's path, for the list's display name only (read from its version info; never matched or run)
+    pub exe: String,
 }
 
 impl SweepExtra {
     pub fn of(a: &App) -> Self {
-        Self { vram_mb: a.vram_mb, unsaved: !a.hwnds.is_empty() || a.category == "window" }
+        Self { vram_mb: a.vram_mb, unsaved: !a.hwnds.is_empty() || a.category == "window", exe: a.exe.clone() }
     }
 }
 

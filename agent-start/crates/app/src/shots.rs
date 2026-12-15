@@ -687,10 +687,10 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_state_tone(2);
     ui.set_status_detail("· choose apps to close".into());
     ui.set_busy(true);
-    // "Free up RAM first?": one verdict, rows with a RAM column (VRAM only from 0.1 GB), the force-close line only
+    // "Free up RAM first?": one verdict, App / RAM / Video columns ("–" under 0.1 GB), the open-windows line only
     // under a ticked app with windows, Reopen afterwards, one primary and one secondary button
-    let rows = [("Google Chrome", "3.9 GB", "VRAM 0.4 GB", true, true), ("Discord", "1.2 GB", "", true, false),
-                ("Spotify", "1.0 GB", "", false, false)];
+    let rows = [("Brave Browser", "3.9 GB", "0.4 GB", true, true), ("Steam", "1.2 GB", "0.2 GB", true, false),
+                ("Spotify", "1.0 GB", "–", false, false)];
     ui.set_sweep_go_label("Close 2 & start · 5.1 GB".into());
     ui.set_sweep_go_enabled(true);
     ui.set_sweep_live("~10.0 GB short: will read from SSD".into());

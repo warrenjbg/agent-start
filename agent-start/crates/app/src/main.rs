@@ -185,6 +185,45 @@ fn start_ram_worker(
     tx
 }
 
+/// The close-apps list's Video column: "0.4 GB", or "–" under 0.1 GB (and when unknown).
+fn sweep_gb(mb: Option<f64>) -> String {
+    mb.filter(|v| *v >= 0.1 * 1024.0).map_or_else(|| "–".to_string(), |v| format!("{:.1} GB", v / 1024.0))
+}
+
+/// The close-apps list's display names by exe path (core::app_names on the exe's version strings). Filled by a
+/// short-lived worker the first time a list asks for an exe; until then (and when the read fails) the process
+/// name, raised, stands in. Display text only.
+#[derive(Default)]
+struct AppNames {
+    known: Arc<Mutex<std::collections::HashMap<String, (Option<String>, Option<String>)>>>,
+    asked: std::collections::HashSet<String>,
+}
+
+impl AppNames {
+    /// Read the version strings of the exes not asked for yet, on a worker (the window never waits on a file).
+    fn want<'a>(&mut self, exes: impl Iterator<Item = &'a str>) {
+        let new: Vec<String> =
+            exes.filter(|e| !e.is_empty() && self.asked.insert(e.to_string())).map(String::from).collect();
+        if new.is_empty() {
+            return;
+        }
+        let known = self.known.clone();
+        let _ = std::thread::Builder::new().name("app-names".into()).spawn(move || {
+            use agent_start_system::app_names::VersionNames;
+            for exe in new {
+                let n = agent_start_system::app_names::WinVersionNames.names(&exe);
+                known.lock().unwrap().insert(exe, n);
+            }
+        });
+    }
+
+    fn name(&self, exe: &str, process: &str) -> String {
+        let k = self.known.lock().unwrap();
+        let (product, desc) = k.get(exe).cloned().unwrap_or_default();
+        agent_start_core::app_names::display_name(process, product.as_deref(), desc.as_deref())
+    }
+}
+
 /// How long the engine has served, for the status line: "up <1 min", "up 14 min", "up 2h 14m".
 fn uptime(mins: u64) -> String {
     match mins {
@@ -2137,6 +2176,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let settings = settings.clone();
         let models = models.clone();
         let mut tray_trim = TrayTrim::default();
+        let mut app_names = AppNames::default();
         move || {
             let Some(ui) = weak.upgrade() else { return };
             // closed to the tray (or minimised): the window's pages go back to Windows once it has been out of
@@ -2449,17 +2489,18 @@ fn main() -> Result<(), slint::PlatformError> {
                         let _ = ui.show(); // the choice needs the window (also after Turn on from the tray)
                         ui.set_reopen_after(c.reopen_after);
                     }
+                    // the apps' names as people write them, read from their exes once, off this thread
+                    app_names.want(sw.extras.iter().map(|x| x.exe.as_str()));
                     let rows: Vec<SweepRow> = sw
                         .rows
                         .iter()
                         .enumerate()
                         .map(|(i, (_, _, n, mb, on))| {
-                            let x = sw.extras.get(i).copied();
-                            let vram = x.and_then(|x| x.vram_mb).filter(|v| *v >= 0.1 * 1024.0);
+                            let x = sw.extras.get(i);
                             SweepRow {
-                                name: short(n, 30).into(),
+                                name: short(&app_names.name(x.map_or("", |x| x.exe.as_str()), n), 30).into(),
                                 ram: format!("{:.1} GB", mb / 1024.0).into(),
-                                vram: vram.map(|v| format!("VRAM {:.1} GB", v / 1024.0)).unwrap_or_default().into(),
+                                vram: sweep_gb(x.and_then(|x| x.vram_mb)).into(),
                                 checked: *on,
                                 // the force-close warning only under a ticked app with windows
                                 unsaved: *on && x.is_some_and(|x| x.unsaved),
