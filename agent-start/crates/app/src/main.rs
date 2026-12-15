@@ -682,8 +682,9 @@ fn update_clicked(updates: &RefCell<update_ctl::UpdateCtl>, ctl: &EngineCtl) {
             u.ask(busy, running, &ctl.name);
         }
         update_ctl::UpdateAction::Confirm => {
+            // "Install" on the question: only for the version it asked about
             let busy = matches!(ctl.ui, Ui::Starting(_) | Ui::Stopping | Ui::Preparing) || ctl.sweep.is_some();
-            u.install(busy, &ctl.name);
+            u.confirm(busy, &ctl.name);
         }
         update_ctl::UpdateAction::Cancel => u.cancel(),
         update_ctl::UpdateAction::None => {}

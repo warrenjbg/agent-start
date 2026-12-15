@@ -54,6 +54,23 @@ fn strs(cfg: &serde_json::Value, key: &str) -> Vec<String> {
     }
 }
 
+/// The not-a-game list as the app has it now. Python's watchers read the live config's game_exclude on every pass,
+/// so a toast's "Not a game" or a Settings change applies at once; here the app sets it when the list is saved
+/// (EngineCtl) and both watch threads read it each pass. None: the list the threads were started with.
+static LIVE_EXCLUDE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// The not-a-game list changed (written to config.json): the running watchers use it from their next pass.
+pub fn set_game_exclude(list: Vec<String>) {
+    if let Ok(mut l) = LIVE_EXCLUDE.lock() {
+        *l = Some(list);
+    }
+}
+
+/// The list a pass uses: the live one, else the config the threads were started with.
+fn game_exclude(cfg: &serde_json::Value) -> Vec<String> {
+    LIVE_EXCLUDE.lock().ok().and_then(|l| l.clone()).unwrap_or_else(|| strs(cfg, "game_exclude"))
+}
+
 /// pid -> session from one snapshot: only processes in this app's session count.
 fn session_filter(procs: &[WProc]) -> impl Fn(u32) -> bool + use<> {
     let me = std::process::id();
@@ -235,7 +252,6 @@ fn game_thread(
     let mut snap = WatchSnapshot::default();
     let (lock, cv) = core;
     let dirs = strs(cfg, "game_dirs");
-    let excl = strs(cfg, "game_exclude");
     let host = WinHost;
     let rule = agent_start_core::engines::sweep_rule(mgr.engine(), cfg, &host);
     let protected = || Some(mgr.protected_pids());
@@ -254,6 +270,7 @@ fn game_thread(
             c.games.generation()
         };
         let procs = snap.take();
+        let excl = game_exclude(cfg); // read each pass: "Not a game" applies at once
         let mono = t0.elapsed().as_secs_f64();
         let session_ok = session_filter(procs.as_deref().unwrap_or(&[]));
         let env = MemEnv {
@@ -300,7 +317,6 @@ fn resume_thread(
     let mut snap = WatchSnapshot::default();
     let (lock, cv) = core;
     let dirs = strs(cfg, "game_dirs");
-    let excl = strs(cfg, "game_exclude");
     loop {
         let (generation, parents_wanted) = {
             let mut c = lock.lock().unwrap();
@@ -313,6 +329,7 @@ fn resume_thread(
             (c.resume.generation(), c.resume.wants_parents(system_root))
         };
         let procs = snap.take();
+        let excl = game_exclude(cfg);
         let session_ok = session_filter(procs.as_deref().unwrap_or(&[]));
         let parents = parents_wanted.then(|| resume_watch::parents_of(procs.as_deref().unwrap_or(&[])));
         let me = std::process::id();
@@ -337,5 +354,21 @@ fn resume_thread(
         if delay > 0.0 {
             let _unused = cv.wait_timeout(c, Duration::from_secs_f64(delay)).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod live_exclude_tests {
+    use super::*;
+
+    /// A "Not a game" saved while the watchers run is what their next pass uses (Python reads the live config).
+    #[test]
+    fn the_watchers_read_the_saved_not_a_game_list_each_pass() {
+        let cfg = serde_json::json!({"game_exclude": ["old.exe"]});
+        let before = LIVE_EXCLUDE.lock().unwrap().take();
+        assert_eq!(game_exclude(&cfg), ["old.exe"], "nothing saved yet: the list they started with");
+        set_game_exclude(vec!["old.exe".into(), "Launcher.exe".into()]);
+        assert_eq!(game_exclude(&cfg), ["old.exe", "Launcher.exe"]);
+        *LIVE_EXCLUDE.lock().unwrap() = before;
     }
 }

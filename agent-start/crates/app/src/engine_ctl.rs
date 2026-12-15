@@ -966,10 +966,21 @@ impl EngineCtl {
     /// files): the copy the watchers and the next start use is read again. While the engine runs, the supervisor is
     /// kept and the change applies after Turn off.
     pub fn config_changed(&mut self) {
+        self.live_game_exclude();
         if !self.reload() {
             self.reload_when_idle = true; // after Turn off (or once the old engine's port is free)
             self.reload_retry_at = Some(Instant::now());
         }
+    }
+
+    /// The not-a-game list as saved now, handed to the running watchers (they read it each pass).
+    fn live_game_exclude(&self) {
+        let Ok(cfg) = config_store::load_config(&self.home.join("config.json")) else { return };
+        let list = match cfg.to_serde().get("game_exclude") {
+            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+            _ => Vec::new(),
+        };
+        crate::watchers::set_game_exclude(list);
     }
 
     /// Where a second start's request goes (core::protocol: the same handling as a click on this run's toasts).
@@ -1355,7 +1366,7 @@ impl EngineCtl {
     }
 
     /// The game toast's "Not a game": that program goes on the not-a-game list (config.json, as Settings writes
-    /// it); the watchers read it once the supervisor is rebuilt (after Turn off, as any Settings change).
+    /// it), and the running game watch uses the new list from its next pass (as Python's live config).
     fn not_a_game(&mut self, exe: &str) {
         let write = crate::settings_ctl::not_game_write(exe.to_string(), true);
         let res = config_store::update::<config_store::ConfigError>(&self.home.join("config.json"), |c| {
