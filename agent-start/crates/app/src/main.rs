@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use engine_ctl::{EngineCtl, Ui};
 
 use agent_start_core::breakdowns::{self, VramInputs};
-use agent_start_core::ram_breakdown::{self, RamScan};
+use agent_start_core::ram_breakdown::RamScan;
 use agent_start_core::metrics_store::activity_texts;
 use agent_start_core::text_util::{ContextLevel, context_level, fmt_tokens, gb, short};
 use agent_start_core::vram_sampler::{self, VramSampler};
@@ -151,21 +151,25 @@ fn tray_icon_rgba(tone: i32) -> Vec<u8> {
 /// The breakdown worker: waits for a request (the window asks only while it is visible), reads the process table
 /// once and groups it by private working set (the RAM bar's apps), and reads the engine's processes' dedicated GPU
 /// memory from the performance counters (the VRAM bar's engine share; None: not readable, or no engine). The window
-/// reads both on its next tick. Idle (blocked) otherwise.
+/// reads both on its next tick. Idle (blocked) otherwise. Each request carries the window's scan generation (the
+/// count of settled engine starts and stops); the scan is kept with the newest one asked for.
 fn start_ram_worker(
-    last: Arc<Mutex<Option<RamScan>>>,
+    last: Arc<Mutex<Option<(u64, RamScan)>>>,
     engine_pids: Arc<Mutex<Vec<u32>>>,
     tree_pids: Arc<Mutex<Vec<u32>>>,
     engine_vram: Arc<Mutex<Option<f64>>>,
-) -> mpsc::Sender<()> {
-    let (tx, rx) = mpsc::channel::<()>();
+) -> mpsc::Sender<u64> {
+    let (tx, rx) = mpsc::channel::<u64>();
     std::thread::Builder::new()
         .name("ram-scan".into())
         .spawn(move || {
             // the counter query is opened at the first scan and kept (one PDH query, read every SCAN_S at most)
             let mut gpu = agent_start_system::scan::PdhGpu::new();
-            while rx.recv().is_ok() {
-                while rx.try_recv().is_ok() {} // several requests queued: one scan answers them all
+            while let Ok(mut generation) = rx.recv() {
+                // several requests queued: one scan answers them all, under the newest generation
+                while let Ok(g) = rx.try_recv() {
+                    generation = g;
+                }
                 let pids = engine_pids.lock().unwrap().clone();
                 *engine_vram.lock().unwrap() = if pids.is_empty() {
                     None
@@ -188,7 +192,7 @@ fn start_ram_worker(
                 let seeds = tree_pids.lock().unwrap().clone();
                 let scan = breakdowns::ram_scan(&seeds, &procs);
                 drop(procs);
-                *last.lock().unwrap() = Some(scan);
+                *last.lock().unwrap() = Some((generation, scan));
             }
         })
         .expect("ram-scan thread");
@@ -1850,7 +1854,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let demo_message = flag("--demo-message");
 
     // the per-app RAM list: a worker scans the process table every SCAN_S while the window is visible
-    let ram_scan: Arc<Mutex<Option<RamScan>>> = Arc::new(Mutex::new(None));
+    let ram_scan: Arc<Mutex<Option<(u64, RamScan)>>> = Arc::new(Mutex::new(None));
     let engine_vram: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
     let ram_tx = start_ram_worker(ram_scan.clone(), ctl.borrow().pids.clone(), ctl.borrow().tree_pids.clone(),
                                   engine_vram.clone());
@@ -2239,6 +2243,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let cur_model = cur_model.clone();
         let ctl = ctl.clone();
         let mut last_scan_ask: Option<Instant> = None;
+        // the RAM list across a start or stop: the count of settled ones, when the last settled, the state seen
+        // last tick (core::breakdowns::scan_due / current_scan)
+        let mut scan_gen: u64 = 0;
+        let mut settled_at: Option<Instant> = None;
+        let mut seen_ui: Option<Ui> = None;
+        let clock = Instant::now();
         // the Context section's last figure, kept across polls while the engine serves
         let mut ctx_keep = breakdowns::ContextKeep::default();
         // the frame's colours were applied to this window in this theme
@@ -2283,12 +2293,22 @@ fn main() -> Result<(), slint::PlatformError> {
                     agent_start_system::ui_prefs::no_maximize(hwnd);
                 }
             }
-            // ask for a breakdown scan only while the window is on screen, at most every SCAN_S
+            // a start or a stop settled (on, or off): scans read before it are out of date
+            {
+                let now_ui = ctl.borrow().ui;
+                if seen_ui.is_some_and(|u| u != now_ui) && matches!(now_ui, Ui::Serving | Ui::Idle) {
+                    scan_gen += 1;
+                    settled_at = Some(Instant::now());
+                }
+                seen_ui = Some(now_ui);
+            }
+            // ask for a breakdown scan only while the window is on screen: every SCAN_S, and right after a settle
+            let secs = |t: Instant| t.duration_since(clock).as_secs_f64();
             if ui.window().is_visible() && !ui.window().is_minimized()
-                && last_scan_ask.is_none_or(|t| t.elapsed().as_secs_f64() >= ram_breakdown::SCAN_S)
+                && breakdowns::scan_due(secs(Instant::now()), last_scan_ask.map(secs), settled_at.map(secs))
             {
                 last_scan_ask = Some(Instant::now());
-                let _ = ram_tx.send(());
+                let _ = ram_tx.send(scan_gen);
             }
             let mut c = ctl.borrow_mut();
             // the "Reply finished" toast is for a window hidden or behind another one
@@ -2614,9 +2634,10 @@ fn main() -> Result<(), slint::PlatformError> {
             if ui.window().is_visible() && !ui.window().is_minimized() {
                 let m = mem.status().map(|m| (m.total_mb, m.avail_mb));
                 let scan = ram_scan.lock().unwrap();
+                let scan = breakdowns::current_scan(scan.as_ref(), scan_gen);
                 // the engine's slice while it starts, runs or stops; off: none (its memory is free in the live figure)
                 let engine = (c.ui != Ui::Idle).then_some(c.engine_mb);
-                breakdown_view::show_ram(&ui, m, engine, &name, scan.as_ref());
+                breakdown_view::show_ram(&ui, m, engine, &name, scan);
                 let serving = c.ui == Ui::Serving;
                 let (cache_gib, reserve_mib) = c.vram_parts();
                 let card = *c.vram_now.lock().unwrap();

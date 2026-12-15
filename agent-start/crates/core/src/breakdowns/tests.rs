@@ -378,3 +378,47 @@ fn the_engine_tree_is_one_row() {
     let old = ram_scan(&[], &procs[..2]);
     assert_eq!(ram(total, total - 50.2 * 1024.0, Some(45_000.0), "Strata", Some(&old)).slices[0].value, 45_000.0);
 }
+
+#[test]
+fn after_turn_off_the_list_follows_the_live_figure() {
+    // the owner's case: Strata stopped, yet the list still showed "strata 12.4 GB" and strata-vision for up to
+    // 30 s. A scan read while Strata was going (its tree no longer known) lists them as apps:
+    let procs = strata_table();
+    let stale = (0u64, ram_scan(&[], &procs));
+    assert!(stale.1.groups.iter().any(|g| g.name == "strata"));
+    // the stop settles: generation 1. The old scan is not drawn: one slice "Apps" until the rescan is in
+    let total = 64.0 * 1024.0;
+    let live_free = total - 6.0 * 1024.0;
+    assert_eq!(current_scan(Some(&stale), 1), None);
+    let b = ram(total, live_free, None, "Strata", current_scan(Some(&stale), 1));
+    sums_to_total(&b);
+    assert_eq!(labels(&b), ["Apps", "Free"]);
+    assert_eq!(b.slices[1].value, live_free, "Free is the live figure");
+    // the rescan after the stop: no Strata process exists any more
+    let after: Vec<Proc> = procs.iter().filter(|p| ![100, 200, 201, 202, 203].contains(&p.pid)).cloned().collect();
+    let fresh = (1u64, ram_scan(&[200, 100], &after));
+    let b = ram(total, live_free, None, "Strata", current_scan(Some(&fresh), 1));
+    sums_to_total(&b);
+    let l = labels(&b);
+    assert!(!l.iter().any(|n| n.to_lowercase().contains("strata")) && l.last() == Some(&"Free"), "{l:?}");
+    // a scan read while it served, drawn once it is off: its engine row goes, its apps stay, Free is live
+    let serving = (1u64, ram_scan(&[200, 100], &procs));
+    let b = ram(total, live_free, None, "Strata", current_scan(Some(&serving), 1));
+    sums_to_total(&b);
+    assert_eq!(labels(&b), ["brave", "python", "explorer", "old", "Windows & services", "Free"]);
+    assert_eq!(b.slices.last().unwrap().value, live_free);
+}
+
+#[test]
+fn a_settled_start_or_stop_asks_for_a_rescan() {
+    let s = crate::ram_breakdown::SCAN_S;
+    assert!(scan_due(0.0, None, None), "never read: now");
+    assert!(!scan_due(10.0, Some(5.0), None));
+    assert!(scan_due(5.0 + s, Some(5.0), None), "every SCAN_S");
+    // read at 5, the stop settled at 8: at once, then once more SETTLE_AGAIN_S later, then back to SCAN_S
+    assert!(scan_due(8.0, Some(5.0), Some(8.0)));
+    assert!(!scan_due(9.0, Some(8.0), Some(8.0)));
+    assert!(scan_due(8.0 + SETTLE_AGAIN_S, Some(8.0), Some(8.0)));
+    assert!(!scan_due(12.0, Some(8.0 + SETTLE_AGAIN_S), Some(8.0)));
+    assert!(scan_due(8.0 + SETTLE_AGAIN_S + s, Some(8.0 + SETTLE_AGAIN_S), Some(8.0)));
+}

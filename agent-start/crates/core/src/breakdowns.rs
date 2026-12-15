@@ -157,6 +157,29 @@ pub fn ram_scan(seeds: &[u32], procs: &[Proc]) -> RamScan {
     s
 }
 
+/// Seconds after a start or stop settled when the table is read once more (a process still exiting at the first
+/// read is gone by then).
+pub const SETTLE_AGAIN_S: f64 = 3.0;
+
+/// Should the breakdown worker read the process table now (seconds on one clock; the window asks only while it is
+/// on screen)? Never read yet; SCAN_S after the last read; at once when an engine start or stop has settled since
+/// the last read; and once more SETTLE_AGAIN_S after that settle.
+pub fn scan_due(now: f64, last_ask: Option<f64>, settled: Option<f64>) -> bool {
+    let Some(last) = last_ask else { return true };
+    if now - last >= rb::SCAN_S {
+        return true;
+    }
+    settled.is_some_and(|s| last < s || (last < s + SETTLE_AGAIN_S && now >= s + SETTLE_AGAIN_S))
+}
+
+/// The scan to draw: the worker's last one only when it was asked for under the current generation (the count of
+/// engine starts and stops that have settled). A scan read before a stop settled still names the engine's processes
+/// (or, read while the engine was going, lists one as an app): the list then says "Collecting…" until the rescan
+/// the settle asked for is in, rather than disagree with the live free figure.
+pub fn current_scan(scan: Option<&(u64, RamScan)>, generation: u64) -> Option<&RamScan> {
+    scan.filter(|(g, _)| *g == generation).map(|(_, s)| s)
+}
+
 /// The RAM bar: the engine (its processes), the TOP_APPS biggest apps each in its own colour, "Other apps",
 /// "Windows & services" (in use but in no app's private memory: the kernel, drivers, caches, shared pages) and Free.
 /// `scan`: the last `ram_scan` (None: none yet, the apps are one slice); `engine`: None while the engine is off (no
