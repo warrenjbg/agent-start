@@ -386,6 +386,9 @@ export component AppWindow inherits Window {
     // under an error: "Open strata-20261215-101500.log" (the failed run's own log)
     in property <string> message-link;
     callback open-log();
+    // the apps closed for the engine that did not come back by themselves: "Reopen Discord" (one click)
+    in property <string> offer;
+    callback offer-clicked();
     // one warning line (GPU fit, a nearly full context): its own words, in the warn colour
     in property <string> warning;
     // the update line: "Update available · v1.2.3" (empty: hidden) and its links
@@ -617,7 +620,7 @@ export component AppWindow inherits Window {
             }
 
             // ---- one line each, under the block: the full message, a warning, the update
-            if root.message != "" || root.message-link != "" || root.warning != "" || root.update-note != "" || root.pending-line != "": VerticalLayout {
+            if root.message != "" || root.message-link != "" || root.offer != "" || root.warning != "" || root.update-note != "" || root.pending-line != "": VerticalLayout {
                 padding-top: 10px;
                 padding-bottom: 2px;
                 spacing: 6px;
@@ -643,6 +646,15 @@ export component AppWindow inherits Window {
                     font-size: Theme.fs-label;
                     wrap: word-wrap;
                     horizontal-alignment: center;
+                }
+                if root.offer != "": HorizontalLayout {
+                    alignment: center;
+                    Link {
+                        text: root.offer;
+                        font-weight: 600;
+                        color: Theme.text;
+                        clicked => { root.offer-clicked(); }
+                    }
                 }
                 if root.message-link != "": HorizontalLayout {
                     alignment: center;

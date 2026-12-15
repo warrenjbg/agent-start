@@ -451,6 +451,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
+    // the apps closed for it that did not come back by themselves: one click
+    ui.set_message("Freed 9.6 GB".into());
+    ui.set_offer("Reopen 3 closed apps".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-reopen-{t}.bmp")));
+    ui.set_offer("".into());
+    ui.set_message("".into());
     // nothing set up yet: the button opens the model picker
     ui.set_state_title("Not set up".into());
     ui.set_model_name("Strata".into());

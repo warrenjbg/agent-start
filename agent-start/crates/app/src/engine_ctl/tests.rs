@@ -1313,7 +1313,7 @@ fn exit_while_apps_are_reopened_waits_for_them() {
     c.reopening = 1;
     c.request_exit();
     assert!(!c.quit_req && c.exit_pending, "waits for the reopen worker");
-    c.tx.send(Ev::Reopened(String::new())).unwrap();
+    c.tx.send(Ev::Reopened(String::new(), Vec::new())).unwrap();
     c.drain();
     assert!(c.quit_req);
 }
@@ -1379,4 +1379,33 @@ fn with_no_engine_set_up_the_button_asks_for_a_launcher_or_model() {
     std::fs::write(h.join("config.json"), json!({"backend": "llama_cpp", "launch_cmd": []}).to_string()).unwrap();
     let c = EngineCtl::with(h, FakePc::new());
     assert_eq!(c.setup_action(), Some("Choose model"));
+}
+
+#[test]
+fn with_reopen_off_the_closed_apps_wait_as_a_one_click_offer() {
+    let (mut c, pc, _h) = ctl(None);
+    let editor = record("Editor", r"C:\Apps\editor.exe", None);
+    let chat = record("chat.exe", r"C:\Apps\chat.exe", None);
+    serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe"), app(101, "Chat", r"C:\Apps\chat.exe")],
+                      vec![editor, chat]);
+    c.set_reopen_after(false);
+    c.toggle();
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert!(pc.launched.lock().unwrap().is_empty(), "nothing starts by itself");
+    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen 2 closed apps"));
+    c.reopen_now();
+    assert!(c.reopen_offer().is_none(), "one click");
+    pump(&mut c, "both back", |_| pc.launched.lock().unwrap().len() == 2);
+    pump(&mut c, "done", |c| c.reopening == 0);
+    assert!(c.reopen_offer().is_none() && c.note.as_deref().unwrap_or_default().starts_with("Reopened"));
+}
+
+#[test]
+fn a_new_start_drops_the_offer() {
+    let (mut c, pc, _h) = ctl(None);
+    c.records = vec![record("chat.exe", r"C:\Apps\chat.exe", None)];
+    assert_eq!(c.reopen_offer().as_deref(), Some("Reopen chat"));
+    serve(&mut c, &pc);
+    assert!(c.records.is_empty() && c.reopen_offer().is_none());
 }

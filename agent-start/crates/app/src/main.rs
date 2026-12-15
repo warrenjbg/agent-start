@@ -1902,6 +1902,10 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         }
     });
+    ui.on_offer_clicked({
+        let ctl = ctl.clone();
+        move || ctl.borrow_mut().reopen_now()
+    });
     ui.on_open_log({
         let ctl = ctl.clone();
         move || {
@@ -2236,6 +2240,7 @@ fn main() -> Result<(), slint::PlatformError> {
             // a failed start: its own log opens from the line under it
             let log_name = c.failed.as_ref().filter(|_| c.ui == Ui::Idle).and_then(|f| f.1.as_deref())
                 .and_then(|p| std::path::Path::new(p).file_name()).map(|f| f.to_string_lossy().into_owned());
+            ui.set_offer(c.reopen_offer().unwrap_or_default().into());
             ui.set_message_link(log_name.map(|f| format!("Open {f}")).unwrap_or_default().into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
             // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the

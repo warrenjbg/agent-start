@@ -201,8 +201,10 @@ pub enum Ev {
     Scanned { apps: Vec<App>, seen: Seen, plan: Option<RamPlan> },
     /// the ticked apps were closed (or not): then the engine starts
     Swept(agent_start_system::sweep::CloseResult),
-    /// after Turn off: what was opened again, for the note
-    Reopened(String),
+    /// after Turn off (or the Reopen offer): what was opened again, for the note, and the games it left (offered)
+    Reopened(String, Vec<LaunchRecord>),
+    /// "Reopening apps 2/3 · Discord started"
+    ReopenProgress(String),
     /// one Hermes alias update finished: (the model it was for, its result)
     Alias(String, agent_start_core::hermes_alias::AliasResult),
 }
@@ -646,25 +648,60 @@ impl EngineCtl {
     }
 
     /// After Turn off: start again what the last sweep closed (not games; never twice), one per second. The worker
-    /// always reports back when it is done (an exit waits for it).
+    /// always reports back when it is done (an exit waits for it). With "Reopen closed apps" off, nothing starts by
+    /// itself: the apps stay as the one-click Reopen offer, as do the games the worker leaves.
     fn reopen(&mut self) {
-        if std::mem::take(&mut self.skip_reopen_once) {
+        if std::mem::take(&mut self.skip_reopen_once) || self.records.is_empty() || !self.reopen_after {
+            return; // kept for the offer (a game / idle stop, or reopening is off)
+        }
+        let records = std::mem::take(&mut self.records);
+        self.spawn_reopen(records, false);
+    }
+
+    /// The one-click Reopen offer (main._offer_text): "Reopen Discord" / "Reopen 3 closed apps", while off.
+    pub fn reopen_offer(&self) -> Option<String> {
+        if self.ui != Ui::Idle || self.reopening > 0 || self.records.is_empty() || self.exit_pending {
+            return None;
+        }
+        Some(match self.records.as_slice() {
+            [one] => {
+                let name = one.name.strip_suffix(".exe").unwrap_or(&one.name);
+                format!("Reopen {}", agent_start_core::text_util::short(name, 26))
+            }
+            all => format!("Reopen {} closed apps", all.len()),
+        })
+    }
+
+    /// The offer was clicked: exactly these apps start again, games included (the user asked), one per second.
+    pub fn reopen_now(&mut self) {
+        if self.reopen_offer().is_none() {
             return;
         }
         let records = std::mem::take(&mut self.records);
-        if records.is_empty() || !self.reopen_after {
-            return;
-        }
+        let n = records.len();
+        self.note = Some(format!("Reopening {n} app{}…", plural(n)));
+        self.spawn_reopen(records, true);
+    }
+
+    /// The reopen worker: `all` starts every record (the click), else only the ones that are not games (those come
+    /// back as the offer). "Reopening apps 2/3" as it goes; an app the user opened again already is skipped.
+    fn spawn_reopen(&mut self, records: Vec<LaunchRecord>, all: bool) {
         self.reopening += 1;
         let me = self.worker_view();
         std::thread::spawn(move || {
             let host = me.pc.host();
             let (auto, manual, skipped) = classify(&records, host.as_ref());
+            let mut go: Vec<LaunchRecord> = auto.iter().map(|r| (*r).clone()).collect();
+            let mut left: Vec<LaunchRecord> = manual.iter().map(|r| (*r).clone()).collect();
+            if all {
+                go.append(&mut left);
+            }
             let running = me.pc.running_exes();
             let mut started = Vec::new();
             let mut lines = Vec::new();
-            for (k, r) in auto.iter().enumerate() {
-                if running.contains(&r.exe.to_lowercase()) {
+            let total = go.len();
+            for (k, r) in go.iter().enumerate() {
+                if !r.exe.is_empty() && running.contains(&r.exe.to_lowercase()) {
                     continue; // the user opened it again already
                 }
                 if k > 0 {
@@ -674,6 +711,10 @@ impl EngineCtl {
                     Ok(id) => {
                         me.relaunched.lock().unwrap().push((id.pid, id.create_time));
                         started.push(r.name.clone());
+                        if k + 1 < total {
+                            let _ = me.tx.send(Ev::ReopenProgress(format!("Reopening apps {}/{total} · {} started",
+                                                                          k + 1, r.name)));
+                        }
                     }
                     Err(e) => lines.push(format!("{}: {e}", r.name)),
                 }
@@ -681,14 +722,14 @@ impl EngineCtl {
             if !started.is_empty() {
                 lines.insert(0, format!("Reopened {}", started.join(", ")));
             }
-            if !manual.is_empty() {
-                let names: Vec<&str> = manual.iter().map(|r| r.name.as_str()).collect();
+            if !left.is_empty() {
+                let names: Vec<&str> = left.iter().map(|r| r.name.as_str()).collect();
                 lines.push(format!("Not reopened (games): {}", names.join(", ")));
             }
             for (r, why) in skipped {
                 lines.push(format!("{}: {why}", r.name));
             }
-            let _ = me.tx.send(Ev::Reopened(lines.join(" · ")));
+            let _ = me.tx.send(Ev::Reopened(lines.join(" · "), left));
         });
     }
 
@@ -1239,9 +1280,17 @@ impl EngineCtl {
                         self.note = Some(parts.join(" · "));
                     }
                 }
-                Ev::Reopened(text) => {
+                Ev::Reopened(text, left) => {
                     self.reopening = self.reopening.saturating_sub(1);
                     if !text.is_empty() {
+                        self.note = Some(text);
+                    }
+                    if self.ui == Ui::Idle && !self.exit_pending {
+                        self.records.extend(left); // the games: one click away (started meanwhile: dropped)
+                    }
+                }
+                Ev::ReopenProgress(text) => {
+                    if self.ui == Ui::Idle {
                         self.note = Some(text);
                     }
                 }
