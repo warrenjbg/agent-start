@@ -1,5 +1,11 @@
 # Agent Start
 
+> **Agent Start 2.0 is out: a rewrite in Rust.** It uses about 6 MB of memory in the tray and no video memory,
+> and has a new window with draggable stats, a Theme setting and a cleaner History. Get it from
+> [Releases](../../releases/latest). Coming from 1.x? Run the 2.0 installer by hand once: your settings carry over,
+> but 1.x's in-app updater cannot install it. Its source is on the [`rust-port`](../../tree/rust-port) branch,
+> whose README describes 2.0. This page and this branch still describe the Python 1.x app.
+
 A small Windows 11 widget that turns a local [Strata](https://github.com/Niko1221/Strata) LLM endpoint on and off,
 and makes sure it gets the RAM it needs to run at full speed.
 
