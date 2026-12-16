@@ -90,7 +90,10 @@ Top to bottom:
    question replaces the button. Nothing says what Turn on will close: the close-apps list opens at Turn on when it
    will.
 2. **Memory**: label "Memory", number "21.0 of 32 GB"; bar segments engine (accent), apps (`apps`), free (track);
-   legend "Strata 9.6 · Apps 11.4 · Free 11.0". When off: "Apps 11.4 · Free 20.6 · Needs about 9.6".
+   legend "Strata 9.6 · Apps 11.4 · Free 11.0". When off: "Apps 11.4 · Free 20.6", a mark on
+   the bar where the model's need would reach, and one verdict line under the legend: a green check "Model fits ·
+   needs ~42 GB", amber "Needs ~4.0 GB more" or "May read from SSD", muted "Needs ~42 GB" when the fit is unknown
+   (core::fit_badge::memory_line). When Memory sits in the closed group, the same line shows under the engine block.
 3. **Video memory**: one segment; `warn` for the bar and number above 90%, else `second`.
 4. **Context**: segments prompt (accent) and replies (`second`) where the engine reports the split;
    one "used" segment where it doesn't. Legend "Prompt 78.9k · Replies 17.5k".

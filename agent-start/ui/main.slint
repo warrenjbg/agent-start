@@ -165,6 +165,33 @@ component Section inherits VerticalLayout {
     }
 }
 
+// The fit verdict while off: a check in `ok` when the model fits, else the bar's need mark; the words in the
+// verdict's tone (0 ok, 1 warn, 2 muted).
+component FitLine inherits HorizontalLayout {
+    in property <string> text;
+    in property <int> tone;
+    in property <bool> mark;
+    spacing: 5px;
+    alignment: start;
+    if root.tone == 0: Text {
+        text: Theme.i-check;
+        font-family: Theme.icon-font;
+        font-size: 10px;
+        color: Theme.ok;
+        vertical-alignment: center;
+    }
+    if root.tone != 0 && root.mark: VerticalLayout {
+        alignment: center;
+        Rectangle { width: 2px; height: 10px; border-radius: 1px; background: Theme.text-2; }
+    }
+    Text {
+        text: root.text;
+        color: root.tone == 0 ? Theme.ok : root.tone == 1 ? Theme.warn : Theme.muted;
+        font-size: Theme.fs-label;
+        vertical-alignment: center;
+    }
+}
+
 component MemorySection inherits Section {
     in property <string> number;
     in property <float> engine;
@@ -175,11 +202,11 @@ component MemorySection inherits Section {
     in property <string> legend-apps;
     in property <string> legend-free;
     // off: what the model needs (the engine log's arena), as a mark on the bar where the RAM in use would reach
-    // (0..1; below 0 none) and the legend's last entry with the same mark ("Needs ~10 GB"); the verdict (fits or
-    // short) is the engine block's line alone
+    // (0..1; below 0 none), and the verdict as one line under the legend ("Model fits · needs ~42 GB")
     in property <float> need-tick: -1;
-    in property <string> need-line;
     in property <bool> need-short;
+    in property <string> fit-line;
+    in property <int> fit-tone;
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -234,20 +261,12 @@ component MemorySection inherits Section {
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
         Swatch { color: Theme.apps; label: root.legend-apps; }
         Swatch { outlined: true; label: root.legend-free; }
-        // the need: the bar's mark, then its figure
-        if root.need-line != "": HorizontalLayout {
-            spacing: 5px;
-            VerticalLayout {
-                alignment: center;
-                Rectangle { width: 2px; height: 10px; border-radius: 1px; background: Theme.text-2; }
-            }
-            Text {
-                text: root.need-line;
-                color: Theme.muted;
-                font-size: Theme.fs-label;
-                vertical-alignment: center;
-            }
-        }
+    }
+    if root.fit-line != "": FitLine {
+        padding-top: 6px;
+        text: root.fit-line;
+        tone: root.fit-tone;
+        mark: root.need-tick >= 0;
     }
     if root.ram-open: SegList { caption: root.ram-caption; total: root.ram-total; rows: root.ram-rows; }
 }
@@ -566,9 +585,9 @@ export component AppWindow inherits Window {
     // under the Low-RAM warning: why the engine log says it went slow, and the fix it names (selectable, to copy)
     in property <string> warning-why;
     in property <string> warning-fix;
-    // while off: will the model fit, as the status line's last part ("fits in RAM" / "~4.0 GB short" / "reads from
-    // SSD"), in its tone: 0 fine, 1 warn, 2 muted
-    in property <string> fit-word;
+    // while off: will the model fit, one line under the Memory legend ("Model fits · needs ~42 GB" / "Needs ~4.0 GB
+    // more" / "May read from SSD"), in its tone: 0 fine, 1 warn, 2 muted; under the block when Memory is folded away
+    in property <string> fit-line;
     in property <int> fit-tone;
     // the update line: "Update available · v1.2.3" (empty: hidden) and its links
     in property <string> update-note;
@@ -617,7 +636,6 @@ export component AppWindow inherits Window {
     in property <string> legend-apps;
     in property <string> legend-free;
     in property <float> need-tick: -1;
-    in property <string> need-line;
     in property <bool> need-short;
     in property <string> ram-caption;
     in property <string> ram-total;
@@ -706,6 +724,12 @@ export component AppWindow inherits Window {
     pure function group(j: int) -> int { return j <= root.stat-more-at ? 0 : 1; }
     pure function speed-at(j: int, p: int) -> bool {
         return j >= 0 && root.group(j) == root.group(p) && (root.kind-at(j) == 3 || root.kind-at(j) == 4);
+    }
+    // Memory sits in the closed group: its fit line shows under the engine block instead
+    property <bool> memory-folded: !root.expanded && (root.folded-kind(0) || root.folded-kind(1)
+        || root.folded-kind(2) || root.folded-kind(3) || root.folded-kind(4) || root.folded-kind(5));
+    pure function folded-kind(j: int) -> bool {
+        return root.stat-slots.length > j && root.stat-slots[j] == 0 && j > root.stat-more-at;
     }
     pure function slot-shown(p: int) -> bool {
         if p < 0 || p >= root.stat-slots.length { return false; }
@@ -844,13 +868,6 @@ export component AppWindow inherits Window {
                                     horizontal-alignment: right;
                                     vertical-alignment: center;
                                     overflow: elide;
-                                }
-                                // while off: the fit verdict, the only coloured part ("· fits in RAM")
-                                if root.fit-word != "": Text {
-                                    text: " · " + root.fit-word;
-                                    color: root.fit-tone == 0 ? Theme.ok : root.fit-tone == 1 ? Theme.warn : Theme.muted;
-                                    font-size: Theme.fs-label;
-                                    vertical-alignment: center;
                                 }
                             }
                         }
@@ -1005,12 +1022,19 @@ export component AppWindow inherits Window {
 
             // ---- the notices under the block, each left-aligned: a stop waiting for the reply, the message (an
             // error or a note), a warning, the update
-            if root.message != "" || root.message-link != "" || root.apps-closed-text != ""
+            if (root.memory-folded && root.fit-line != "") || root.message != "" || root.message-link != ""
+                || root.apps-closed-text != ""
                 || root.warning != "" || root.warning-why != "" || root.warning-fix != "" || root.update-note != ""
                 || root.pending-line != "": VerticalLayout {
                 padding-top: 12px;
                 padding-bottom: 2px;
                 spacing: 10px;
+                // the fit verdict, when Memory (its home) is in the closed group: never hidden
+                if root.memory-folded && root.fit-line != "": FitLine {
+                    text: root.fit-line;
+                    tone: root.fit-tone;
+                    mark: false;
+                }
                 // while off: what the last turn-off closed and its Reopen, or the reopen's progress; gone after a
                 // reopen or the next start
                 if root.apps-closed-text != "": Notice {
@@ -1263,7 +1287,8 @@ export component AppWindow inherits Window {
                                     number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                                     legend-engine: root.legend-engine; legend-apps: root.legend-apps;
                                     legend-free: root.legend-free;
-                                    need-tick: root.need-tick; need-line: root.need-line; need-short: root.need-short;
+                                    need-tick: root.need-tick; need-short: root.need-short;
+                                    fit-line: root.fit-line; fit-tone: root.fit-tone;
                                     segs: root.ram-segs; segs-open: root.ram-segs-open;
                                     ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
                                     ram-open <=> root.ram-open;

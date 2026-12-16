@@ -2648,10 +2648,6 @@ fn main() -> Result<(), slint::PlatformError> {
             show_message(&ui, &message);
             // a failed start: its own log opens from the line under it
             let has_log = c.problem_log().is_some();
-            // while off: will the configured model fit now (its past runs against the RAM free now)
-            let fit = c.fit_badge();
-            ui.set_fit_word(fit.as_ref().map(|f| f.word()).unwrap_or_default().into());
-            ui.set_fit_tone(fit.as_ref().map_or(2, |f| f.tone()));
             let (why, fix) = c.slow_why();
             ui.set_warning_why(why.unwrap_or_default().into());
             ui.set_warning_fix(fix.unwrap_or_default().into());
@@ -2854,7 +2850,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 let need = breakdowns::need(c.need_mb.filter(|_| c.ui == Ui::Idle), m.total_mb, m.avail_mb);
                 ui.set_need_tick(need.as_ref().map_or(-1.0, |n| n.tick as f32));
                 ui.set_need_short(need.as_ref().is_some_and(|n| n.short));
-                ui.set_need_line(need.map(|n| n.line).unwrap_or_default().into());
+                // while off: will the configured model fit now (its past runs against the RAM free now), as one
+                // line under the Memory legend, with the need's figure
+                let fit = c.fit_badge();
+                let (line, tone) = agent_start_core::fit_badge::memory_line(fit.as_ref(),
+                                                                            need.as_ref().map(|n| n.line.as_str()));
+                ui.set_fit_line(line.into());
+                ui.set_fit_tone(tone);
             }
             // the coloured bars, redrawn only while the window is on screen (the scans behind them run only then)
             if ui.window().is_visible() && !ui.window().is_minimized() {
