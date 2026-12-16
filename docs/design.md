@@ -109,8 +109,10 @@ and the speeds keep their header with a muted "—" (Context also an empty bar),
 Warnings (GPU fit, errors, update available) appear as one line under the engine block in `warn` / `danger`
 text with a word, not as banners or extra boxes.
 
-**Pins:** each stat's label row carries a pin at the right, always visible in `muted`, `accent` when pinned, hit
-area at least 28 px. Saved in `state.json` `pinned` (same field and values as today).
+**Pins:** each stat's label row carries a pin at the right, `muted`, `accent` when pinned, hit area at least 28 px.
+It shows only while the pointer is over that stat or the stat has the keyboard's focus (a 150 ms fade, none with
+animations off); its place is kept, so the numbers never move. Where a stat sits already says whether it is pinned.
+Saved in `state.json` `pinned` (same field and values as today).
 
 ## Models, History, Settings
 

@@ -1,8 +1,8 @@
 // Agent Start's window (docs/design.md). Drawn by Slint's software renderer (CPU, double-buffered): no VRAM, no flash
-// on resize. Overview: the raised, centered engine block with the one full-width on/off button; under it, on the
+// on resize. Overview: the raised engine block (state and engine in its corners, the name centred, one button); on the
 // window background and separated by 1 px lines, the stats (Memory, Video memory, Context, Speeds): the pinned ones
-// always open, the unpinned ones in one group under a quiet row, a centred chevron, that opens and closes it. A bottom bar
-// switches between Overview, Models, History and Settings.
+// always open, the unpinned ones in one group under a quiet row, a centred chevron, that opens and closes it. A bottom
+// bar switches between Overview, Models, History and Settings.
 // All behaviour lives in Rust (main.rs, engine_ctl and the *_ctl controllers); this file only draws and forwards.
 
 // one app the start may close (the sweep list): its tick, name, RAM (the number column) and VRAM when it has some
@@ -212,6 +212,8 @@ component MemorySection inherits Section {
     in property <[SegRow]> ram-rows;
     in-out property <bool> ram-open;
     in property <bool> pinned;
+    // the pin shows while the stat is under the pointer or has the focus
+    in property <bool> pin-shown: true;
     callback toggle-pin();
     HorizontalLayout {
         spacing: 4px;
@@ -229,6 +231,7 @@ component MemorySection inherits Section {
         }
         Pin {
             pinned: root.pinned;
+            shown: root.pin-shown;
             what: "Memory";
             clicked => { root.toggle-pin(); }
         }
@@ -283,6 +286,8 @@ component VramSection inherits Section {
     in property <string> caption;
     in-out property <bool> open;
     in property <bool> pinned;
+    // the pin shows while the stat is under the pointer or has the focus
+    in property <bool> pin-shown: true;
     callback toggle-pin();
     property <bool> full: root.frac > 0.9;
     HorizontalLayout {
@@ -301,6 +306,7 @@ component VramSection inherits Section {
         }
         Pin {
             pinned: root.pinned;
+            shown: root.pin-shown;
             what: "Video memory";
             clicked => { root.toggle-pin(); }
         }
@@ -346,6 +352,8 @@ component ContextSection inherits Section {
     // off, loading, or no context figure from the engine: a muted "—" and an empty bar
     in property <bool> idle;
     in property <bool> pinned;
+    // the pin shows while the stat is under the pointer or has the focus
+    in property <bool> pin-shown: true;
     callback toggle-pin();
     HorizontalLayout {
         spacing: 4px;
@@ -377,6 +385,7 @@ component ContextSection inherits Section {
         }
         Pin {
             pinned: root.pinned;
+            shown: root.pin-shown;
             what: "Context";
             clicked => { root.toggle-pin(); }
         }
@@ -464,6 +473,8 @@ component SpeedRow inherits HorizontalLayout {
     in property <[float]> bars;
     in property <string> number;
     in property <bool> pinned;
+    // the pin shows while the stat is under the pointer or has the focus
+    in property <bool> pin-shown: true;
     callback toggle-pin();
     spacing: 8px;
     height: Theme.hit;
@@ -496,6 +507,7 @@ component SpeedRow inherits HorizontalLayout {
     }
     Pin {
         pinned: root.pinned;
+        shown: root.pin-shown;
         what: root.label;
         clicked => { root.toggle-pin(); }
     }
@@ -1195,6 +1207,8 @@ export component AppWindow inherits Window {
                 property <bool> shown: root.slot-shown(p);
                 property <bool> pinned: p < root.stat-more-at;
                 property <bool> header: kind == 5;
+                // the pin: shown while the pointer is over the stat, it has the keyboard's focus, or it is dragged
+                property <bool> pin-shown: hover-ta.has-hover || slot.has-focus || root.drag-from == p;
                 property <string> key: root.key-of(kind);
                 // a speed row next to another speed row: no line and no padding between them, as one section
                 property <bool> speed: kind == 3 || kind == 4;
@@ -1277,96 +1291,101 @@ export component AppWindow inherits Window {
                     }
                     cancelled => { root.drag-from = -1; }
 
-                    col := VerticalLayout {
-                        // a stat in full (an unpinned one fades in when its group opens)
-                        if slot.shown && !slot.header: SlotFade {
-                            fade: p > root.stat-more-at;
-                            VerticalLayout {
-                                if kind == 0: MemorySection {
-                                    line: slot.line;
-                                    number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
-                                    legend-engine: root.legend-engine; legend-apps: root.legend-apps;
-                                    legend-free: root.legend-free;
-                                    need-tick: root.need-tick; need-short: root.need-short;
-                                    fit-line: root.fit-line; fit-tone: root.fit-tone;
-                                    segs: root.ram-segs; segs-open: root.ram-segs-open;
-                                    ram-caption: root.ram-caption; ram-total: root.ram-total; ram-rows: root.ram-rows;
-                                    ram-open <=> root.ram-open;
-                                    pinned: slot.pinned;
-                                    toggle-pin => { root.toggle-pin(slot.key); }
-                                }
-                                if kind == 1: VramSection {
-                                    line: slot.line;
-                                    number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs;
-                                    segs-open: root.vram-segs-open;
-                                    legend-engine: root.vram-legend-engine; legend-other: root.vram-legend-other;
-                                    legend-free: root.vram-legend-free; rows: root.vram-rows;
-                                    caption: root.vram-caption; open <=> root.vram-open;
-                                    pinned: slot.pinned;
-                                    toggle-pin => { root.toggle-pin(slot.key); }
-                                }
-                                // off, loading, or no figure from the engine: a muted "—" and an empty bar
-                                if kind == 2: ContextSection {
-                                    line: slot.line;
-                                    idle: !root.serving || !root.ctx-shown;
-                                    number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone;
-                                    segs: root.ctx-segs; segs-open: root.ctx-segs-open;
-                                    legend: root.ctx-legend;
-                                    rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source;
-                                    files: root.ctx-files;
-                                    open <=> root.ctx-open; files-open <=> root.ctx-files-open;
-                                    pinned: slot.pinned;
-                                    toggle-pin => { root.toggle-pin(slot.key); }
-                                }
-                                if slot.speed: Section {
-                                    line: slot.line;
-                                    pad-top: slot.tight-top ? 0px : slot.line ? Theme.section-pad : 4px;
-                                    pad-bottom: slot.tight-bottom ? 0px : Theme.section-pad;
-                                    if root.serving && root.metrics-down: Notice {
-                                        head: "Metrics unavailable";
-                                        body: "The engine does not answer its polls.";
-                                    }
-                                    // off or loading: the label and a muted "—", no history yet
-                                    if !root.serving || !root.metrics-down: SpeedRow {
-                                        label: slot.what;
-                                        bars: !root.serving ? root.no-bars : kind == 3 ? root.decode : root.prompt;
-                                        number: !root.serving ? "" : kind == 3 ? root.decode-value : root.prompt-value;
-                                        pinned: slot.pinned;
+                    // the pointer over the stat (its buttons included): its pin shows
+                    hover-ta := TouchArea {
+                        col := VerticalLayout {
+                            // a stat in full (an unpinned one fades in when its group opens)
+                            if slot.shown && !slot.header: SlotFade {
+                                fade: p > root.stat-more-at;
+                                VerticalLayout {
+                                    if kind == 0: MemorySection {
+                                        line: slot.line;
+                                        number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
+                                        legend-engine: root.legend-engine; legend-apps: root.legend-apps;
+                                        legend-free: root.legend-free;
+                                        need-tick: root.need-tick; need-short: root.need-short;
+                                        fit-line: root.fit-line; fit-tone: root.fit-tone;
+                                        segs: root.ram-segs; segs-open: root.ram-segs-open;
+                                        ram-caption: root.ram-caption; ram-total: root.ram-total;
+                                        ram-rows: root.ram-rows;
+                                        ram-open <=> root.ram-open;
+                                        pinned: slot.pinned; pin-shown: slot.pin-shown;
                                         toggle-pin => { root.toggle-pin(slot.key); }
+                                    }
+                                    if kind == 1: VramSection {
+                                        line: slot.line;
+                                        number: root.vram-number; frac: root.vram-frac; segs: root.vram-segs;
+                                        segs-open: root.vram-segs-open;
+                                        legend-engine: root.vram-legend-engine; legend-other: root.vram-legend-other;
+                                        legend-free: root.vram-legend-free; rows: root.vram-rows;
+                                        caption: root.vram-caption; open <=> root.vram-open;
+                                        pinned: slot.pinned; pin-shown: slot.pin-shown;
+                                        toggle-pin => { root.toggle-pin(slot.key); }
+                                    }
+                                    // off, loading, or no figure from the engine: a muted "—" and an empty bar
+                                    if kind == 2: ContextSection {
+                                        line: slot.line;
+                                        idle: !root.serving || !root.ctx-shown;
+                                        number: root.ctx-number; note: root.ctx-note; tone: root.ctx-tone;
+                                        segs: root.ctx-segs; segs-open: root.ctx-segs-open;
+                                        legend: root.ctx-legend;
+                                        rows: root.ctx-rows; header: root.ctx-header; source: root.ctx-source;
+                                        files: root.ctx-files;
+                                        open <=> root.ctx-open; files-open <=> root.ctx-files-open;
+                                        pinned: slot.pinned; pin-shown: slot.pin-shown;
+                                        toggle-pin => { root.toggle-pin(slot.key); }
+                                    }
+                                    if slot.speed: Section {
+                                        line: slot.line;
+                                        pad-top: slot.tight-top ? 0px : slot.line ? Theme.section-pad : 4px;
+                                        pad-bottom: slot.tight-bottom ? 0px : Theme.section-pad;
+                                        if root.serving && root.metrics-down: Notice {
+                                            head: "Metrics unavailable";
+                                            body: "The engine does not answer its polls.";
+                                        }
+                                        // off or loading: the label and a muted "—", no history yet
+                                        if !root.serving || !root.metrics-down: SpeedRow {
+                                            label: slot.what;
+                                            bars: !root.serving ? root.no-bars : kind == 3 ? root.decode : root.prompt;
+                                            number: !root.serving ? ""
+                                                : kind == 3 ? root.decode-value : root.prompt-value;
+                                            pinned: slot.pinned; pin-shown: slot.pin-shown;
+                                            toggle-pin => { root.toggle-pin(slot.key); }
+                                        }
                                     }
                                 }
                             }
-                        }
-                        // the unpinned stats' group: one quiet row, a chevron centred on it, opens and closes it
-                        if slot.shown && slot.header: VerticalLayout {
-                            spacing: 0px;
-                            if slot.line: Divider { }
-                            Rectangle {
-                                height: 32px;
-                                accessible-role: button;
-                                accessible-label: root.more-label;
-                                accessible-expanded: root.expanded;
-                                accessible-action-default => { root.set-expanded(!root.expanded); }
-                                // the hover shows the row is one control, without words
+                            // the unpinned stats' group: one quiet row, a chevron centred on it, opens and closes it
+                            if slot.shown && slot.header: VerticalLayout {
+                                spacing: 0px;
+                                if slot.line: Divider { }
                                 Rectangle {
-                                    width: 56px;
-                                    height: 24px;
-                                    border-radius: 6px;
-                                    background: more-ta.pressed ? Theme.press : more-ta.has-hover ? Theme.hover
-                                        : transparent;
-                                    animate background { duration: Theme.fast; easing: Motion.ease; }
-                                }
-                                Text {
-                                    text: root.expanded ? Theme.i-chevron-up : Theme.i-chevron-down;
-                                    font-family: Theme.icon-font;
-                                    font-size: 10px;
-                                    color: more-ta.has-hover ? Theme.text-2 : Theme.muted;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                                more-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.set-expanded(!root.expanded); }
+                                    height: 32px;
+                                    accessible-role: button;
+                                    accessible-label: root.more-label;
+                                    accessible-expanded: root.expanded;
+                                    accessible-action-default => { root.set-expanded(!root.expanded); }
+                                    // the hover shows the row is one control, without words
+                                    Rectangle {
+                                        width: 56px;
+                                        height: 24px;
+                                        border-radius: 6px;
+                                        background: more-ta.pressed ? Theme.press : more-ta.has-hover ? Theme.hover
+                                            : transparent;
+                                        animate background { duration: Theme.fast; easing: Motion.ease; }
+                                    }
+                                    Text {
+                                        text: root.expanded ? Theme.i-chevron-up : Theme.i-chevron-down;
+                                        font-family: Theme.icon-font;
+                                        font-size: 10px;
+                                        color: more-ta.has-hover ? Theme.text-2 : Theme.muted;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    more-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.set-expanded(!root.expanded); }
+                                    }
                                 }
                             }
                         }

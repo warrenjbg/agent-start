@@ -758,6 +758,8 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         set_pin(&ui, k, true);
     }
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-serving-{t}.bmp")));
+    // the pins show only on the stat under the pointer (or with the focus): Video memory hovered, the others not
+    hover_shot(win, &ui, (120.0, VRAM_LABEL_Y + 20.0), &dir.join(format!("overview-pin-hover-{t}.bmp")));
     // the default pins (memory only): the others in the group, closed ("4 more"), then open
     set_pin(&ui, "vram", false);
     set_pin(&ui, "context", false);
