@@ -1,7 +1,7 @@
 // Agent Start's window (docs/design.md). Drawn by Slint's software renderer (CPU, double-buffered): no VRAM, no flash
 // on resize. Overview: the raised, centered engine block with the one full-width on/off button; under it, on the
 // window background and separated by 1 px lines, the stats (Memory, Video memory, Context, Speeds): the pinned ones
-// always open, the unpinned ones in one group under a quiet "3 more" row that opens and closes it. A bottom bar
+// always open, the unpinned ones in one group under a quiet row, a centred chevron, that opens and closes it. A bottom bar
 // switches between Overview, Models, History and Settings.
 // All behaviour lives in Rust (main.rs, engine_ctl and the *_ctl controllers); this file only draws and forwards.
 
@@ -657,7 +657,7 @@ export component AppWindow inherits Window {
     in property <string> prompt-value;
 
     // ---- the stats' slots (panels.rs): 0 Memory, 1 Video memory, 2 Context, 3 Generating, 4 Reading prompt and
-    // 5 the unpinned group's header ("3 more"), in the user's order (state.json stat_order). The stats above the
+    // 5 the unpinned group's header (a chevron), in the user's order (state.json stat_order). The stats above the
     // header are pinned (state.json "pinned") and always open; the ones under it show while the group is open
     in property <[int]> stat-slots: [0, 5, 1, 2, 3, 4];
     in property <int> stat-more-at: 1;
@@ -667,8 +667,9 @@ export component AppWindow inherits Window {
     // the slot at the first index goes to the gap before the second (0..=length); main.rs saves the new order
     callback stat-move(int, int);
     property <int> unpinned-count: root.stat-slots.length - 1 - root.stat-more-at;
-    // the group's header: how many stats it holds ("3 more"); while a drag over an all-pinned list shows it, "More"
-    property <string> more-label: root.unpinned-count > 0 ? root.unpinned-count + " more" : "More";
+    // the group's header is a chevron alone; its spoken name says what it does ("Show 3 more stats" / "Hide stats")
+    property <string> more-label: root.expanded ? "Hide stats"
+        : root.unpinned-count == 1 ? "Show 1 more stat" : "Show " + root.unpinned-count + " more stats";
     // a drag: the slot being dragged (-1 none), the pointer's window y, and the gap it would drop into
     property <int> drag-from: -1;
     property <length> drag-y;
@@ -1189,7 +1190,7 @@ export component AppWindow inherits Window {
 
 
             // ---- the stats in the user's order (state.json stat_order): the pinned ones (always open), the group's
-            // header ("3 more"), then the unpinned ones while the group is open. Press anywhere on a stat and move:
+            // header (a chevron), then the unpinned ones while the group is open. Press anywhere on a stat and move:
             // it lifts and drags to another slot (past the header it is unpinned, above it pinned); a press that does
             // not move stays a click on what is under it (the label's fold, the pin). Tab to a stat and Up / Down
             // move it.
@@ -1339,34 +1340,32 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        // the unpinned stats' group: one quiet row ("3 more") and its chevron open and close it
+                        // the unpinned stats' group: one quiet row, a chevron centred on it, opens and closes it
                         if slot.shown && slot.header: VerticalLayout {
                             spacing: 0px;
                             if slot.line: Divider { }
                             Rectangle {
-                                height: 36px;
+                                height: 32px;
                                 accessible-role: button;
                                 accessible-label: root.more-label;
                                 accessible-expanded: root.expanded;
                                 accessible-action-default => { root.set-expanded(!root.expanded); }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    Text {
-                                        text: root.more-label;
-                                        color: more-ta.has-hover ? Theme.text-2 : Theme.muted;
-                                        font-size: Theme.fs-label;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                    }
-                                    Text {
-                                        text: root.expanded ? Theme.i-chevron-up : Theme.i-chevron-down;
-                                        font-family: Theme.icon-font;
-                                        font-size: 10px;
-                                        color: more-ta.has-hover ? Theme.text-2 : Theme.muted;
-                                        vertical-alignment: center;
-                                        width: Theme.hit;
-                                        horizontal-alignment: center;
-                                    }
+                                // the hover shows the row is one control, without words
+                                Rectangle {
+                                    width: 56px;
+                                    height: 24px;
+                                    border-radius: 6px;
+                                    background: more-ta.pressed ? Theme.press : more-ta.has-hover ? Theme.hover
+                                        : transparent;
+                                    animate background { duration: Theme.fast; easing: Motion.ease; }
+                                }
+                                Text {
+                                    text: root.expanded ? Theme.i-chevron-up : Theme.i-chevron-down;
+                                    font-family: Theme.icon-font;
+                                    font-size: 10px;
+                                    color: more-ta.has-hover ? Theme.text-2 : Theme.muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
                                 }
                                 more-ta := TouchArea {
                                     mouse-cursor: pointer;

@@ -3,7 +3,7 @@
 //! `stat_order` is the Rust app's own (the order the user dragged the stats into). Old files without it keep the
 //! design's order; a `stats_open` key (per-stat folds, briefly in a build of this app) is ignored.
 //!
-//! The window draws one list of slots: the pinned stats in order (always open), the group's header row ("3 more"),
+//! The window draws one list of slots: the pinned stats in order (always open), the group's header row (a chevron),
 //! then the unpinned ones in order, shown in full while the group is open. A drag (or Move up / Move down) moves a
 //! stat to another place in that list; past the header it is unpinned, above it pinned.
 

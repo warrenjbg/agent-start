@@ -20,7 +20,7 @@ which one, how much room is left" at a glance, follows the Windows light/dark se
 | Density | Comfortable |
 | Navigation | Bottom bar with icon + label: Overview, Models, History, Settings. One window with four views, instead of separate windows |
 | Theme | Follow the Windows app theme (light/dark) by default, both designed, switching live; Settings > Theme can fix Light or Dark (state.json `theme`) |
-| Pins | Each stat can be pinned (always shown, open); the unpinned ones sit together in one group under a quiet "3 more" row with a chevron that opens and closes the whole group. Drag a stat anywhere on it; across that row it pins or unpins |
+| Pins | Each stat can be pinned (always shown, open); the unpinned ones sit together in one group under a quiet row, a chevron alone, centred, that opens and closes the whole group. Drag a stat anywhere on it; across that row it pins or unpins |
 
 Impeccable (impeccable.style) was used as the critique; it agreed with all of the above except the centered engine
 block (it prefers one left alignment line). The owner chose centered; keep it centered.
@@ -95,8 +95,8 @@ Top to bottom:
 5. **Speeds**: two inline rows, "Generating" and "Reading prompt", 7-bar recent history (newest in
    accent), number "41 tok/s".
 
-The pinned stats come first, in the user's order, always open. Under them one quiet header row, muted "3 more"
-(the count of stats in it, not a sentence) with a chevron at the right, opens and closes the group of unpinned
+The pinned stats come first, in the user's order, always open. Under them one quiet header row, a muted chevron
+centred on it (no words; spoken as "Show 3 more stats" / "Hide stats"), opens and closes the group of unpinned
 stats (state.json `stats_expanded`); inside it each stat shows in full with its pin. No pinned stat: everything sits
 in the group; all pinned: no header. Dragging a stat across the header pins or unpins it. Off and loading: Context
 and the speeds keep their header with a muted "—" (Context also an empty bar), not a sentence.
