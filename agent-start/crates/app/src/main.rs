@@ -2859,6 +2859,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         ui.set_model_warn(b.warn);
                         ui.set_model_legend(b.legend.into());
                         ui.set_model_legend_short(b.legend_short.into());
+                        // while the pointer is on the model: what it would leave free
+                        // (short: nothing would be left, and the model's own words say so)
+                        let after = if b.warn && b.free_after_mb < 0.05 * 1024.0 { String::new() }
+                                    else { format!("Free after {}", num(b.free_after_mb)) };
+                        ui.set_legend_free_after(after.into());
                     }
                     None => ui.set_model_width(-1.0),
                 }

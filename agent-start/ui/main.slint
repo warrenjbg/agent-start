@@ -208,6 +208,7 @@ component MemorySection inherits Section {
     in property <bool> model-warn;
     in property <string> model-legend;
     in property <string> model-legend-short;   // "· SSD" for "· may use SSD", when the line would not fit
+    in property <string> legend-free-after;    // "Free after 3.6 GB" while the pointer is on the model; "": unchanged
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -270,6 +271,12 @@ component MemorySection inherits Section {
                 border-width: 1px;
                 border-color: root.model-warn ? Theme.warn : Theme.accent;
             }
+            // the pointer on the outline: the same as on its legend entry (a 6 px bar, 3 px more above and below)
+            TouchArea {
+                y: -3px;
+                height: parent.height + 6px;
+                changed has-hover => { root.bar-hover = self.has-hover; }
+            }
         }
     }
     Rectangle { height: Theme.legend-gap; }
@@ -281,15 +288,23 @@ component MemorySection inherits Section {
         m-model := Text { visible: false; text: root.model-legend; font-size: Theme.fs-label; }
         m-short := Text { visible: false; text: root.model-legend-short; font-size: Theme.fs-label; }
         m-free := Text { visible: false; text: root.legend-free; font-size: Theme.fs-label; }
+        m-after := Text { visible: false; text: root.legend-free-after; font-size: Theme.fs-label; }
     }
+    // the pointer on the model (its legend entry or its outline on the bar): Free says what the model would leave
+    property <bool> legend-hover;
+    property <bool> bar-hover;
+    property <bool> model-hover: root.model-width >= 0 && (root.legend-hover || root.bar-hover);
+    // Free's place: the wider of its two wordings, so nothing moves when they swap
+    property <length> free-width: root.model-width >= 0 ? max(m-free.preferred-width, m-after.preferred-width)
+        : m-free.preferred-width;
     // swatch (8) + its gap (5) per entry, 12 between entries; Free is bare beside the model. "SSD" only when the line
     // would not fit even with the Apps entry at its narrowest ("Ap…")
     property <bool> squeeze: root.model-width >= 0
-        && 13px + 24px + 12px + 13px + m-model.preferred-width + 12px + m-free.preferred-width > legend-row.width;
+        && 13px + 24px + 12px + 13px + m-model.preferred-width + 12px + root.free-width > legend-row.width;
     // the Apps entry gets what the others leave (its words elide in it), at most its own width
     property <length> model-text: root.squeeze ? m-short.preferred-width : m-model.preferred-width;
     property <length> apps-width: clamp(
-        legend-row.width - 12px - 13px - root.model-text - 12px - m-free.preferred-width,
+        legend-row.width - 12px - 13px - root.model-text - 12px - root.free-width,
         13px + 24px, 13px + m-apps.preferred-width);
     legend-row := HorizontalLayout {
         spacing: 12px;
@@ -298,15 +313,32 @@ component MemorySection inherits Section {
         if root.model-width < 0: Swatch { color: Theme.apps; label: root.legend-apps; give-way: true; }
         if root.model-width >= 0: Swatch { color: Theme.apps; label: root.legend-apps; give-way: true;
             width: root.apps-width; }
-        // the model, outlined as on the bar; short or maybe the SSD: in warn (and no Free: nothing is left)
-        if root.model-width >= 0: Swatch {
-            hollow: true;
-            color: root.model-warn ? Theme.warn : Theme.accent;
-            label: root.squeeze ? root.model-legend-short : root.model-legend;
-            label-color: root.model-warn ? Theme.warn : Theme.muted;
+        // the model, outlined as on the bar; short or maybe the SSD: in warn. The pointer on it: Free swaps its words
+        if root.model-width >= 0: Rectangle {
+            width: model-sw.preferred-width;
+            model-sw := Swatch {
+                hollow: true;
+                color: root.model-warn ? Theme.warn : Theme.accent;
+                label: root.squeeze ? root.model-legend-short : root.model-legend;
+                label-color: root.model-warn ? Theme.warn : root.model-hover ? Theme.text-2 : Theme.muted;
+            }
+            TouchArea { changed has-hover => { root.legend-hover = self.has-hover; } }
         }
-        // Free: bare words beside the model (the track after the outline says it), its swatch otherwise
-        if root.legend-free != "": Swatch { outlined: true; bare: root.model-width >= 0; label: root.legend-free; }
+        // Free: what is free now; bare words beside the model (the track after the outline says it), its swatch
+        // otherwise. With the pointer on the model: what it would leave ("Free after 3.6 GB"; short: unchanged, the
+        // model's own words say it)
+        if root.legend-free != "" && root.model-width < 0: Swatch { outlined: true; label: root.legend-free; }
+        if root.legend-free != "" && root.model-width >= 0: Rectangle {
+            width: root.free-width;
+            Text {
+                x: 0;
+                text: root.model-hover && root.legend-free-after != "" ? root.legend-free-after : root.legend-free;
+                color: root.model-hover && root.legend-free-after != "" ? Theme.text-2 : Theme.muted;
+                animate color { duration: Theme.fast; easing: Motion.ease; }
+                font-size: Theme.fs-label;
+                vertical-alignment: center;
+            }
+        }
     }
     if root.ram-open: SegList { caption: root.ram-caption; total: root.ram-total; rows: root.ram-rows; }
 }
@@ -700,6 +732,7 @@ export component AppWindow inherits Window {
     in property <bool> model-warn;
     in property <string> model-legend;
     in property <string> model-legend-short;   // "· SSD" for "· may use SSD", when the line would not fit
+    in property <string> legend-free-after;    // "Free after 3.6 GB" while the pointer is on the model; "": unchanged
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -1357,6 +1390,7 @@ export component AppWindow inherits Window {
                                         model-start: root.model-start; model-width: root.model-width;
                                         model-warn: root.model-warn; model-legend: root.model-legend;
                                         model-legend-short: root.model-legend-short;
+                                        legend-free-after: root.legend-free-after;
                                         segs: root.ram-segs; segs-open: root.ram-segs-open;
                                         ram-caption: root.ram-caption; ram-total: root.ram-total;
                                         ram-rows: root.ram-rows;

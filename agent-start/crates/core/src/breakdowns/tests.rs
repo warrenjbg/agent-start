@@ -502,10 +502,12 @@ fn the_model_is_drawn_on_the_memory_bar_while_off() {
     let b = model_bar(Some(31.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Fits)).unwrap();
     assert!((b.start - 0.5).abs() < 1e-9 && (b.width - 31.0 / 64.0).abs() < 1e-9 && !b.warn);
     assert_eq!((b.legend.as_str(), b.legend_short.as_str()), ("Model ~31 GB", "Model ~31 GB"));
+    assert!((b.free_after_mb - 1.0 * G).abs() < 1e-9, "on hover: what the model would leave");
     // short: it takes all that is free, in warn
     let b = model_bar(Some(36.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Short(4.0))).unwrap();
     assert!((b.width - 0.5).abs() < 1e-9 && b.warn);
     assert_eq!(b.legend, "Model ~36 GB · 4.0 GB short", "no second tilde");
+    assert_eq!(b.free_after_mb, 0.0, "short: nothing left");
     // may read from the SSD: its need, in warn; the short form for a tight line
     let b = model_bar(Some(20.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Maybe)).unwrap();
     assert!((b.width - 20.0 / 64.0).abs() < 1e-9 && b.warn);

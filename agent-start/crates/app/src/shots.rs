@@ -284,6 +284,10 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     shoot(win, &ui, 330, 900, &dir.join(format!("models-empty-{t}.bmp")));
 }
 
+/// Where the off Overview's Memory legend sits (logical px): its line, and the model's entry on it.
+const MEMORY_LEGEND_Y: f32 = 196.0;
+const MODEL_LEGEND_X: f32 = 150.0;
+
 /// Where the Models pictures point (logical px): the second row of the list, the refresh button.
 const ROW2_Y: f32 = 118.0;
 const REFRESH_X: f32 = 216.0;
@@ -853,6 +857,9 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
                 ui.set_model_warn(b.warn);
                 ui.set_model_legend(b.legend.into());
                 ui.set_model_legend_short(b.legend_short.into());
+                let after = if b.warn && b.free_after_mb < 0.05 * 1024.0 { String::new() }
+                            else { format!("Free after {:.1} GB", b.free_after_mb / 1024.0) };
+                ui.set_legend_free_after(after.into());
             }
             None => ui.set_model_width(-1.0),
         }
@@ -868,6 +875,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     };
     model(10.0, Fit::Fits);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
+    // the pointer on the model's legend entry: Free says what the model would leave; short: Free unchanged
+    hover_shot(win, &ui, (MODEL_LEGEND_X, MEMORY_LEGEND_Y), &dir.join(format!("overview-off-free-after-{t}.bmp")));
+    model(24.6, Fit::Short(4.0));
+    hover_shot(win, &ui, (MODEL_LEGEND_X + 20.0, MEMORY_LEGEND_Y),
+               &dir.join(format!("overview-off-free-after-short-{t}.bmp")));
+    model(10.0, Fit::Fits);
     model(24.6, Fit::Short(4.0));
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-short-{t}.bmp")));
     for (k, need, fit) in [("fits", 10.0, Fit::Fits), ("short", 24.6, Fit::Short(4.0)), ("ssd", 14.0, Fit::Ssd),

@@ -254,7 +254,8 @@ pub fn need(need_mb: Option<f64>, total_mb: f64, avail_mb: f64) -> Option<Need> 
 /// The model drawn on the Memory bar while off (or preparing a start): an outlined segment right after the apps,
 /// inside the free space, as wide as its need against the same total (`start` and `width` as fractions of it), and
 /// its legend words; `legend_short` is the same with "may use SSD" cut to "SSD", for a line that would not fit
-/// otherwise. The legend's Free stays what is free right now (never "free after the model"). Fits: its need, in the
+/// otherwise. The legend's Free stays what is free right now; `free_after_mb` is what would be left with the model
+/// loaded (0 when it is short), shown only while the pointer is on the model. Fits: its need, in the
 /// accent. Short: it takes all that is free, in the warn colour, "Model ~31 GB · 4.0 GB short". Might read from the
 /// SSD: its need, in the warn colour, "· may use SSD". None when the need, the RAM or the fit is unknown: nothing
 /// is drawn rather than a guess.
@@ -265,6 +266,7 @@ pub struct ModelBar {
     pub warn: bool,
     pub legend: String,
     pub legend_short: String,
+    pub free_after_mb: f64,
 }
 
 pub fn model_bar(need_mb: Option<f64>, total_mb: f64, avail_mb: f64, fit: Option<&crate::fit_badge::Fit>)
@@ -289,7 +291,7 @@ pub fn model_bar(need_mb: Option<f64>, total_mb: f64, avail_mb: f64, fit: Option
         Fit::Ssd | Fit::Maybe => (part, true, format!("{name} · may use SSD"), format!("{name} · SSD")),
         Fit::Unknown => return None,
     };
-    Some(ModelBar { start, width: width / total, warn, legend, legend_short })
+    Some(ModelBar { start, width: width / total, warn, legend, legend_short, free_after_mb: free - width })
 }
 
 /// The section's headline figure: what is in use of the whole, "50.2 of 64 GB" (RAM: `whole_total`, the total in
