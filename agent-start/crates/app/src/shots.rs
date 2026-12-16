@@ -119,9 +119,9 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     ui.set_busy(true);
     ui.set_state_title("Loading".into());
     ui.set_state_tone(2);
-    ui.set_status_detail("· experts into RAM · 0:42".into());
+    ui.set_status_detail("Strata · 0:42".into());
     ui.set_load_frac(0.55);
-    ui.set_load_line("about 45 GB · usually 1:05".into());
+    ui.set_load_line("experts into RAM · about 45 GB · usually 1:05".into());
     ui.set_pending_line("When ready, switches to gemma-3-12b-it-Q4_K_M".into());
     shoot(win, &ui, 330, 600, &dir.join(format!("overview-queued-switch-{t}.bmp")));
     ui.set_pending_line("".into());
@@ -740,7 +740,7 @@ const DROP_Y: f32 = 458.0;
 fn serving(ui: &AppWindow) {
     ui.set_state_title("Serving".into());
     ui.set_state_tone(1);
-    ui.set_status_detail("· Strata · up 2h 14m".into());
+    ui.set_status_detail("Strata · up 2h 14m".into());
     ui.set_serving(true);
     ui.set_busy(false);
 }
@@ -781,13 +781,13 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_busy(true);
     ui.set_state_title("Loading".into());
     ui.set_state_tone(2);
-    ui.set_status_detail("· experts into RAM · 0:42".into());
+    ui.set_status_detail("Strata · 0:42".into());
     ui.set_load_frac(0.55);
-    ui.set_load_line("about 45 GB · usually 1:05".into());
+    ui.set_load_line("experts into RAM · about 45 GB · usually 1:05".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-loading-{t}.bmp")));
     // the engine log says it loads the slow way
-    ui.set_status_detail("· Low-RAM mode · 0:51".into());
-    ui.set_load_line("reading experts from SSD · slower".into());
+    ui.set_status_detail("Strata · 0:51".into());
+    ui.set_load_line("Low-RAM mode · reading experts from SSD · slower".into());
     ui.set_load_warn(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-loading-lowram-{t}.bmp")));
     ui.set_load_frac(-1.0);
@@ -796,7 +796,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_busy(false);
     ui.set_serving(true);
     ui.set_state_title("Serving".into());
-    ui.set_status_detail("· Low-RAM mode".into());
+    ui.set_status_detail("Strata · Low-RAM mode".into());
     crate::show_warning(&ui, "Reading from SSD (slower) · ~3.2 GB short");
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-{t}.bmp")));
     // why: the engine log's reason, and the fix it names as text to copy
@@ -817,7 +817,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_busy(true);
     ui.set_stopping(true);
     ui.set_state_title("Stopping".into());
-    ui.set_status_detail("· Strata".into());
+    ui.set_status_detail("Strata".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-stopping-{t}.bmp")));
     ui.set_stopping(false);
     ui.set_busy(false);
@@ -826,7 +826,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     // an agent between two requests: its tool runs
     crate::show_warning(&ui, "");
     ui.set_state_tone(1);
-    ui.set_status_detail("· Agent running web_search".into());
+    ui.set_status_detail("Strata · Agent running web_search".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-tool-{t}.bmp")));
     ui.set_state_tone(2);
     ui.set_serving(false);
@@ -835,15 +835,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_busy(false);
     ui.set_state_title("Off".into());
     ui.set_state_tone(0);
-    ui.set_status_detail("· Strata".into());
+    ui.set_status_detail("Strata".into());
     ui.set_mem_engine(0.0);
     ui.set_mem_number("11.4 of 32 GB".into());
     breakdown_view::show_ram(&ui, Some((32768.0, 21094.4)), None, "Strata", Some(&many_apps()));
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6 GB".into());
-    // what Turn on closes first (shown only when it will close them), by the apps' display names
-    ui.set_apps_close_names("Epic Games Launcher, EOS Overlay Renderer".into());
-    ui.set_apps_close_gb("1.7 GB".into());
     ui.set_need_tick(0.66);
     ui.set_need_line("Needs ~10 GB".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
@@ -856,25 +853,22 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_need_short(false);
     ui.set_need_tick(0.66);
     ui.set_need_line("Needs ~10 GB".into());
-    // the fit verdict in the status line, in its words; "fits" with the list skipped closes nothing (no line),
-    // "fits-ask" is the same with "Ask which apps to close" on (the line stays)
-    for (k, (word, tone), closes) in [("fits", ("fits in RAM", 0), false), ("fits-ask", ("fits in RAM", 0), true),
-                                      ("short", ("~4.0 GB short", 1), true), ("ssd", ("reads from SSD", 1), true),
-                                      ("unknown", ("size unknown", 2), true), ("maybe", ("may need SSD mode", 1), true)]
+    // the fit verdict, in its words
+    for (k, (word, tone)) in [("fits", ("fits in RAM", 0)), ("short", ("~4.0 GB short", 1)),
+                              ("ssd", ("reads from SSD", 1)), ("unknown", ("size unknown", 2)),
+                              ("maybe", ("may need SSD mode", 1))]
     {
         ui.set_fit_word(word.into());
         ui.set_fit_tone(tone);
-        ui.set_apps_close_names(if closes { "Epic Games Launcher, EOS Overlay Renderer +1 more" } else { "" }.into());
         shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
     }
     ui.set_fit_word("".into());
-    ui.set_apps_close_names("".into());
     ui.set_need_tick(-1.0);
     ui.set_need_line("".into());
     // the engine stopped by itself: the state, the run log's telling lines, Open log, Restart
     ui.set_state_title("Stopped unexpectedly".into());
     ui.set_state_tone(3);
-    ui.set_status_detail("· exit code 0xC0000005".into());
+    ui.set_status_detail("Strata · exit code 0xC0000005".into());
     crate::show_message(&ui, "RuntimeError: CUDA error: an illegal memory access was encountered\nstrata serve: the \
                               engine process ended");
     ui.set_message_is_error(true);
@@ -890,16 +884,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_main_label("".into());
     ui.set_state_title("Off".into());
     ui.set_state_tone(0);
-    ui.set_status_detail("· Strata".into());
+    ui.set_status_detail("Strata".into());
     // the Apps section: only the reopen row (what the last turn-off closed and freed), then both rows, then a
     // reopen running (its progress, no button)
     ui.set_apps_closed_text("Brave was closed last time".into());
     ui.set_apps_can_reopen(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-reopen-{t}.bmp")));
-    ui.set_apps_close_names("Cyberpunk2077".into());
-    ui.set_apps_close_gb("3.6 GB".into());
-    shoot(win, &ui, 330, 900, &dir.join(format!("overview-apps-both-{t}.bmp")));
-    ui.set_apps_close_names("".into());
     ui.set_apps_closed_text("Reopening apps 1/2 · Brave started".into());
     ui.set_apps_can_reopen(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-apps-reopening-{t}.bmp")));
@@ -929,7 +919,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     // closing apps before a start
     ui.set_state_title("Preparing".into());
     ui.set_state_tone(2);
-    ui.set_status_detail("· choose apps to close".into());
+    ui.set_status_detail("Strata".into());
     ui.set_busy(true);
     // "Free up RAM first?": one verdict, App / RAM / Video columns ("–" under 0.1 GB), the open-windows line only
     // under a ticked app with windows, Reopen afterwards, one primary and one secondary button
@@ -974,7 +964,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-ram-{t}.bmp")));
     ui.set_ram_open(false);
     // Turn off while a reply runs: the busy question, in place (busy_dialog.py)
-    ui.set_status_detail("· 312 tokens · 41.2 tok/s".into());
+    ui.set_status_detail("Strata · 312 tokens · 41.2 tok/s".into());
     ui.set_state_title("Generating".into());
     ask(&ui, ["Strata is busy", "", "Stopping now cuts this reply off.", "Turn off when it's done",
               "Turn off now", "Keep running"], true);

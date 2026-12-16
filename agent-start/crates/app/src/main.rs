@@ -240,6 +240,19 @@ impl AppNames {
     }
 }
 
+/// The engine block's top-right corner from the status line's detail ("· Strata · up 2h 14m" -> "Strata · up 2h
+/// 14m"; "· exit code 0x…" -> "Strata · exit code 0x…"): always the engine first.
+fn engine_corner(name: &str, detail: &str) -> String {
+    let rest = detail.trim().trim_start_matches('·').trim();
+    if rest.is_empty() || rest == name {
+        return name.to_string();
+    }
+    match rest.strip_prefix(name) {
+        Some(after) if after.trim_start().starts_with('·') => rest.to_string(),
+        _ => format!("{name} · {rest}"),
+    }
+}
+
 /// How long the engine has served, for the status line: "up <1 min", "up 14 min", "up 2h 14m".
 fn uptime(mins: u64) -> String {
     format!("up {}", agent_start_core::ui_text::duration_min(mins))
@@ -2541,7 +2554,12 @@ fn main() -> Result<(), slint::PlatformError> {
             match &load {
                 Some(l) => {
                     ui.set_load_frac(l.frac);
-                    ui.set_load_line(l.line.clone().into());
+                    // the phase leads the line under the bar ("experts into RAM · about 45 GB · usually 1:05"):
+                    // the block's corner has room for the engine and the time only
+                    let phase = l.label.strip_prefix("Loading ").unwrap_or(&l.label);
+                    let line = [phase, l.line.as_str()].iter().filter(|s| !s.is_empty()).copied()
+                        .collect::<Vec<_>>().join(" · ");
+                    ui.set_load_line(line.into());
                     ui.set_load_warn(l.warn);
                 }
                 None => ui.set_load_frac(-1.0),
@@ -2641,21 +2659,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let closed = c.closed_row();
             ui.set_apps_closed_text(closed.as_ref().map(|r| r.0.clone()).unwrap_or_default().into());
             ui.set_apps_can_reopen(closed.as_ref().is_some_and(|r| r.1));
-            // what Turn on would close (a read-only scan while off), under any note
-            // only when Turn on will really close them (the start flow's rule: nothing closes when the model surely
-            // fits and the list is skipped), named as the close-apps list names them ("Epic Games", not the exe)
-            let close = c.turn_on_closes().filter(|_| {
-                c.ui == Ui::Idle && c.failed.is_none() && c.crashed.is_none() && c.setup_error.is_none()
-            });
-            if let Some(p) = close {
-                app_names.want(p.apps.iter().map(|a| a.1.as_str()));
-            }
-            let close_names = close.map(|p| {
-                let names: Vec<String> = p.apps.iter().map(|(n, exe)| app_names.name(exe, n)).collect();
-                engine_ctl::names_row(names.iter().map(String::as_str))
-            });
-            ui.set_apps_close_names(close_names.unwrap_or_default().into());
-            ui.set_apps_close_gb(close.map(|p| format!("{:.1} GB", p.mb / 1024.0)).unwrap_or_default().into());
+            // (what Turn on would close is not shown: the close-apps list opens at Turn on whenever it will close
+            // apps; the preview scan still runs for the fit badge's figures)
             ui.set_message_link(if has_log { "Open log" } else { "" }.into());
             // a downloaded update starts its installer only at a quiet moment: no start, stop or app sweep under
             // way, no Browse… dialog waiting for an answer, no model download / delete / delete question in the
@@ -2690,7 +2695,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 let (toggle, enabled) = tray_toggle(&c);
                 *tray_look_t.borrow_mut() = TrayLook { tone, tip: tray_tip(title, &detail, ctx), toggle, enabled };
             }
-            ui.set_status_detail(detail.into());
+            // the block's top-right corner: the engine, then the one short fact ("Strata · up 2h 14m"); while
+            // loading the time alone (the phase is on the line under the bar)
+            let corner = match (&c.ui, &load) {
+                (Ui::Starting(_), Some(l)) => format!("{name} · {}", l.elapsed),
+                _ => engine_corner(&name, &detail),
+            };
+            ui.set_status_detail(corner.into());
             ui.set_serving(c.ui == Ui::Serving);
             match ctx {
                 Some(f) => {
@@ -3078,6 +3089,21 @@ mod loose_line_tests {
         // other notes and errors stay
         assert_eq!(loose_line("Strata is no longer running".into(), card, false), "Strata is no longer running");
         assert_eq!(loose_line("Closed port".into(), card, true), "Closed port");
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::engine_corner;
+
+    #[test]
+    fn the_corner_always_starts_with_the_engine() {
+        assert_eq!(engine_corner("Strata", "· Strata"), "Strata");
+        assert_eq!(engine_corner("Strata", "· Strata · up 2h 14m"), "Strata · up 2h 14m");
+        assert_eq!(engine_corner("Strata", "· exit code 0xC0000005"), "Strata · exit code 0xC0000005");
+        assert_eq!(engine_corner("llama.cpp", "· 312 tokens · 41 tok/s"), "llama.cpp · 312 tokens · 41 tok/s");
+        assert_eq!(engine_corner("Strata", ""), "Strata");
+        assert_eq!(engine_corner("Strata", "· Strata2 run"), "Strata · Strata2 run", "a prefix is not the name");
     }
 }
 

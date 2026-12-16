@@ -34,19 +34,21 @@ impl EngineCtl {
     }
 
     /// The start flow's rule for the close-apps list: skipped (nothing closed) when "Ask which apps to close" is
-    /// off and the model surely fits. The Off block's "Closes … first" line reads the same rule, so it never
-    /// promises a close that Turn on will not do.
+    /// off and the model surely fits.
     pub fn sweep_skipped(&self, plan: Option<&agent_start_core::ram_plan::RamPlan>) -> bool {
         self.skip_sweep_fits && self.surely_fits(plan)
     }
 
     /// sweep_skipped on what the plan said alone (the preview keeps only that).
+    #[cfg(test)]
     fn sweep_skipped_when(&self, enough_now: Option<bool>) -> bool {
         self.skip_sweep_fits && self.surely_fits_when(enough_now)
     }
 
     /// While off: the apps Turn on will offer to close first, as the last preview scan found them; None when it
-    /// closes nothing (no app could close, or the list is skipped because the model fits).
+    /// closes nothing (no app could close, or the list is skipped because the model fits). The window no longer
+    /// shows this (the close-apps list opens at Turn on); kept for the test that the preview and the start agree.
+    #[cfg(test)]
     pub fn turn_on_closes(&self) -> Option<&super::PreviewApps> {
         self.preview_apps.as_ref().filter(|p| !p.apps.is_empty() && !self.sweep_skipped_when(p.enough_now))
     }

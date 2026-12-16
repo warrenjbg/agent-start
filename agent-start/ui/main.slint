@@ -545,7 +545,7 @@ export component AppWindow inherits Window {
     in property <string> model-name;
     in property <string> state-title: "Off";
     in property <int> state-tone;        // 0 off (muted), 1 serving (ok), 2 loading / busy (warn), 3 error (danger)
-    in property <string> status-detail;  // muted, after the state word: "· Strata · up 2h 14m"
+    in property <string> status-detail;  // the block's top-right corner, muted: "Strata · up 2h 14m"
     in property <bool> serving;
     in property <bool> busy;
     // a message that must be read in full (an error, or a note): word-wrapped under the block, never cut
@@ -557,10 +557,7 @@ export component AppWindow inherits Window {
     callback open-log();
     // the Apps section's Reopen: the apps closed for the engine that did not come back by themselves (one click)
     callback offer-clicked();
-    // while off, the Apps section: what Turn on would close (names, "3.6 GB") and what the last turn-off closed
-    // ("Brave · freed 3.6 GB", or the reopen's progress) with its Reopen button
-    in property <string> apps-close-names;
-    in property <string> apps-close-gb;
+    // while off: what the last turn-off closed ("Brave · freed 3.6 GB", or the reopen's progress) with its Reopen
     in property <string> apps-closed-text;
     in property <bool> apps-can-reopen;
     // one warning line (GPU fit, a nearly full context): its own words, in the warn colour
@@ -809,10 +806,54 @@ export component AppWindow inherits Window {
                 border-color: Theme.border;
                 VerticalLayout {
                     padding: Theme.pad-block;
-                    padding-top: 14px;
                     spacing: Theme.gap-block;
                     VerticalLayout {
-                        spacing: 2px;
+                        spacing: 6px;
+                        // the corners: the state (dot and word) at the left, the engine and its one fact at the right
+                        HorizontalLayout {
+                            spacing: 10px;
+                            height: 16px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: root.state-tone == 1 ? Theme.ok : root.state-tone == 2 ? Theme.warn
+                                            : root.state-tone == 3 ? Theme.danger : Theme.muted;
+                                        animate background { duration: Theme.fast; easing: Motion.ease; }
+                                    }
+                                }
+                                Text {
+                                    text: root.state-title;
+                                    color: Theme.text-2;
+                                    font-size: Theme.fs-label;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 0px;
+                                alignment: end;
+                                Text {
+                                    text: root.status-detail;
+                                    color: Theme.muted;
+                                    font-size: Theme.fs-label;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                // while off: the fit verdict, the only coloured part ("· fits in RAM")
+                                if root.fit-word != "": Text {
+                                    text: " · " + root.fit-word;
+                                    color: root.fit-tone == 0 ? Theme.ok : root.fit-tone == 1 ? Theme.warn : Theme.muted;
+                                    font-size: Theme.fs-label;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
                         // the model's name opens the model switcher
                         HorizontalLayout {
                             alignment: center;
@@ -850,46 +891,6 @@ export component AppWindow inherits Window {
                                     mouse-cursor: pointer;
                                     clicked => { root.open-picker(); }
                                 }
-                            }
-                        }
-                        // dot, state word, then the muted rest
-                        HorizontalLayout {
-                            alignment: center;
-                            spacing: 6px;
-                            height: 18px;
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 6px;
-                                    height: 6px;
-                                    border-radius: 3px;
-                                    background: root.state-tone == 1 ? Theme.ok : root.state-tone == 2 ? Theme.warn
-                                        : root.state-tone == 3 ? Theme.danger : Theme.muted;
-                                    animate background { duration: Theme.fast; easing: Motion.ease; }
-                                }
-                            }
-                            Text {
-                                text: root.state-title;
-                                color: Theme.text-2;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                            }
-                            if root.status-detail != "": Text {
-                                text: root.status-detail;
-                                color: Theme.muted;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                max-width: root.fit-word != "" ? 120px : 200px;
-                            }
-                            // while off: the fit verdict, the only coloured part ("· fits in RAM")
-                            if root.fit-word != "": Text {
-                                text: "· " + root.fit-word;
-                                color: root.fit-tone == 0 ? Theme.ok : root.fit-tone == 1 ? Theme.warn : Theme.muted;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                max-width: 140px;
                             }
                         }
                     }
@@ -997,35 +998,6 @@ export component AppWindow inherits Window {
                                 label: "Cancel";
                                 clicked => { root.sweep-cancel(); }
                             }
-                        }
-                    }
-                    // while off: what Turn on would close first, quietly, and "Change" to open that list now (it
-                    // opens the same "Free up RAM first?" list Turn on does: nothing closes until it is confirmed)
-                    if root.apps-close-names != "": HorizontalLayout {
-                        spacing: 8px;
-                        // long names elide; "first · 1.7 GB" always shows
-                        HorizontalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 0px;
-                            Text {
-                                text: "Closes " + root.apps-close-names;
-                                color: Theme.muted;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: " first · " + root.apps-close-gb;
-                                color: Theme.muted;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                            }
-                        }
-                        Link {
-                            text: "Change";
-                            accessible-label: "Change which apps close at start";
-                            clicked => { root.toggle-engine(); }
                         }
                     }
                 }

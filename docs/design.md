@@ -13,7 +13,7 @@ which one, how much room is left" at a glance, follows the Windows light/dark se
 |---|---|
 | Accent | Mono: a cool off-white in dark (`#dfe3ec`), near-black in light (`#2a2c35`). No hue accent |
 | On/off | One full-width button inside the engine block: "Turn on" filled with the accent; "Turn off" neutral fill with a red power icon only; "Cancel" neutral while loading or stopping |
-| Engine block | The only raised surface on Overview; contents **centered** (model name, then status line, then the button) |
+| Engine block | The only raised surface on Overview, "corners" layout: the state top-left, the engine and its fact top-right, the model name centred (the only centred thing), then the button |
 | Sections | Everything below the engine block sits on the window background, separated by 1 px dividers |
 | Bars | Thin (6 px), segments 2 px apart, radius 2, each with a text legend under it |
 | Speeds | Inline rows: label left, recent history (7 bars) in the middle, number right |
@@ -82,11 +82,13 @@ the status dot never blinks. Honour Windows' "Animation effects" off: no motion,
 
 Top to bottom:
 
-1. **Engine block** (raised, centered): model name with a small selector icon; status line (dot, state word, then
-   muted "· Strata · up 2h 14m" / "· Strata · about 3 s left" / "· Strata · 512k context"; while off the fit
-   verdict ends it, in its own colour: "Off · Strata · fits in RAM"); the full-width button; while off, under it,
-   "Closes Epic Games, Steam first · 1.7 GB  Change" only when Turn on will really close apps.
-   Clicking the name opens the model switcher (a list in a surface panel over Overview, not a new window).
+1. **Engine block** (raised), "corners" in every state: top-left the state, a dot and a word (muted Off, `warn`
+   Preparing / Loading / Stopping, `ok` Serving, `danger` errors); top-right, muted, the engine and the one short
+   fact ("Strata", "Strata · up 2h 14m", "Strata · 0:42" while loading, "Strata · exit code 0x…"); in the centre the
+   model name with its selector chevron (opens the model switcher), the only centred thing; then the full-width
+   button. While loading, the bar and one line under it ("experts into RAM · about 45 GB · usually 1:05"). An open
+   question replaces the button. Nothing says what Turn on will close: the close-apps list opens at Turn on when it
+   will.
 2. **Memory**: label "Memory", number "21.0 of 32 GB"; bar segments engine (accent), apps (`apps`), free (track);
    legend "Strata 9.6 · Apps 11.4 · Free 11.0". When off: "Apps 11.4 · Free 20.6 · Needs about 9.6".
 3. **Video memory**: one segment; `warn` for the bar and number above 90%, else `second`.
