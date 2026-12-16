@@ -223,17 +223,23 @@ component MemorySection inherits Section {
             label: "Memory";
             open <=> root.ram-open;
         }
-        Text {
-            text: root.number;
-            color: Theme.text;
-            font-size: Theme.fs-number;
-            vertical-alignment: center;
-        }
-        Pin {
-            pinned: root.pinned;
-            shown: root.pin-shown;
-            what: "Memory";
-            clicked => { root.toggle-pin(); }
+        // the number and its pin as one: the pin's place closes while it is hidden, so the number
+        // sits flush with the bar's right edge and slides left when the pin shows
+        HorizontalLayout {
+            spacing: 0px;
+            horizontal-stretch: 0;
+            Text {
+                text: root.number;
+                color: Theme.text;
+                font-size: Theme.fs-number;
+                vertical-alignment: center;
+            }
+            Pin {
+                pinned: root.pinned;
+                shown: root.pin-shown;
+                what: "Memory";
+                clicked => { root.toggle-pin(); }
+            }
         }
     }
     Rectangle { height: 6px; }
@@ -297,18 +303,24 @@ component VramSection inherits Section {
             label: "Video memory";
             open <=> root.open;
         }
-        Text {
-            text: root.number;
-            color: root.full ? Theme.warn : Theme.text;
-            font-size: Theme.fs-number;
-            vertical-alignment: center;
-            animate color { duration: Theme.fast; easing: Motion.ease; }
-        }
-        Pin {
-            pinned: root.pinned;
-            shown: root.pin-shown;
-            what: "Video memory";
-            clicked => { root.toggle-pin(); }
+        // the number and its pin as one: the pin's place closes while it is hidden, so the number
+        // sits flush with the bar's right edge and slides left when the pin shows
+        HorizontalLayout {
+            spacing: 0px;
+            horizontal-stretch: 0;
+            Text {
+                text: root.number;
+                color: root.full ? Theme.warn : Theme.text;
+                font-size: Theme.fs-number;
+                vertical-alignment: center;
+                animate color { duration: Theme.fast; easing: Motion.ease; }
+            }
+            Pin {
+                pinned: root.pinned;
+                shown: root.pin-shown;
+                what: "Video memory";
+                clicked => { root.toggle-pin(); }
+            }
         }
     }
     Rectangle { height: 6px; }
@@ -376,18 +388,25 @@ component ContextSection inherits Section {
             font-size: Theme.fs-label;
             vertical-alignment: center;
         }
-        Text {
-            text: root.idle ? "—" : root.number;
-            color: root.idle ? Theme.muted : root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn : Theme.text;
-            font-size: Theme.fs-number;
-            vertical-alignment: center;
-            animate color { duration: Theme.fast; easing: Motion.ease; }
-        }
-        Pin {
-            pinned: root.pinned;
-            shown: root.pin-shown;
-            what: "Context";
-            clicked => { root.toggle-pin(); }
+        // the number and its pin as one: the pin's place closes while it is hidden, so the number
+        // sits flush with the bar's right edge and slides left when the pin shows
+        HorizontalLayout {
+            spacing: 0px;
+            horizontal-stretch: 0;
+            Text {
+                text: root.idle ? "—" : root.number;
+                color: root.idle ? Theme.muted : root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.warn
+                    : Theme.text;
+                font-size: Theme.fs-number;
+                vertical-alignment: center;
+                animate color { duration: Theme.fast; easing: Motion.ease; }
+            }
+            Pin {
+                pinned: root.pinned;
+                shown: root.pin-shown;
+                what: "Context";
+                clicked => { root.toggle-pin(); }
+            }
         }
     }
     Rectangle { height: 6px; }
@@ -497,19 +516,25 @@ component SpeedRow inherits HorizontalLayout {
             background: i == root.bars.length - 1 ? Theme.accent : Theme.history;
         }
     }
-    Text {
-        text: root.number == "" ? "—" : root.number;
-        width: 76px;
-        color: root.number == "" || root.number == "—" ? Theme.muted : Theme.text;
-        font-size: Theme.fs-number;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-    }
-    Pin {
-        pinned: root.pinned;
-        shown: root.pin-shown;
-        what: root.label;
-        clicked => { root.toggle-pin(); }
+    // the number and its pin as one: the pin's place closes while it is hidden, so the number
+    // sits flush with the bar's right edge and slides left when the pin shows
+    HorizontalLayout {
+        spacing: 0px;
+        horizontal-stretch: 0;
+        Text {
+            text: root.number == "" ? "—" : root.number;
+            width: 76px;
+            color: root.number == "" || root.number == "—" ? Theme.muted : Theme.text;
+            font-size: Theme.fs-number;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        Pin {
+            pinned: root.pinned;
+            shown: root.pin-shown;
+            what: root.label;
+            clicked => { root.toggle-pin(); }
+        }
     }
 }
 

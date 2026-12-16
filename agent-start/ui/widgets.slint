@@ -260,18 +260,26 @@ export component Swatch inherits HorizontalLayout {
 export component Pin inherits Rectangle {
     in property <bool> pinned;
     in property <string> what;
-    // drawn only while its stat is under the pointer or has the focus; its place and hit area stay either way
+    // drawn only while its stat is under the pointer or has the focus: hidden, its place closes (the width slides
+    // to 0 with the usual 150 ms, none with animations off), so what stands before it moves into the room
     in property <bool> shown: true;
     callback clicked();
-    width: Theme.hit;
+    width: root.shown ? Theme.hit : 0px;
+    animate width { duration: Theme.fast; easing: Motion.ease; }
     height: Theme.hit;
+    clip: true;
     border-radius: 6px;
     background: !root.shown ? transparent : ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fast; easing: Motion.ease; }
     accessible-role: button;
     accessible-label: (root.pinned ? "Unpin " : "Pin ") + root.what;
     accessible-action-default => { root.clicked(); }
+    // the icon keeps its 28 px box at the right edge while the place opens or closes
     Text {
+        x: root.width - Theme.hit;
+        width: Theme.hit;
+        horizontal-alignment: center;
+        vertical-alignment: center;
         text: root.pinned ? Theme.i-pinned : Theme.i-pin;
         font-family: Theme.icon-font;
         font-size: 12px;
@@ -279,6 +287,7 @@ export component Pin inherits Rectangle {
         animate color { duration: Theme.fast; easing: Motion.ease; }
     }
     ta := TouchArea {
+        enabled: root.shown;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }

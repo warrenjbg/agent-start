@@ -111,7 +111,8 @@ text with a word, not as banners or extra boxes.
 
 **Pins:** each stat's label row carries a pin at the right, `muted`, `accent` when pinned, hit area at least 28 px.
 It shows only while the pointer is over that stat or the stat has the keyboard's focus (a 150 ms fade, none with
-animations off); its place is kept, so the numbers never move. Where a stat sits already says whether it is pinned.
+animations off). Hidden, its place closes: the number sits flush with the bar's right edge and slides left (150 ms
+ease-out, instant with animations off) to make room when the pin shows. Where a stat sits says whether it is pinned.
 Saved in `state.json` `pinned` (same field and values as today).
 
 ## Models, History, Settings
