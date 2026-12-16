@@ -252,8 +252,9 @@ pub fn need(need_mb: Option<f64>, total_mb: f64, avail_mb: f64) -> Option<Need> 
 }
 
 /// The model drawn on the Memory bar while off (or preparing a start): an outlined segment right after the apps,
-/// as wide as its need against the same total (`start` and `width` as fractions of it), the legend's words and what
-/// stays free after it (MB; None when the one-line legend has no room for it: short or SSD). Fits: its need, in the
+/// inside the free space, as wide as its need against the same total (`start` and `width` as fractions of it), and
+/// its legend words; `legend_short` is the same with "may use SSD" cut to "SSD", for a line that would not fit
+/// otherwise. The legend's Free stays what is free right now (never "free after the model"). Fits: its need, in the
 /// accent. Short: it takes all that is free, in the warn colour, "Model ~31 GB · 4.0 GB short". Might read from the
 /// SSD: its need, in the warn colour, "· may use SSD". None when the need, the RAM or the fit is unknown: nothing
 /// is drawn rather than a guess.
@@ -263,7 +264,7 @@ pub struct ModelBar {
     pub width: f64,
     pub warn: bool,
     pub legend: String,
-    pub free_mb: Option<f64>,
+    pub legend_short: String,
 }
 
 pub fn model_bar(need_mb: Option<f64>, total_mb: f64, avail_mb: f64, fit: Option<&crate::fit_badge::Fit>)
@@ -278,27 +279,17 @@ pub fn model_bar(need_mb: Option<f64>, total_mb: f64, avail_mb: f64, fit: Option
     let start = (total - free) / total;
     let name = format!("Model ~{:.0} GB", need / 1024.0);
     let part = need.min(free);
-    match fit? {
-        Fit::Fits => {
-            Some(ModelBar { start, width: part / total, warn: false, legend: name, free_mb: Some(free - part) })
+    let (width, warn, legend, legend_short) = match fit? {
+        Fit::Fits => (part, false, name.clone(), name),
+        // "Model ~31 GB · 2.4 GB short": the tilde is on the model already
+        f @ Fit::Short(_) => {
+            let l = format!("{name} · {}", f.word().trim_start_matches('~'));
+            (free, true, l.clone(), l)
         }
-        f @ Fit::Short(_) => Some(ModelBar {
-            start,
-            width: free / total,
-            warn: true,
-            // "Model ~31 GB · 2.4 GB short": the tilde is on the model already
-            legend: format!("{name} · {}", f.word().trim_start_matches('~')),
-            free_mb: None,
-        }),
-        Fit::Ssd | Fit::Maybe => Some(ModelBar {
-            start,
-            width: part / total,
-            warn: true,
-            legend: format!("{name} · may use SSD"),
-            free_mb: None, // one legend line: the warning takes Free's place
-        }),
-        Fit::Unknown => None,
-    }
+        Fit::Ssd | Fit::Maybe => (part, true, format!("{name} · may use SSD"), format!("{name} · SSD")),
+        Fit::Unknown => return None,
+    };
+    Some(ModelBar { start, width: width / total, warn, legend, legend_short })
 }
 
 /// The section's headline figure: what is in use of the whole, "50.2 of 64 GB" (RAM: `whole_total`, the total in

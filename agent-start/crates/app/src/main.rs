@@ -2847,8 +2847,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_legend_apps(format!("Apps {}", num(apps)).into());
                 ui.set_legend_free(format!("Free {}", num(m.avail_mb)).into());
                 // off or preparing a start: the model drawn on the bar after the apps, as wide as its need (Strata's
-                // arena, from its log), outlined; short or maybe the SSD in the warn colour. Free is what is left
-                // after it. Unknown: nothing drawn
+                // arena, from its log), outlined; short or maybe the SSD in the warn colour. The legend's Free stays
+                // what is free now. Unknown: nothing drawn
                 use agent_start_core::fit_badge::Fit;
                 let fit = c.fit_badge();
                 let need = c.need_mb.filter(|_| matches!(c.ui, Ui::Idle | Ui::Preparing));
@@ -2858,7 +2858,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         ui.set_model_width(b.width as f32);
                         ui.set_model_warn(b.warn);
                         ui.set_model_legend(b.legend.into());
-                        ui.set_legend_free(b.free_mb.map(|f| format!("Free {}", num(f))).unwrap_or_default().into());
+                        ui.set_model_legend_short(b.legend_short.into());
                     }
                     None => ui.set_model_width(-1.0),
                 }

@@ -247,6 +247,7 @@ export component Swatch inherits HorizontalLayout {
     horizontal-stretch: root.give-way ? 1 : 0;
     if !root.bare: VerticalLayout {
         alignment: center;
+        horizontal-stretch: 0;
         Rectangle {
             width: 8px;
             height: 8px;
@@ -262,6 +263,7 @@ export component Swatch inherits HorizontalLayout {
         font-size: Theme.fs-label;
         vertical-alignment: center;
         overflow: elide;
+        horizontal-stretch: 1;
         min-width: root.give-way ? 24px : self.preferred-width;
     }
 }

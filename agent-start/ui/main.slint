@@ -207,6 +207,7 @@ component MemorySection inherits Section {
     in property <float> model-width: -1;
     in property <bool> model-warn;
     in property <string> model-legend;
+    in property <string> model-legend-short;   // "· SSD" for "· may use SSD", when the line would not fit
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -272,17 +273,36 @@ component MemorySection inherits Section {
         }
     }
     Rectangle { height: Theme.legend-gap; }
-    // always one line: when room runs out the Apps entry elides first, the model's entry never
-    HorizontalLayout {
+    // always one line: when room runs out the Apps entry elides first, then "may use SSD" becomes "SSD"; the model's
+    // and Free's words stay whole. The full words are measured off the line (they do not depend on it: no loop)
+    Rectangle {
+        height: 0px;
+        m-apps := Text { visible: false; text: root.legend-apps; font-size: Theme.fs-label; }
+        m-model := Text { visible: false; text: root.model-legend; font-size: Theme.fs-label; }
+        m-short := Text { visible: false; text: root.model-legend-short; font-size: Theme.fs-label; }
+        m-free := Text { visible: false; text: root.legend-free; font-size: Theme.fs-label; }
+    }
+    // swatch (8) + its gap (5) per entry, 12 between entries; Free is bare beside the model. "SSD" only when the line
+    // would not fit even with the Apps entry at its narrowest ("Ap…")
+    property <bool> squeeze: root.model-width >= 0
+        && 13px + 24px + 12px + 13px + m-model.preferred-width + 12px + m-free.preferred-width > legend-row.width;
+    // the Apps entry gets what the others leave (its words elide in it), at most its own width
+    property <length> model-text: root.squeeze ? m-short.preferred-width : m-model.preferred-width;
+    property <length> apps-width: clamp(
+        legend-row.width - 12px - 13px - root.model-text - 12px - m-free.preferred-width,
+        13px + 24px, 13px + m-apps.preferred-width);
+    legend-row := HorizontalLayout {
         spacing: 12px;
         alignment: start;
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
-        Swatch { color: Theme.apps; label: root.legend-apps; give-way: true; }
+        if root.model-width < 0: Swatch { color: Theme.apps; label: root.legend-apps; give-way: true; }
+        if root.model-width >= 0: Swatch { color: Theme.apps; label: root.legend-apps; give-way: true;
+            width: root.apps-width; }
         // the model, outlined as on the bar; short or maybe the SSD: in warn (and no Free: nothing is left)
         if root.model-width >= 0: Swatch {
             hollow: true;
             color: root.model-warn ? Theme.warn : Theme.accent;
-            label: root.model-legend;
+            label: root.squeeze ? root.model-legend-short : root.model-legend;
             label-color: root.model-warn ? Theme.warn : Theme.muted;
         }
         // Free: bare words beside the model (the track after the outline says it), its swatch otherwise
@@ -679,6 +699,7 @@ export component AppWindow inherits Window {
     in property <float> model-width: -1;
     in property <bool> model-warn;
     in property <string> model-legend;
+    in property <string> model-legend-short;   // "· SSD" for "· may use SSD", when the line would not fit
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -1335,6 +1356,7 @@ export component AppWindow inherits Window {
                                         legend-free: root.legend-free;
                                         model-start: root.model-start; model-width: root.model-width;
                                         model-warn: root.model-warn; model-legend: root.model-legend;
+                                        model-legend-short: root.model-legend-short;
                                         segs: root.ram-segs; segs-open: root.ram-segs-open;
                                         ram-caption: root.ram-caption; ram-total: root.ram-total;
                                         ram-rows: root.ram-rows;

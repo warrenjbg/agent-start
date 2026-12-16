@@ -90,14 +90,16 @@ Top to bottom:
    question replaces the button. Nothing says what Turn on will close: the close-apps list opens at Turn on when it
    will.
 2. **Memory**: label "Memory", number "21.0 of 32 GB"; bar segments engine (accent), apps (`apps`), free (track);
-   legend "Strata 9.6 · Apps 11.4 · Free 11.0". Off or preparing, when the model's need is
-   known: the would-be model drawn on the bar right after the apps, as wide as its need, as a 1 px outline (accent;
-   chosen over a faint fill, which sat too close to the track), the free track after it. The legend stays one line:
-   "■ Apps 18.6 GB  ⬚ Model ~31 GB  Free 14.1 GB" (a hollow swatch for Model, Free as bare words while the model is
-   shown). Short: the outline takes all that is free, in `warn`, "⬚ Model ~31 GB · 2.4 GB short", no Free; may read
-   from the SSD: its need in `warn`, "· may use SSD", no Free. Unknown: nothing drawn (core::breakdowns::model_bar).
-   When Memory sits in the closed group, only a model that does not fit says so under the engine block ("~4.0 GB
-   short of RAM"). Loading and serving: the engine's real segment, as before.
+   legend "Strata 9.6 · Apps 11.4 · Free 11.0". Off or preparing, when the model's need is known: the would-be model
+   drawn on the bar right after the apps, as wide as its need, as a 1 px outline (accent; chosen over a faint fill,
+   which sat too close to the track), the free track after it. The legend stays one line, Apps, Model, Free: "■ Apps
+   18.2 GB  ⬚ Model ~42 GB  Free 45.8 GB" (a hollow swatch for Model, Free as bare words while the model is shown).
+   Free is always what is free right now, never what would be left after the model. Short: the outline takes all that
+   is free, in `warn`, "⬚ Model ~31 GB · 2.4 GB short  Free 29.2 GB"; may read from the SSD: its need in `warn`, "·
+   may use SSD". When the line would not fit, the Apps entry elides first, then "may use SSD" becomes "SSD"; Model
+   and Free stay whole. Unknown: nothing drawn (core::breakdowns::model_bar). When Memory sits in the closed group,
+   only a model that does not fit says so under the engine block ("~4.0 GB short of RAM"). Loading and serving: the
+   engine's real segment, as before.
 3. **Video memory**: one segment; `warn` for the number (and a plain bar) above 90%, else `second`; no extra
    "Nearly full" line.
 4. **Context**: segments prompt (accent) and replies (`second`) where the engine reports the split;

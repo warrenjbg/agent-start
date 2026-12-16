@@ -852,13 +852,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
                 ui.set_model_width(b.width as f32);
                 ui.set_model_warn(b.warn);
                 ui.set_model_legend(b.legend.into());
-                ui.set_legend_free(b.free_mb.map(|f| format!("Free {:.1} GB", f / 1024.0)).unwrap_or_default().into());
+                ui.set_model_legend_short(b.legend_short.into());
             }
-            None => {
-                ui.set_model_width(-1.0);
-                ui.set_legend_free("Free 20.6 GB".into());
-            }
+            None => ui.set_model_width(-1.0),
         }
+        // Free: what is free right now, whatever the model would take
+        ui.set_legend_free("Free 20.6 GB".into());
         let short = match &fit {
             f @ Fit::Short(_) => format!("{} of RAM", f.word()),
             Fit::Ssd | Fit::Maybe => "May read from SSD".to_string(),
@@ -881,8 +880,11 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     model(14.0, Fit::Ssd);
     ui.set_legend_apps("Apps 104.6 GB".into());
     ui.set_model_legend("Model ~131 GB · may use SSD".into());
+    ui.set_model_legend_short("Model ~131 GB · SSD".into());
+    ui.set_legend_free("Free 123.4 GB".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-long-{t}.bmp")));
     ui.set_legend_apps("Apps 11.4 GB".into());
+    ui.set_legend_free("Free 20.6 GB".into());
     // Memory unpinned with the group closed: a model that does not fit says so under the engine block
     model(24.6, Fit::Short(4.0));
     set_pin(&ui, "memory", false);

@@ -498,19 +498,18 @@ fn a_settled_start_or_stop_asks_for_a_rescan() {
 fn the_model_is_drawn_on_the_memory_bar_while_off() {
     use crate::fit_badge::Fit;
     const G: f64 = 1024.0;
-    // 64 GB, 32 free (18.6 apps' worth used), the model needs 31: fits
+    // 64 GB, 32 free, the model needs 31: fits, inside the free space
     let b = model_bar(Some(31.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Fits)).unwrap();
     assert!((b.start - 0.5).abs() < 1e-9 && (b.width - 31.0 / 64.0).abs() < 1e-9 && !b.warn);
-    assert_eq!(b.legend, "Model ~31 GB");
-    assert_eq!(b.free_mb, Some(1.0 * G), "free is what is left after the model");
+    assert_eq!((b.legend.as_str(), b.legend_short.as_str()), ("Model ~31 GB", "Model ~31 GB"));
     // short: it takes all that is free, in warn
     let b = model_bar(Some(36.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Short(4.0))).unwrap();
     assert!((b.width - 0.5).abs() < 1e-9 && b.warn);
-    assert_eq!((b.legend.as_str(), b.free_mb), ("Model ~36 GB · 4.0 GB short", None));
-    // may read from the SSD: its need, in warn
+    assert_eq!(b.legend, "Model ~36 GB · 4.0 GB short", "no second tilde");
+    // may read from the SSD: its need, in warn; the short form for a tight line
     let b = model_bar(Some(20.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Maybe)).unwrap();
     assert!((b.width - 20.0 / 64.0).abs() < 1e-9 && b.warn);
-    assert_eq!((b.legend.as_str(), b.free_mb), ("Model ~20 GB · may use SSD", None));
+    assert_eq!((b.legend.as_str(), b.legend_short.as_str()), ("Model ~20 GB · may use SSD", "Model ~20 GB · SSD"));
     // unknown fit, unknown need or no RAM figure: nothing
     assert_eq!(model_bar(Some(20.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Unknown)), None);
     assert_eq!(model_bar(Some(20.0 * G), 64.0 * G, 32.0 * G, None), None);
