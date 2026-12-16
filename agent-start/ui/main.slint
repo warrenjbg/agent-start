@@ -646,6 +646,8 @@ component NavItem inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Agent Start";
+    // the title bar's icon (the exe's own icon resource does not reach a winit window); assets\app.png at 64 px
+    icon: @image-url("app-icon.png");
     background: Theme.bg;
     width: Theme.window-width;
     // the window follows its content: a fold opening grows it, closing shrinks it (one repaint, no flash); Models,
