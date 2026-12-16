@@ -272,29 +272,21 @@ component MemorySection inherits Section {
         }
     }
     Rectangle { height: Theme.legend-gap; }
+    // always one line: when room runs out the Apps entry elides first, the model's entry never
     HorizontalLayout {
         spacing: 12px;
         alignment: start;
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
-        Swatch { color: Theme.apps; label: root.legend-apps; }
-        // the model, outlined as on the bar
-        if root.model-width >= 0 && !root.model-warn: Swatch {
+        Swatch { color: Theme.apps; label: root.legend-apps; give-way: true; }
+        // the model, outlined as on the bar; short or maybe the SSD: in warn (and no Free: nothing is left)
+        if root.model-width >= 0: Swatch {
             hollow: true;
-            color: Theme.accent;
+            color: root.model-warn ? Theme.warn : Theme.accent;
             label: root.model-legend;
+            label-color: root.model-warn ? Theme.warn : Theme.muted;
         }
-        if root.legend-free != "": Swatch { outlined: true; label: root.legend-free; }
-    }
-    // short or maybe the SSD: the model's entry, longer and in warn, on its own line
-    if root.model-width >= 0 && root.model-warn: HorizontalLayout {
-        padding-top: 4px;
-        alignment: start;
-        Swatch {
-            hollow: true;
-            color: Theme.warn;
-            label: root.model-legend;
-            label-color: Theme.warn;
-        }
+        // Free: bare words beside the model (the track after the outline says it), its swatch otherwise
+        if root.legend-free != "": Swatch { outlined: true; bare: root.model-width >= 0; label: root.legend-free; }
     }
     if root.ram-open: SegList { caption: root.ram-caption; total: root.ram-total; rows: root.ram-rows; }
 }
@@ -355,14 +347,6 @@ component VramSection inherits Section {
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
         Swatch { color: Theme.apps; label: root.legend-other; }
         Swatch { outlined: true; label: root.legend-free; }
-    }
-    if root.full: VerticalLayout {
-        padding-top: Theme.legend-gap;
-        Text {
-            text: "Nearly full";
-            color: Theme.warn;
-            font-size: Theme.fs-label;
-        }
     }
     if root.open && root.rows.length > 0: SegList { caption: root.caption; rows: root.rows; }
 }

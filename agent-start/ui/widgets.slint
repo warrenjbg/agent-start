@@ -239,8 +239,13 @@ export component Swatch inherits HorizontalLayout {
     in property <bool> hollow;
     in property <string> label;
     in property <color> label-color: Theme.muted;
+    // the words alone, no square
+    in property <bool> bare;
+    // the entry that gives way when a legend line runs out of room (it elides; the others keep their words)
+    in property <bool> give-way;
     spacing: 5px;
-    VerticalLayout {
+    horizontal-stretch: root.give-way ? 1 : 0;
+    if !root.bare: VerticalLayout {
         alignment: center;
         Rectangle {
             width: 8px;
@@ -256,6 +261,8 @@ export component Swatch inherits HorizontalLayout {
         color: root.label-color;
         font-size: Theme.fs-label;
         vertical-alignment: center;
+        overflow: elide;
+        min-width: root.give-way ? 24px : self.preferred-width;
     }
 }
 

@@ -15,7 +15,7 @@ which one, how much room is left" at a glance, follows the Windows light/dark se
 | On/off | One full-width button inside the engine block: "Turn on" filled with the accent; "Turn off" neutral fill with a red power icon only; "Cancel" neutral while loading or stopping |
 | Engine block | The only raised surface on Overview, "corners" layout: the state top-left, the engine and its fact top-right, the model name centred (the only centred thing), then the button |
 | Sections | Everything below the engine block sits on the window background, separated by 1 px dividers |
-| Bars | Thin (6 px), segments 2 px apart, radius 2, each with a text legend under it |
+| Bars | Thin (6 px), segments 2 px apart, radius 2, each with a text legend under it: **always exactly one line, and nothing added under it** (when room runs out, the Apps entry elides first) |
 | Speeds | Inline rows: label left, recent history (7 bars) in the middle, number right |
 | Density | Comfortable |
 | Navigation | Bottom bar with icon + label: Overview, Models, History, Settings. One window with four views, instead of separate windows |
@@ -92,13 +92,14 @@ Top to bottom:
 2. **Memory**: label "Memory", number "21.0 of 32 GB"; bar segments engine (accent), apps (`apps`), free (track);
    legend "Strata 9.6 · Apps 11.4 · Free 11.0". Off or preparing, when the model's need is
    known: the would-be model drawn on the bar right after the apps, as wide as its need, as a 1 px outline (accent;
-   chosen over a faint fill, which sat too close to the track), the free track after it; legend "Apps 18.6 GB ·
-   Model ~31 GB · Free 14.1 GB" with a hollow swatch, Free being what is left after the model. Short: the outline
-   takes all that is free, in `warn`, and the model's entry moves to its own line, "Model ~31 GB · ~4.0 GB short";
-   may read from the SSD: its need in `warn`, "· may use SSD". Unknown: nothing drawn (core::breakdowns::model_bar).
+   chosen over a faint fill, which sat too close to the track), the free track after it. The legend stays one line:
+   "■ Apps 18.6 GB  ⬚ Model ~31 GB  Free 14.1 GB" (a hollow swatch for Model, Free as bare words while the model is
+   shown). Short: the outline takes all that is free, in `warn`, "⬚ Model ~31 GB · 2.4 GB short", no Free; may read
+   from the SSD: its need in `warn`, "· may use SSD", no Free. Unknown: nothing drawn (core::breakdowns::model_bar).
    When Memory sits in the closed group, only a model that does not fit says so under the engine block ("~4.0 GB
    short of RAM"). Loading and serving: the engine's real segment, as before.
-3. **Video memory**: one segment; `warn` for the bar and number above 90%, else `second`.
+3. **Video memory**: one segment; `warn` for the number (and a plain bar) above 90%, else `second`; no extra
+   "Nearly full" line.
 4. **Context**: segments prompt (accent) and replies (`second`) where the engine reports the split;
    one "used" segment where it doesn't. Legend "Prompt 78.9k · Replies 17.5k".
 5. **Speeds**: two inline rows, "Generating" and "Reading prompt", 7-bar recent history (newest in

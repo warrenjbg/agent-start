@@ -253,9 +253,10 @@ pub fn need(need_mb: Option<f64>, total_mb: f64, avail_mb: f64) -> Option<Need> 
 
 /// The model drawn on the Memory bar while off (or preparing a start): an outlined segment right after the apps,
 /// as wide as its need against the same total (`start` and `width` as fractions of it), the legend's words and what
-/// stays free after it (MB; None when nothing does). Fits: its need, in the accent. Short: it takes all that is free,
-/// in the warn colour, "Model ~31 GB · ~4.0 GB short". Might read from the SSD: its need, in the warn colour, "· may
-/// use SSD". None when the need, the RAM or the fit is unknown: nothing is drawn rather than a guess.
+/// stays free after it (MB; None when the one-line legend has no room for it: short or SSD). Fits: its need, in the
+/// accent. Short: it takes all that is free, in the warn colour, "Model ~31 GB · 4.0 GB short". Might read from the
+/// SSD: its need, in the warn colour, "· may use SSD". None when the need, the RAM or the fit is unknown: nothing
+/// is drawn rather than a guess.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelBar {
     pub start: f64,
@@ -285,7 +286,8 @@ pub fn model_bar(need_mb: Option<f64>, total_mb: f64, avail_mb: f64, fit: Option
             start,
             width: free / total,
             warn: true,
-            legend: format!("{name} · {}", f.word()),
+            // "Model ~31 GB · 2.4 GB short": the tilde is on the model already
+            legend: format!("{name} · {}", f.word().trim_start_matches('~')),
             free_mb: None,
         }),
         Fit::Ssd | Fit::Maybe => Some(ModelBar {
@@ -293,7 +295,7 @@ pub fn model_bar(need_mb: Option<f64>, total_mb: f64, avail_mb: f64, fit: Option
             width: part / total,
             warn: true,
             legend: format!("{name} · may use SSD"),
-            free_mb: Some(free - part),
+            free_mb: None, // one legend line: the warning takes Free's place
         }),
         Fit::Unknown => None,
     }

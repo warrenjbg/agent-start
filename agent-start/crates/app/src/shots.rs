@@ -877,6 +877,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         model(need, fit);
         shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
     }
+    // long figures on a 330 px line: the Apps entry elides, the model's words stay whole, still one line
+    model(14.0, Fit::Ssd);
+    ui.set_legend_apps("Apps 104.6 GB".into());
+    ui.set_model_legend("Model ~131 GB · may use SSD".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-long-{t}.bmp")));
+    ui.set_legend_apps("Apps 11.4 GB".into());
     // Memory unpinned with the group closed: a model that does not fit says so under the engine block
     model(24.6, Fit::Short(4.0));
     set_pin(&ui, "memory", false);

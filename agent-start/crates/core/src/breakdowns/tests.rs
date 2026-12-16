@@ -506,11 +506,11 @@ fn the_model_is_drawn_on_the_memory_bar_while_off() {
     // short: it takes all that is free, in warn
     let b = model_bar(Some(36.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Short(4.0))).unwrap();
     assert!((b.width - 0.5).abs() < 1e-9 && b.warn);
-    assert_eq!((b.legend.as_str(), b.free_mb), ("Model ~36 GB · ~4.0 GB short", None));
+    assert_eq!((b.legend.as_str(), b.free_mb), ("Model ~36 GB · 4.0 GB short", None));
     // may read from the SSD: its need, in warn
     let b = model_bar(Some(20.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Maybe)).unwrap();
     assert!((b.width - 20.0 / 64.0).abs() < 1e-9 && b.warn);
-    assert_eq!(b.legend, "Model ~20 GB · may use SSD");
+    assert_eq!((b.legend.as_str(), b.free_mb), ("Model ~20 GB · may use SSD", None));
     // unknown fit, unknown need or no RAM figure: nothing
     assert_eq!(model_bar(Some(20.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Unknown)), None);
     assert_eq!(model_bar(Some(20.0 * G), 64.0 * G, 32.0 * G, None), None);
