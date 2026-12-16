@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -29,9 +30,27 @@ def generator(fn):
     return fn
 
 
+# The recorded data must not carry this PC's user name: the repository is public. Generators that resolve relative
+# paths work inside the temporary AGENT_START_HOME, which lies in the user's profile, so its path ends up in the data.
+# write() swaps the user name in such paths for "guest" (any case, any separator); the Rust tests read the same text,
+# so input and expected answer change together. A user name left over afterwards stops the write.
+_USER = os.path.basename(os.path.expanduser("~"))
+_USER_PATH = re.compile(r"(?i)(users(?:\\\\|\\|/))" + re.escape(_USER) + r"(?=\\|/|\"|$)")
+
+
+def _without_user(text: str) -> str:
+    if not _USER or _USER.lower() == "guest":
+        return text
+    text = _USER_PATH.sub(lambda m: m.group(1) + "guest", text)
+    left = re.search(r"(?i)users(?:\\\\|\\|/)" + re.escape(_USER) + r"\b", text)
+    if left:
+        raise SystemExit(f"the user name is still in the data near: {text[max(0, left.start() - 40):left.end() + 40]}")
+    return text
+
+
 def write(name: str, data) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    text = _without_user(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
     (OUT / f"{name}.json").write_text(text + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {name}.json")
 
