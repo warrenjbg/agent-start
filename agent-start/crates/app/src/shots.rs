@@ -843,30 +843,42 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     breakdown_view::show_ram(&ui, Some((32768.0, 21094.4)), None, "Strata", Some(&many_apps()));
     ui.set_legend_engine("".into());
     ui.set_legend_free("Free 20.6 GB".into());
-    // the fit verdict under the Memory legend, as core::fit_badge::memory_line words it
-    let verdict = |fit: Option<&agent_start_core::fit_badge::Fit>, need: &str| {
-        let (line, tone) = agent_start_core::fit_badge::memory_line(fit, Some(need));
-        ui.set_fit_line(line.into());
-        ui.set_fit_tone(tone);
-    };
+    // the would-be model on the Memory bar, as main.rs draws it from core::breakdowns::model_bar (32 GB, 20.6 free)
     use agent_start_core::fit_badge::Fit;
-    ui.set_need_tick(0.66);
-    verdict(Some(&Fit::Fits), "Needs ~10 GB");
+    let model = |need_gb: f64, fit: Fit| {
+        match breakdowns::model_bar(Some(need_gb * 1024.0), 32768.0, 21094.4, Some(&fit)) {
+            Some(b) => {
+                ui.set_model_start(b.start as f32);
+                ui.set_model_width(b.width as f32);
+                ui.set_model_warn(b.warn);
+                ui.set_model_legend(b.legend.into());
+                ui.set_legend_free(b.free_mb.map(|f| format!("Free {:.1} GB", f / 1024.0)).unwrap_or_default().into());
+            }
+            None => {
+                ui.set_model_width(-1.0);
+                ui.set_legend_free("Free 20.6 GB".into());
+            }
+        }
+        let short = match &fit {
+            f @ Fit::Short(_) => format!("{} of RAM", f.word()),
+            Fit::Ssd | Fit::Maybe => "May read from SSD".to_string(),
+            _ => String::new(),
+        };
+        ui.set_fit_line(short.into());
+        ui.set_fit_tone(1);
+    };
+    model(10.0, Fit::Fits);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-{t}.bmp")));
-    ui.set_need_tick(1.0);
-    ui.set_need_short(true);
-    verdict(Some(&Fit::Short(14.0)), "Needs ~46 GB");
+    model(24.6, Fit::Short(4.0));
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-short-{t}.bmp")));
-    ui.set_need_short(false);
-    ui.set_need_tick(0.66);
-    for (k, fit) in [("fits", Fit::Fits), ("short", Fit::Short(4.0)), ("ssd", Fit::Ssd), ("unknown", Fit::Unknown),
-                     ("maybe", Fit::Maybe)]
+    for (k, need, fit) in [("fits", 10.0, Fit::Fits), ("short", 24.6, Fit::Short(4.0)), ("ssd", 14.0, Fit::Ssd),
+                           ("unknown", 14.0, Fit::Unknown), ("maybe", 14.0, Fit::Maybe)]
     {
-        verdict(Some(&fit), "Needs ~42 GB");
+        model(need, fit);
         shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
     }
-    // Memory unpinned with the group closed: the verdict shows under the engine block instead
-    verdict(Some(&Fit::Short(4.0)), "Needs ~42 GB");
+    // Memory unpinned with the group closed: a model that does not fit says so under the engine block
+    model(24.6, Fit::Short(4.0));
     set_pin(&ui, "memory", false);
     ui.set_expanded(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-memory-folded-{t}.bmp")));
@@ -875,7 +887,8 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_expanded(false);
     set_pin(&ui, "memory", true);
     ui.set_fit_line("".into());
-    ui.set_need_tick(-1.0);
+    ui.set_model_width(-1.0);
+    ui.set_legend_free("Free 20.6 GB".into());
     // the engine stopped by itself: the state, the run log's telling lines, Open log, Restart
     ui.set_state_title("Stopped unexpectedly".into());
     ui.set_state_tone(3);

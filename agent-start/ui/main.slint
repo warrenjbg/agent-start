@@ -201,12 +201,12 @@ component MemorySection inherits Section {
     in property <string> legend-engine;     // empty: the engine is off (no segment, no entry)
     in property <string> legend-apps;
     in property <string> legend-free;
-    // off: what the model needs (the engine log's arena), as a mark on the bar where the RAM in use would reach
-    // (0..1; below 0 none), and the verdict as one line under the legend ("Model fits · needs ~42 GB")
-    in property <float> need-tick: -1;
-    in property <bool> need-short;
-    in property <string> fit-line;
-    in property <int> fit-tone;
+    // off or preparing: the model drawn on the bar after the apps (fractions of the total; width below 0: none),
+    // outlined in the accent, or in warn when it is short or may read from the SSD; its legend entry
+    in property <float> model-start;
+    in property <float> model-width: -1;
+    in property <bool> model-warn;
+    in property <string> model-legend;
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -253,14 +253,22 @@ component MemorySection inherits Section {
             a-color: Theme.accent;
             b-color: Theme.apps;
         }
-        // the model's need: a thin mark across the bar, 3 px above and below it
-        if root.need-tick >= 0: Rectangle {
-            x: clamp(parent.width * root.need-tick - 1px, 0px, parent.width - 2px);
-            y: -3px;
-            width: 2px;
-            height: parent.height + 6px;
-            border-radius: 1px;
-            background: Theme.text-2;
+        // the would-be model: over the free track, right after the apps; the window's background first (the gap
+        // after it and its hollow inside), then its outline
+        if root.model-width >= 0: Rectangle {
+            property <length> x0: parent.width * root.model-start;
+            property <length> w: clamp(parent.width * root.model-width, 2px, parent.width - self.x0);
+            property <bool> to-end: self.x0 + self.w >= parent.width - 1px;
+            x: self.x0;
+            width: min(parent.width - self.x0, self.w + (self.to-end ? 0px : Theme.bar-gap));
+            background: Theme.bg;
+            Rectangle {
+                x: 0;
+                width: parent.w;
+                border-radius: Theme.radius-bar;
+                border-width: 1px;
+                border-color: root.model-warn ? Theme.warn : Theme.accent;
+            }
         }
     }
     Rectangle { height: Theme.legend-gap; }
@@ -269,13 +277,24 @@ component MemorySection inherits Section {
         alignment: start;
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
         Swatch { color: Theme.apps; label: root.legend-apps; }
-        Swatch { outlined: true; label: root.legend-free; }
+        // the model, outlined as on the bar
+        if root.model-width >= 0 && !root.model-warn: Swatch {
+            hollow: true;
+            color: Theme.accent;
+            label: root.model-legend;
+        }
+        if root.legend-free != "": Swatch { outlined: true; label: root.legend-free; }
     }
-    if root.fit-line != "": FitLine {
-        padding-top: 6px;
-        text: root.fit-line;
-        tone: root.fit-tone;
-        mark: root.need-tick >= 0;
+    // short or maybe the SSD: the model's entry, longer and in warn, on its own line
+    if root.model-width >= 0 && root.model-warn: HorizontalLayout {
+        padding-top: 4px;
+        alignment: start;
+        Swatch {
+            hollow: true;
+            color: Theme.warn;
+            label: root.model-legend;
+            label-color: Theme.warn;
+        }
     }
     if root.ram-open: SegList { caption: root.ram-caption; total: root.ram-total; rows: root.ram-rows; }
 }
@@ -622,8 +641,8 @@ export component AppWindow inherits Window {
     // under the Low-RAM warning: why the engine log says it went slow, and the fix it names (selectable, to copy)
     in property <string> warning-why;
     in property <string> warning-fix;
-    // while off: will the model fit, one line under the Memory legend ("Model fits · needs ~42 GB" / "Needs ~4.0 GB
-    // more" / "May read from SSD"), in its tone: 0 fine, 1 warn, 2 muted; under the block when Memory is folded away
+    // while off, with Memory folded away: a model that does not fit says so under the engine block ("~4.0 GB short
+    // of RAM" / "May read from SSD", warn); empty when it fits or is unknown
     in property <string> fit-line;
     in property <int> fit-tone;
     // the update line: "Update available · v1.2.3" (empty: hidden) and its links
@@ -672,8 +691,10 @@ export component AppWindow inherits Window {
     in property <string> legend-engine;
     in property <string> legend-apps;
     in property <string> legend-free;
-    in property <float> need-tick: -1;
-    in property <bool> need-short;
+    in property <float> model-start;
+    in property <float> model-width: -1;
+    in property <bool> model-warn;
+    in property <string> model-legend;
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
@@ -1328,8 +1349,8 @@ export component AppWindow inherits Window {
                                         number: root.mem-number; engine: root.mem-engine; apps: root.mem-apps;
                                         legend-engine: root.legend-engine; legend-apps: root.legend-apps;
                                         legend-free: root.legend-free;
-                                        need-tick: root.need-tick; need-short: root.need-short;
-                                        fit-line: root.fit-line; fit-tone: root.fit-tone;
+                                        model-start: root.model-start; model-width: root.model-width;
+                                        model-warn: root.model-warn; model-legend: root.model-legend;
                                         segs: root.ram-segs; segs-open: root.ram-segs-open;
                                         ram-caption: root.ram-caption; ram-total: root.ram-total;
                                         ram-rows: root.ram-rows;

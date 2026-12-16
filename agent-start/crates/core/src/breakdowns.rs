@@ -251,6 +251,54 @@ pub fn need(need_mb: Option<f64>, total_mb: f64, avail_mb: f64) -> Option<Need> 
     Some(Need { tick, line, short })
 }
 
+/// The model drawn on the Memory bar while off (or preparing a start): an outlined segment right after the apps,
+/// as wide as its need against the same total (`start` and `width` as fractions of it), the legend's words and what
+/// stays free after it (MB; None when nothing does). Fits: its need, in the accent. Short: it takes all that is free,
+/// in the warn colour, "Model ~31 GB · ~4.0 GB short". Might read from the SSD: its need, in the warn colour, "· may
+/// use SSD". None when the need, the RAM or the fit is unknown: nothing is drawn rather than a guess.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelBar {
+    pub start: f64,
+    pub width: f64,
+    pub warn: bool,
+    pub legend: String,
+    pub free_mb: Option<f64>,
+}
+
+pub fn model_bar(need_mb: Option<f64>, total_mb: f64, avail_mb: f64, fit: Option<&crate::fit_badge::Fit>)
+                 -> Option<ModelBar> {
+    use crate::fit_badge::Fit;
+    let need = need_mb.filter(|n| n.is_finite() && *n > 0.0)?;
+    let total = pos(total_mb);
+    if total <= 0.0 {
+        return None;
+    }
+    let free = pos(avail_mb).min(total);
+    let start = (total - free) / total;
+    let name = format!("Model ~{:.0} GB", need / 1024.0);
+    let part = need.min(free);
+    match fit? {
+        Fit::Fits => {
+            Some(ModelBar { start, width: part / total, warn: false, legend: name, free_mb: Some(free - part) })
+        }
+        f @ Fit::Short(_) => Some(ModelBar {
+            start,
+            width: free / total,
+            warn: true,
+            legend: format!("{name} · {}", f.word()),
+            free_mb: None,
+        }),
+        Fit::Ssd | Fit::Maybe => Some(ModelBar {
+            start,
+            width: part / total,
+            warn: true,
+            legend: format!("{name} · may use SSD"),
+            free_mb: Some(free - part),
+        }),
+        Fit::Unknown => None,
+    }
+}
+
 /// The section's headline figure: what is in use of the whole, "50.2 of 64 GB" (RAM: `whole_total`, the total in
 /// whole GB as Windows' own pages round it) or "14.9 of 15.9 GB" (a card: one decimal, "16" for 16.0). What is free
 /// is the legend's.

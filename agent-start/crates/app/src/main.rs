@@ -2846,17 +2846,30 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_legend_engine(if engine > 0.0 { format!("{name} {}", num(engine)) } else { String::new() }.into());
                 ui.set_legend_apps(format!("Apps {}", num(apps)).into());
                 ui.set_legend_free(format!("Free {}", num(m.avail_mb)).into());
-                // off: what the engine's fast mode needs (Strata's arena, from its log): a tick on the bar and a line
-                let need = breakdowns::need(c.need_mb.filter(|_| c.ui == Ui::Idle), m.total_mb, m.avail_mb);
-                ui.set_need_tick(need.as_ref().map_or(-1.0, |n| n.tick as f32));
-                ui.set_need_short(need.as_ref().is_some_and(|n| n.short));
-                // while off: will the configured model fit now (its past runs against the RAM free now), as one
-                // line under the Memory legend, with the need's figure
+                // off or preparing a start: the model drawn on the bar after the apps, as wide as its need (Strata's
+                // arena, from its log), outlined; short or maybe the SSD in the warn colour. Free is what is left
+                // after it. Unknown: nothing drawn
+                use agent_start_core::fit_badge::Fit;
                 let fit = c.fit_badge();
-                let (line, tone) = agent_start_core::fit_badge::memory_line(fit.as_ref(),
-                                                                            need.as_ref().map(|n| n.line.as_str()));
-                ui.set_fit_line(line.into());
-                ui.set_fit_tone(tone);
+                let need = c.need_mb.filter(|_| matches!(c.ui, Ui::Idle | Ui::Preparing));
+                match breakdowns::model_bar(need, m.total_mb, m.avail_mb, fit.as_ref()) {
+                    Some(b) => {
+                        ui.set_model_start(b.start as f32);
+                        ui.set_model_width(b.width as f32);
+                        ui.set_model_warn(b.warn);
+                        ui.set_model_legend(b.legend.into());
+                        ui.set_legend_free(b.free_mb.map(|f| format!("Free {}", num(f))).unwrap_or_default().into());
+                    }
+                    None => ui.set_model_width(-1.0),
+                }
+                // under the engine block when Memory is folded away: only a model that does not fit says so
+                let short = match &fit {
+                    Some(f @ Fit::Short(_)) => format!("{} of RAM", f.word()),
+                    Some(Fit::Ssd | Fit::Maybe) => "May read from SSD".to_string(),
+                    _ => String::new(),
+                };
+                ui.set_fit_line(short.into());
+                ui.set_fit_tone(1);
             }
             // the coloured bars, redrawn only while the window is on screen (the scans behind them run only then)
             if ui.window().is_visible() && !ui.window().is_minimized() {

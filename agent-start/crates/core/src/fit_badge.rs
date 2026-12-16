@@ -253,25 +253,6 @@ impl Fit {
     }
 }
 
-/// The Memory section's verdict line while off, and its tone (0 fine, 1 warn, 2 muted): "Model fits · needs ~42 GB",
-/// "Needs ~4.0 GB more", "May read from SSD", or for an unknown fit the need alone ("Needs ~42 GB"). `need`: the
-/// legend's figure as breakdowns::need words it ("Needs ~42 GB"); None when not known. Empty: nothing to say.
-pub fn memory_line(fit: Option<&Fit>, need: Option<&str>) -> (String, i32) {
-    let lower = |s: &str| {
-        let mut c = s.chars();
-        c.next().map(|f| f.to_lowercase().chain(c).collect::<String>()).unwrap_or_default()
-    };
-    match fit {
-        Some(Fit::Fits) => match need {
-            Some(n) => (format!("Model fits · {}", lower(n)), 0),
-            None => ("Model fits".into(), 0),
-        },
-        Some(Fit::Short(gib)) => (format!("Needs ~{} GB more", one_decimal(*gib)), 1),
-        Some(Fit::Ssd | Fit::Maybe) => ("May read from SSD".into(), 1),
-        Some(Fit::Unknown) | None => (need.unwrap_or_default().to_string(), 2),
-    }
-}
-
 fn one_decimal(gib: f64) -> String {
     format!("{:.1}", (gib * 10.0).ceil() / 10.0)
 }
@@ -410,14 +391,6 @@ mod tests {
         assert_eq!(Fit::Short(4.04).word(), "~4.1 GB short");
         assert_eq!(Fit::Ssd.word(), "reads from SSD");
         assert_eq!(Fit::Unknown.word(), "size unknown");
-        // the Memory section's line
-        assert_eq!(memory_line(Some(&Fit::Fits), Some("Needs ~42 GB")), ("Model fits · needs ~42 GB".into(), 0));
-        assert_eq!(memory_line(Some(&Fit::Fits), None), ("Model fits".into(), 0));
-        assert_eq!(memory_line(Some(&Fit::Short(4.0)), Some("Needs ~42 GB")), ("Needs ~4.0 GB more".into(), 1));
-        assert_eq!(memory_line(Some(&Fit::Ssd), None), ("May read from SSD".into(), 1));
-        assert_eq!(memory_line(Some(&Fit::Maybe), None), ("May read from SSD".into(), 1));
-        assert_eq!(memory_line(Some(&Fit::Unknown), Some("Needs ~42 GB")), ("Needs ~42 GB".into(), 2));
-        assert_eq!(memory_line(None, None), (String::new(), 2));
     }
 
     #[test]

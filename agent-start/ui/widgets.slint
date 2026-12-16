@@ -235,7 +235,10 @@ export component SegLine inherits HorizontalLayout {
 export component Swatch inherits HorizontalLayout {
     in property <color> color;
     in property <bool> outlined;
+    // hollow: an outline in `color` and nothing inside (the would-be model on the Memory bar)
+    in property <bool> hollow;
     in property <string> label;
+    in property <color> label-color: Theme.muted;
     spacing: 5px;
     VerticalLayout {
         alignment: center;
@@ -243,14 +246,14 @@ export component Swatch inherits HorizontalLayout {
             width: 8px;
             height: 8px;
             border-radius: 2px;
-            background: root.outlined ? Theme.track : root.color;
-            border-width: root.outlined ? 1px : 0px;
-            border-color: Theme.second;
+            background: root.hollow ? transparent : root.outlined ? Theme.track : root.color;
+            border-width: root.outlined || root.hollow ? 1px : 0px;
+            border-color: root.hollow ? root.color : Theme.second;
         }
     }
     Text {
         text: root.label;
-        color: Theme.muted;
+        color: root.label-color;
         font-size: Theme.fs-label;
         vertical-alignment: center;
     }

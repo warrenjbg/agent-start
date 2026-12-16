@@ -90,10 +90,14 @@ Top to bottom:
    question replaces the button. Nothing says what Turn on will close: the close-apps list opens at Turn on when it
    will.
 2. **Memory**: label "Memory", number "21.0 of 32 GB"; bar segments engine (accent), apps (`apps`), free (track);
-   legend "Strata 9.6 · Apps 11.4 · Free 11.0". When off: "Apps 11.4 · Free 20.6", a mark on
-   the bar where the model's need would reach, and one verdict line under the legend: a green check "Model fits ·
-   needs ~42 GB", amber "Needs ~4.0 GB more" or "May read from SSD", muted "Needs ~42 GB" when the fit is unknown
-   (core::fit_badge::memory_line). When Memory sits in the closed group, the same line shows under the engine block.
+   legend "Strata 9.6 · Apps 11.4 · Free 11.0". Off or preparing, when the model's need is
+   known: the would-be model drawn on the bar right after the apps, as wide as its need, as a 1 px outline (accent;
+   chosen over a faint fill, which sat too close to the track), the free track after it; legend "Apps 18.6 GB ·
+   Model ~31 GB · Free 14.1 GB" with a hollow swatch, Free being what is left after the model. Short: the outline
+   takes all that is free, in `warn`, and the model's entry moves to its own line, "Model ~31 GB · ~4.0 GB short";
+   may read from the SSD: its need in `warn`, "· may use SSD". Unknown: nothing drawn (core::breakdowns::model_bar).
+   When Memory sits in the closed group, only a model that does not fit says so under the engine block ("~4.0 GB
+   short of RAM"). Loading and serving: the engine's real segment, as before.
 3. **Video memory**: one segment; `warn` for the bar and number above 90%, else `second`.
 4. **Context**: segments prompt (accent) and replies (`second`) where the engine reports the split;
    one "used" segment where it doesn't. Legend "Prompt 78.9k · Replies 17.5k".

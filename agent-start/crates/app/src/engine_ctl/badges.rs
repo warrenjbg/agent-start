@@ -53,9 +53,10 @@ impl EngineCtl {
         self.preview_apps.as_ref().filter(|p| !p.apps.is_empty() && !self.sweep_skipped_when(p.enough_now))
     }
 
-    /// The badge under the model's name while off (nothing over an error, a crash or a missing set-up).
+    /// The fit while off or preparing a start (nothing over an error, a crash or a missing set-up).
     pub fn fit_badge(&self) -> Option<Fit> {
-        if self.ui != Ui::Idle || self.setup_error.is_some() || self.failed.is_some() || self.crashed.is_some() {
+        if !matches!(self.ui, Ui::Idle | Ui::Preparing)
+            || self.setup_error.is_some() || self.failed.is_some() || self.crashed.is_some() {
             return None;
         }
         self.fit_for(&fit_read::source_of(&self.cfg)?)
