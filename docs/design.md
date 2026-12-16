@@ -94,14 +94,14 @@ Top to bottom:
    drawn on the bar right after the apps, as wide as its need, as a 1 px outline (accent; chosen over a faint fill,
    which sat too close to the track), the free track after it. The legend stays one line, Apps, Model, Free: "■ Apps
    18.2 GB  ⬚ Model ~42 GB  Free 45.8 GB" (a hollow swatch for Model, Free as bare words while the model is shown).
-   Free is always what is free right now, never what would be left after the model; only while the pointer is on the
-   model (its legend entry or its outline) does Free's place read "Free after 10.6 GB" (short: unchanged), in a slot
-   as wide as the wider wording, so nothing moves. Short: the outline takes all that is free, in `warn`, "⬚ Model ~31
-   GB · 2.4 GB short  Free 29.2 GB"; may read from the SSD: its need in `warn`, "· may use SSD". When the line would
-   not fit, the Apps entry elides first, then "may use SSD" becomes "SSD"; Model and Free stay whole. Unknown:
-   nothing drawn (core::breakdowns::model_bar). When Memory sits in the closed group, only a model that does not fit
-   says so under the engine block ("~4.0 GB short of RAM"). Loading and serving: the engine's real segment, as
-   before.
+   Free is always what is free right now, never what would be left after the model; when the model fits, the pointer
+   on it (its legend entry or its outline) swaps Free's place to "Free after 10.6 GB", in a slot as wide as the wider
+   wording, so nothing moves. Short: the outline takes all that is free, in `warn`, "⬚ Model ~31 GB · 2.4 GB short
+   Free 29.2 GB"; may read from the SSD: its need in `warn`, "· may use SSD". Entries are 8 px apart. When the line
+   would not fit with the Apps entry whole, the model's words go short first ("Model ~31 GB −3 GB", the shortfall
+   rounded up; "· SSD"); Apps elides only after that; Free stays whole. Unknown: nothing drawn
+   (core::breakdowns::model_bar). When Memory sits in the closed group, only a model that does not fit says so under
+   the engine block ("~4.0 GB short of RAM"). Loading and serving: the engine's real segment, as before.
 3. **Video memory**: one segment; `warn` for the number (and a plain bar) above 90%, else `second`; no extra
    "Nearly full" line.
 4. **Context**: segments prompt (accent) and replies (`second`) where the engine reports the split;

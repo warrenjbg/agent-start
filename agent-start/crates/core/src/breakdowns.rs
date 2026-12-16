@@ -251,14 +251,14 @@ pub fn need(need_mb: Option<f64>, total_mb: f64, avail_mb: f64) -> Option<Need> 
     Some(Need { tick, line, short })
 }
 
-/// The model drawn on the Memory bar while off (or preparing a start): an outlined segment right after the apps,
-/// inside the free space, as wide as its need against the same total (`start` and `width` as fractions of it), and
-/// its legend words; `legend_short` is the same with "may use SSD" cut to "SSD", for a line that would not fit
-/// otherwise. The legend's Free stays what is free right now; `free_after_mb` is what would be left with the model
-/// loaded (0 when it is short), shown only while the pointer is on the model. Fits: its need, in the
-/// accent. Short: it takes all that is free, in the warn colour, "Model ~31 GB · 4.0 GB short". Might read from the
-/// SSD: its need, in the warn colour, "· may use SSD". None when the need, the RAM or the fit is unknown: nothing
-/// is drawn rather than a guess.
+/// The model drawn on the Memory bar while off (or preparing a start): an outlined segment right after the apps, inside
+/// the free space, as wide as its need against the same total (`start` and `width` as fractions of it), and its legend
+/// words; `legend_short` is the same cut short ("· SSD" for "· may use SSD", " −4 GB" for "· 3.2 GB short", rounded
+/// up), for a line that would not fit otherwise. The legend's Free stays what is free right now; `free_after_mb` is
+/// what would be left with the model loaded (0 when it is short), shown only while the pointer is on the model. Fits:
+/// its need, in the accent. Short: it takes all that is free, in the warn colour, "Model ~31 GB · 4.0 GB short". Might
+/// read from the SSD: its need, in the warn colour, "· may use SSD". None when the need, the RAM or the fit is unknown:
+/// nothing is drawn rather than a guess.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelBar {
     pub start: f64,
@@ -284,9 +284,12 @@ pub fn model_bar(need_mb: Option<f64>, total_mb: f64, avail_mb: f64, fit: Option
     let (width, warn, legend, legend_short) = match fit? {
         Fit::Fits => (part, false, name.clone(), name),
         // "Model ~31 GB · 2.4 GB short": the tilde is on the model already
-        f @ Fit::Short(_) => {
-            let l = format!("{name} · {}", f.word().trim_start_matches('~'));
-            (free, true, l.clone(), l)
+        // the short form: "Model ~31 GB −3 GB" (the minus and the warn colour say it; the shortfall rounded up to
+        // whole GB), for a line that would cut the Apps entry otherwise
+        f @ Fit::Short(gib) => {
+            let amount = f.word().trim_start_matches('~').trim_end_matches(" short").to_string();
+            let whole = gib.max(0.0).ceil().max(1.0);
+            (free, true, format!("{name} · {amount} short"), format!("{name} \u{2212}{whole:.0} GB"))
         }
         Fit::Ssd | Fit::Maybe => (part, true, format!("{name} · may use SSD"), format!("{name} · SSD")),
         Fit::Unknown => return None,

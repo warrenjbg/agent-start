@@ -280,8 +280,9 @@ component MemorySection inherits Section {
         }
     }
     Rectangle { height: Theme.legend-gap; }
-    // always one line: when room runs out the Apps entry elides first, then "may use SSD" becomes "SSD"; the model's
-    // and Free's words stay whole. The full words are measured off the line (they do not depend on it: no loop)
+    // always one line: when room runs out the model's words go short first ("· SSD", " −4 GB"), then the Apps entry
+    // elides (only with very long figures); Free's words stay whole. The full words are measured off the line (they do
+    // not depend on it: no loop)
     Rectangle {
         height: 0px;
         m-apps := Text { visible: false; text: root.legend-apps; font-size: Theme.fs-label; }
@@ -297,17 +298,18 @@ component MemorySection inherits Section {
     // Free's place: the wider of its two wordings, so nothing moves when they swap
     property <length> free-width: root.model-width >= 0 ? max(m-free.preferred-width, m-after.preferred-width)
         : m-free.preferred-width;
-    // swatch (8) + its gap (5) per entry, 12 between entries; Free is bare beside the model. "SSD" only when the line
-    // would not fit even with the Apps entry at its narrowest ("Ap…")
+    // swatch (8) + its gap (5) per entry, 8 between entries; Free is bare beside the model. The model's short words
+    // ("· SSD", " −4 GB") when the line would not fit with the Apps entry whole; Apps elides only after that
     property <bool> squeeze: root.model-width >= 0
-        && 13px + 24px + 12px + 13px + m-model.preferred-width + 12px + root.free-width > legend-row.width;
+        && 13px + m-apps.preferred-width + 8px + 13px + m-model.preferred-width + 8px + root.free-width
+            > legend-row.width;
     // the Apps entry gets what the others leave (its words elide in it), at most its own width
     property <length> model-text: root.squeeze ? m-short.preferred-width : m-model.preferred-width;
     property <length> apps-width: clamp(
-        legend-row.width - 12px - 13px - root.model-text - 12px - root.free-width,
+        legend-row.width - 8px - 13px - root.model-text - 8px - root.free-width,
         13px + 24px, 13px + m-apps.preferred-width);
     legend-row := HorizontalLayout {
-        spacing: 12px;
+        spacing: root.model-width >= 0 ? 8px : 12px;
         alignment: start;
         if root.legend-engine != "": Swatch { color: Theme.accent; label: root.legend-engine; }
         if root.model-width < 0: Swatch { color: Theme.apps; label: root.legend-apps; give-way: true; }

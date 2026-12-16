@@ -507,6 +507,9 @@ fn the_model_is_drawn_on_the_memory_bar_while_off() {
     let b = model_bar(Some(36.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Short(4.0))).unwrap();
     assert!((b.width - 0.5).abs() < 1e-9 && b.warn);
     assert_eq!(b.legend, "Model ~36 GB · 4.0 GB short", "no second tilde");
+    assert_eq!(b.legend_short, "Model ~36 GB \u{2212}4 GB");
+    let b = model_bar(Some(36.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Short(2.4))).unwrap();
+    assert_eq!(b.legend_short, "Model ~36 GB \u{2212}3 GB", "rounded up: never less than it is");
     assert_eq!(b.free_after_mb, 0.0, "short: nothing left");
     // may read from the SSD: its need, in warn; the short form for a tight line
     let b = model_bar(Some(20.0 * G), 64.0 * G, 32.0 * G, Some(&Fit::Maybe)).unwrap();

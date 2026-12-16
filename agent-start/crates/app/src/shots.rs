@@ -857,8 +857,8 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
                 ui.set_model_warn(b.warn);
                 ui.set_model_legend(b.legend.into());
                 ui.set_model_legend_short(b.legend_short.into());
-                let after = if b.warn && b.free_after_mb < 0.05 * 1024.0 { String::new() }
-                            else { format!("Free after {:.1} GB", b.free_after_mb / 1024.0) };
+                let after =
+                    if b.warn { String::new() } else { format!("Free after {:.1} GB", b.free_after_mb / 1024.0) };
                 ui.set_legend_free_after(after.into());
             }
             None => ui.set_model_width(-1.0),
@@ -889,6 +889,14 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         model(need, fit);
         shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-{k}-{t}.bmp")));
     }
+    // the owner's short case, as main.rs words it on a 64 GB PC: one line, Apps whole
+    model(24.6, Fit::Short(2.4));
+    ui.set_legend_apps("Apps 34.8 GB".into());
+    ui.set_model_legend("Model ~31 GB · 2.4 GB short".into());
+    ui.set_model_legend_short("Model ~31 GB \u{2212}3 GB".into());
+    ui.set_legend_free("Free 29.2 GB".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-off-fit-short-64-{t}.bmp")));
+    ui.set_legend_apps("Apps 11.4 GB".into());
     // long figures on a 330 px line: the Apps entry elides, the model's words stay whole, still one line
     model(14.0, Fit::Ssd);
     ui.set_legend_apps("Apps 104.6 GB".into());
