@@ -10,7 +10,7 @@
 //! holds the launchers in `install\` and each version's server in `terminal\<version>\`. That one folder is looked at
 //! directly ([`managed_install`]); a launcher there must run a server right below its own `terminal\`, and on top of
 //! the checks above [`split_layout_paths`] has the folders that tie the two together checked too. The one link allowed
-//! is `terminal\current`, straight to a version beside it.
+//! is the interpreter's folder right below `terminal\` (`current`), straight to a version beside it.
 //!
 //! Nothing found here was picked by the user: whoever adopts a found launcher asks the user first and calls
 //! [`vet_launcher`] again right before (the files may have changed since the search).
@@ -304,10 +304,10 @@ fn folders_below(path: &str, top: &str) -> Option<Vec<String>> {
 /// What a launcher outside its server's folder needs on top: it must have the shape of the managed install (else
 /// Err), and these paths checked. Used by the search and by the check right before a launcher is adopted.
 ///
-/// The shape: `<home>\install\<launcher>`, `<home>\terminal\<version>\serve\server.py`, and the interpreter in a folder
-/// right below `terminal\`: a version, or a link (`current`) straight to one. Everything else is a plain file or
-/// folder. The paths: the folders that tie these together, the link and the folders and file behind it, and what python.exe
-/// loads from beside it (its DLLs, Lib\, Lib\site-packages, DLLs\: a full Python, no venv).
+/// The shape: `<home>\install\<launcher>`, `<home>\terminal\<version>\serve\server.py`, and the interpreter in a
+/// folder right below `terminal\`: a version, or a link (`current`) straight to one. Everything else is a plain file or
+/// folder. The paths: the folders that tie these together, the link and the folders and file behind it, and what
+/// python.exe loads from beside it (its DLLs, Lib\, Lib\site-packages, DLLs\: a full Python, no venv).
 fn split_layout_paths(info: &LauncherInfo, exe: &str) -> Result<Vec<String>, String> {
     let launchers = ntpath::dirname(&ntpath::normpath(&info.bat_path));
     let home = ntpath::dirname(&launchers);
@@ -322,7 +322,8 @@ fn split_layout_paths(info: &LauncherInfo, exe: &str) -> Result<Vec<String>, Str
     }
     let server = ntpath::join(&serve, "server.py");
     let exe = ntpath::normpath(exe);
-    if let Some(p) = [&info.bat_path, &server, &exe].into_iter().find(|p| !plain_file(p)) {
+    let files = [Some(&info.bat_path), info.config_path.as_ref(), Some(&server), Some(&exe)];
+    if let Some(p) = files.into_iter().flatten().find(|p| !plain_file(p)) {
         return Err(format!("a link or not a plain file: {p}"));
     }
     let Some(mut folders) = folders_below(&exe, &versions) else {
@@ -377,8 +378,9 @@ fn linked_version(link: &str, versions: &str) -> Result<String, String> {
     let target = target.to_string_lossy().into_owned();
     let target = ntpath::normpath(target.strip_prefix(r"\\?\").unwrap_or(&target));
     let parent = ntpath::dirname(&target);
-    // the installer may have spelled the same folder another way (a short 8.3 name)
-    let beside = same_path(&parent, versions) || real_path(versions).is_some_and(|v| same_path(&parent, &v));
+    // the link may spell the same folder another way (a short 8.3 name); a network path is never touched
+    let beside = same_path(&parent, versions)
+        || (local_root(&parent) && real_path(&parent).is_some_and(|p| Some(p) == real_path(versions)));
     if !beside || !plain_folder(&target) {
         return Err(format!("a link leads the interpreter out of this Strata install: {link}"));
     }
@@ -578,8 +580,9 @@ fn managed_install(home: &str, trust: &TrustFn, out_of_time: &dyn Fn() -> bool) 
         if out_of_time() {
             break;
         }
-        // a launcher here is never in its server's own folder, so the shape is checked with the trust
-        if parse_safe(&bat).is_ok_and(|info| launcher_trust_problem(&info, trust).is_none()) {
+        // a server in install\ itself would count as the other layout there, which has no shape check
+        let here = |info: &LauncherInfo| !same_path(&info.strata_dir, &launchers);
+        if parse_safe(&bat).is_ok_and(|info| here(&info) && launcher_trust_problem(&info, trust).is_none()) {
             usable.push(bat);
         }
     }

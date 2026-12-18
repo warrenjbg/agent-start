@@ -402,6 +402,11 @@ fn links_and_servers_outside_the_installers_folder_are_refused() {
         moved_behind_link(f.join("terminal").join("0.1.83").join(part), f.join("moved"));
         none(&f, part);
     }
+    // the server is in install\ itself, its serve\ a link
+    let h = make_managed(&t.0.join("h"));
+    junction(&h.join("install").join("serve"), &h.join("terminal").join("0.1.83").join("serve"));
+    fs::write(h.join("install").join("run-a.bat"), managed_bat(&h, &h.join("install"))).unwrap();
+    none(&h, "a server in install");
     // terminal\current reaches the version through another link
     let g = make_managed(&t.0.join("g"));
     fs::remove_dir(g.join("terminal").join("current")).unwrap();
