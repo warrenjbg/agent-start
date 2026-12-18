@@ -79,6 +79,16 @@ fn runs_serve(cmdline: &[String]) -> bool {
     cmdline.get(1).is_some_and(|a| strip_quotes(py_strip(a)).eq_ignore_ascii_case(bl::SUBCOMMAND))
 }
 
+/// The command line `basalt serve` gives its python server: `-m serve.server` (adjacent tokens) and an
+/// `--engine-bin` naming the configured basalt.exe (the last one, as argparse reads it). Exact tokens only.
+fn runs_our_server(cmdline: &[String], cfg: &Value, h: &dyn Host) -> bool {
+    let Some(prog) = configured_program(cfg) else { return false };
+    let toks: Vec<&str> = cmdline.iter().map(|t| strip_quotes(py_strip(t))).collect();
+    let module = toks.windows(2).any(|w| w[0] == "-m" && w[1] == "serve.server");
+    let engine_bin = bl::values(cmdline, "--engine-bin").into_iter().last().flatten();
+    module && engine_bin.is_some_and(|b| same_file(h, Some(strip_quotes(py_strip(&b))), Some(&prog)))
+}
+
 /// A python interpreter's file name (python.exe, pythonw.exe, python3.12.exe).
 fn is_python(exe: &str) -> bool {
     let n = base(exe);
@@ -246,8 +256,9 @@ impl Engine for BasaltEngine {
     }
 
     /// Members of a verified server's own tree that belong to it: a basalt*.exe in the configured basalt.exe's
-    /// folder (the engine `serve` starts), or a python interpreter under the install root (the server itself).
-    /// Nothing else: a tool the user keeps in that folder is not the engine's.
+    /// folder (the engine `serve` starts), or a python running this install's server (`-m serve.server
+    /// --engine-bin <configured basalt.exe>`): the .venv trampoline under the root and the interpreter it starts,
+    /// which uv keeps outside the root. Nothing else: a script run with the install's python is not the engine's.
     fn owns_child(&self, proc: &ProcFacts, cfg: &Value, h: &dyn Host) -> bool {
         let Some(prog) = configured_program(cfg) else { return false };
         let Some(exe) = proc.exe.as_deref().filter(|e| !e.is_empty()) else { return false };
@@ -255,7 +266,13 @@ impl Engine for BasaltEngine {
         if b.starts_with("basalt") && b.ends_with(".exe") {
             return same_file(h, Some(&ntpath::dirname(exe)), Some(&ntpath::dirname(&prog)));
         }
-        is_python(exe) && root_prefix(cfg, h).is_some_and(|prefix| path_under(h, Some(exe), &prefix))
+        is_python(exe) && proc.cmdline.as_deref().is_some_and(|c| runs_our_server(c, cfg, h))
+    }
+
+    /// The port's listener is the python server `basalt serve` started (it, not basalt.exe, holds the socket).
+    fn listener_helper(&self, proc: &ProcFacts, cfg: &Value, h: &dyn Host) -> bool {
+        let (Some(exe), Some(cmd)) = (proc.exe.as_deref(), proc.cmdline.as_deref()) else { return false };
+        is_python(exe) && runs_our_server(cmd, cfg, h)
     }
 
     /// POST /unload: 200 released, 409 a request is running (asked before forcing). Basalt answers at once either

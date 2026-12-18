@@ -586,6 +586,24 @@ impl EndpointManager {
         })
     }
 
+    /// The server above a listener the engine names as its server's helper (Engine::listener_helper): the nearest
+    /// older ancestor that is a server process, at most 64 levels up. None for any other listener, or when no
+    /// server is above it (then the listener stays foreign).
+    fn helper_server(&self, snap: &Snap, p: &ProcFacts) -> Option<ProcFacts> {
+        if !self.inner.engine.listener_helper(p, &self.inner.cfg, self.inner.host.as_ref()) {
+            return None;
+        }
+        let mut cur = p.clone();
+        for _ in 0..64 {
+            let par = snap.parent(&cur)?;
+            if self.is_engine_proc(&par) {
+                return Some(par);
+            }
+            cur = par;
+        }
+        None
+    }
+
     /// (top-most engine server process for our port, None) or (None, foreign-listener message).
     fn locate_root(&self, snap: &Snap, fallback: bool) -> (Option<ProcFacts>, Option<String>) {
         let port = self.port();
@@ -598,6 +616,9 @@ impl EndpointManager {
                 let Some(p) = snap.get(pid) else { continue };
                 if self.is_engine_proc(&p) {
                     return (Some(self.topmost_engine(snap, p)), None);
+                }
+                if let Some(server) = self.helper_server(snap, &p) {
+                    return (Some(self.topmost_engine(snap, server)), None);
                 }
                 first_foreign.get_or_insert(p);
             }

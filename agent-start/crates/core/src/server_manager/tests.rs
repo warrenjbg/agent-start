@@ -508,6 +508,87 @@ fn own_spawn_silent() {
     assert_eq!(m.inner.st.lock().unwrap().spawn, None);
 }
 
+/// Basalt's real tree (live run, 2026-12-18): basalt.exe serve -> conhost, the .venv python trampoline -> the uv
+/// python OUTSIDE the install root, which holds the port -> the inner basalt.exe --serve (the 43 GB engine).
+const B_ROOT: &str = r"D:\basalt-nano\basalt-nemochonk-nano";
+fn basalt_fixture(engine_bin: &str) -> (Arc<Fake>, Value) {
+    let exe = format!(r"{B_ROOT}\bin\basalt.exe");
+    let vpy = format!(r"{B_ROOT}\.venv\Scripts\python.exe");
+    let upy = r"C:\Users\me\AppData\Roaming\uv\python\cpython-3.14-windows-x86_64-none\python.exe";
+    let pack = r"D:\basalt-nano\models\nano\Nano.basalt";
+    let port = PORT.to_string();
+    let f = Arc::new(Fake::default());
+    f.add(100, "basalt.exe", &[&exe, "serve", pack, "--host", "127.0.0.1", "--port", &port], &exe, None, Some(100.0));
+    f.add(101, "conhost.exe", &["conhost"], r"C:\Windows\System32\conhost.exe", Some(100), Some(101.0));
+    let server = |py: &str| vec![py.to_string(), "-m".into(), "serve.server".into(), "--engine-bin".into(),
+                                 engine_bin.to_string(), "--model".into(), pack.into(), "--port".into(), port.clone()];
+    let (sv, su) = (server(&vpy), server(upy));
+    f.add(102, "python.exe", &sv.iter().map(String::as_str).collect::<Vec<_>>(), &vpy, Some(100), Some(102.0));
+    f.add(103, "python.exe", &su.iter().map(String::as_str).collect::<Vec<_>>(), upy, Some(102), Some(103.0));
+    f.add(104, "basalt.exe", &[&exe, "--serve", "--model", pack], &exe, Some(103), Some(104.0));
+    f.add(105, "python.exe", &[&vpy, "tool.py"], &vpy, Some(100), Some(105.0));
+    *f.listeners.lock().unwrap() = vec![103];
+    *f.listening.lock().unwrap() = true;
+    let cfg = json!({"backend": "basalt", "launch_cmd": [exe, "serve", pack, "--port", port], "launch_cwd": B_ROOT,
+                     "ready_timeout_s": 0});
+    (f, cfg)
+}
+
+#[test]
+fn basalt_is_found_through_the_python_that_holds_its_port() {
+    use crate::engines::BasaltEngine;
+    let exe = format!(r"{B_ROOT}\bin\basalt.exe");
+    let (f, cfg) = basalt_fixture(&exe);
+    let m = mgr_with(&f, cfg.clone(), Box::new(BasaltEngine));
+    let (root, foreign) = m.locate_root(&Snap::new(f.as_ref()).unwrap(), true);
+    assert_eq!((root.map(|r| r.pid), foreign), (Some(100), None), "the listener's basalt.exe serve, not python");
+    assert_eq!(targets(&m, 100), vec![100, 101, 102, 103, 104], "the whole server, never a script of the install");
+    assert!(m.engine_pids().contains(&104), "the 43 GB engine counts as the engine's");
+
+    // adopt: a running Basalt that answers loaded is taken over
+    f.health(Some(json!({"status": "ok", "service": "basalt", "loaded": true})));
+    assert_eq!(m.adopt(&Abort::default()), Some(Ok(())));
+
+    // stop while a request runs: /unload is asked, busy is reported, nothing is ended
+    f.reply("POST /unload", 409);
+    let res = run_stop(&m, false);
+    assert!(res.error.as_deref() == Some("busy") && res.unload == "busy" && f.kills().is_empty(), "{res:?}");
+
+    // stop when idle: unloaded, then the server's tree is ended (the script of the install is left alone)
+    let (f, cfg) = basalt_fixture(&exe);
+    let m = mgr_with(&f, cfg, Box::new(BasaltEngine));
+    f.reply("POST /unload", 200);
+    let res = {
+        let f2 = f.clone();
+        std::thread::spawn(move || {
+            while f2.kills().is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            *f2.listening.lock().unwrap() = false;
+        });
+        run_stop(&m, false)
+    };
+    assert!(res.ok && res.unload == "ok" && res.port_released, "{res:?}");
+    let mut k = res.killed_pids.clone();
+    k.sort_unstable();
+    assert_eq!(k, vec![100, 101, 102, 103, 104]);
+
+    // another install's server holding our port: foreign, nothing asked or ended
+    let (f, cfg) = basalt_fixture(r"C:\Other\bin\basalt.exe");
+    let m = mgr_with(&f, cfg, Box::new(BasaltEngine));
+    let (root, foreign) = m.locate_root(&Snap::new(f.as_ref()).unwrap(), true);
+    assert!(root.is_none() && foreign.is_some_and(|m| m.contains("python.exe")));
+    let res = run_stop(&m, true);
+    assert!(!res.ok && f.kills().is_empty() && !f.paths().iter().any(|p| p.contains("unload")), "{res:?}");
+
+    // our python server with no basalt.exe serve above it (its root gone): foreign, never a root of its own
+    let (f, cfg) = basalt_fixture(&exe);
+    f.procs.lock().unwrap().get_mut(&100).unwrap().1 = false;
+    let m = mgr_with(&f, cfg, Box::new(BasaltEngine));
+    let (root, foreign) = m.locate_root(&Snap::new(f.as_ref()).unwrap(), false);
+    assert!(root.is_none() && foreign.is_some());
+}
+
 /// An engine that claims everything (tests/test_engines.py Hostile): bounds come from the supervisor.
 struct Hostile;
 impl Engine for Hostile {
@@ -524,6 +605,7 @@ impl Engine for Hostile {
     }
     fn protects_process(&self, _c: Option<&[String]>, _e: Option<&str>, _cfg: &Value, _h: &dyn Host) -> bool { true }
     fn owns_child(&self, _p: &ProcFacts, _cfg: &Value, _h: &dyn Host) -> bool { true }
+    fn listener_helper(&self, _p: &ProcFacts, _cfg: &Value, _h: &dyn Host) -> bool { true }
     fn launcher_process(&self, _r: &ProcFacts, _p: &ProcFacts, _cfg: &Value, _h: &dyn Host) -> bool { true }
 }
 
@@ -546,6 +628,14 @@ fn engine_cannot_widen() {
     f.procs.lock().unwrap().get_mut(&40).unwrap().0.create_time = Some(9999.0);
     let snap = Snap::new(f.as_ref()).unwrap();
     assert_eq!(m.launcher_cmd(&snap, &root), None, "not one created after the server");
+    // a listener it calls its helper: only a real server process above it becomes the root
+    *f.listeners.lock().unwrap() = vec![104];
+    let (r, _) = m.locate_root(&Snap::new(f.as_ref()).unwrap(), false);
+    assert_eq!(r.map(|p| p.pid), Some(100), "chrome under llama-server: its server is the root");
+    *f.listeners.lock().unwrap() = vec![300];
+    let (r, foreign) = m.locate_root(&Snap::new(f.as_ref()).unwrap(), false);
+    assert!(r.is_none() && foreign.is_some(), "no server above it: foreign, whatever the engine says");
+    f.listeners.lock().unwrap().clear();
 
     // whatever an engine plans, only an existing .exe by its full path reaches CreateProcess
     for cmd in ["", r"C:\x\run.bat", r"C:\x\start.cmd", r"C:\x\gone.exe", "relative.exe"] {

@@ -343,6 +343,13 @@ pub trait Engine: Send + Sync {
     fn owns_child(&self, _proc: &ProcFacts, _cfg: &Value, _h: &dyn Host) -> bool {
         false
     }
+    /// STRICT: the process listening on the port is not a server process itself: is it the helper this engine's
+    /// server starts to hold its port (Basalt's python under `basalt.exe serve`)? If so, the server is looked for
+    /// among its ancestors; the found root still has to be verified before any unload or kill. Default: no (the
+    /// listener must be the server itself).
+    fn listener_helper(&self, _proc: &ProcFacts, _cfg: &Value, _h: &dyn Host) -> bool {
+        false
+    }
     /// Is `parent` (root's direct parent, already checked to be older) the wrapper that started root and should
     /// end with it? Default: no.
     fn launcher_process(&self, _root: &ProcFacts, _parent: &ProcFacts, _cfg: &Value, _h: &dyn Host) -> bool {

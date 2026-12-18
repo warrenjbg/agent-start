@@ -13,6 +13,8 @@ const EXE: &str = r"D:\basalt-nano\basalt-nemochonk-nano\bin\basalt.exe";
 const PY: &str = r"D:\basalt-nano\basalt-nemochonk-nano\.venv\Scripts\python.exe";
 const PACK: &str = r"D:\basalt-nano\models\nano\Nano.basalt";
 const OTHER_EXE: &str = r"C:\Basalt\bin\basalt.exe";
+/// Where uv keeps the interpreter the .venv trampoline starts (seen live, 2026-12-18)
+const UV_PY: &str = r"C:\Users\me\AppData\Roaming\uv\python\cpython-3.14-windows-x86_64-none\python.exe";
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -217,17 +219,46 @@ fn sweep_protection_is_loose_and_owns_child_is_strict() {
     assert!(e.protects_process(Some(&s(&[OTHER_EXE, "serve"])), Some(OTHER_EXE), &cf, &h));
     assert!(e.protects_process(Some(&s(&[PY, "-m", "serve.server"])), Some(PY), &cf, &h));
     assert!(!e.protects_process(Some(&s(&[r"C:\Games\game.exe"])), Some(r"C:\Games\game.exe"), &cf, &h));
-    // owned children of a verified server: the install's python, a basalt*.exe beside the configured one
-    assert!(e.owns_child(&p(PY, &[PY, "-m", "serve.server"]), &cf, &h));
+    // owned children of a verified server: this install's python server (the .venv trampoline and the interpreter
+    // uv keeps outside the root, as seen live), a basalt*.exe beside the configured one
+    let server = |py: &str| p(py, &[py, "-m", "serve.server", "--engine-bin", EXE, "--model", PACK, "--port", "8090"]);
+    assert!(e.owns_child(&server(PY), &cf, &h));
+    assert!(e.owns_child(&server(UV_PY), &cf, &h));
+    assert!(e.owns_child(&p(PY, &[PY, "-m", "serve.server", "--engine-bin", &EXE.to_uppercase()]), &cf, &h));
     assert!(e.owns_child(&p(EXE, &[EXE, "engine"]), &cf, &h));
     assert!(e.owns_child(&p(&format!(r"{ROOT}\bin\basalt-vision.exe"), &[]), &cf, &h));
     // not owned: another install's basalt, a tool in the root, a python elsewhere, unknown exe
     assert!(!e.owns_child(&p(OTHER_EXE, &[OTHER_EXE, "engine"]), &cf, &h));
     assert!(!e.owns_child(&p(&format!(r"{ROOT}\tools\notepad.exe"), &[]), &cf, &h));
     assert!(!e.owns_child(&p(r"C:\Python314\python.exe", &[]), &cf, &h));
+    // not owned: the install's python running anything but its server for THIS basalt.exe
+    assert!(!e.owns_child(&p(PY, &[PY, "tool.py"]), &cf, &h), "a script run with the install's python");
+    assert!(!e.owns_child(&p(PY, &[PY, "-m", "serve.server"]), &cf, &h), "no --engine-bin: not provably ours");
+    assert!(!e.owns_child(&p(PY, &[PY, "-m", "serve.server", "--engine-bin", OTHER_EXE]), &cf, &h));
+    assert!(!e.owns_child(&p(PY, &[PY, "-m", "serve.server_x", "--engine-bin", EXE]), &cf, &h));
+    assert!(!e.owns_child(&p(PY, &[PY, "-c", "-m serve.server --engine-bin x", "--engine-bin", EXE]), &cf, &h));
+    assert!(!e.owns_child(&p(r"C:\Apps\tool.exe", &[r"C:\Apps\tool.exe", "-m", "serve.server", "--engine-bin", EXE]),
+                          &cf, &h), "not a python");
     let mut unknown = p(PY, &[]);
     unknown.exe = None;
     assert!(!e.owns_child(&unknown, &cf, &h));
+}
+
+#[test]
+fn the_port_helper_is_only_this_installs_python_server() {
+    let (e, h, cf) = (BasaltEngine, host(), cfg());
+    let full = |py: &str, bin: &str| proc("python.exe", py, &[py, "-m", "serve.server", "--engine-bin", bin]);
+    assert!(e.listener_helper(&full(UV_PY, EXE), &cf, &h), "the live listener");
+    assert!(e.listener_helper(&full(PY, EXE), &cf, &h));
+    assert!(!e.listener_helper(&full(UV_PY, OTHER_EXE), &cf, &h), "another install's server");
+    assert!(!e.listener_helper(&proc("python.exe", UV_PY, &[UV_PY, "app.py"]), &cf, &h));
+    assert!(!e.listener_helper(&proc("basalt.exe", EXE, &[EXE, "serve", PACK]), &cf, &h), "the server itself is not");
+    let strata_py = r"C:\AI\Strata\.venv\Scripts\python.exe";
+    assert!(!e.listener_helper(&proc("python.exe", strata_py, &[strata_py, r"C:\AI\Strata\serve\server.py"]), &cf, &h));
+    let mut hidden = full(UV_PY, EXE);
+    hidden.cmdline = None;
+    assert!(!e.listener_helper(&hidden, &cf, &h), "unreadable: no");
+    assert!(!e.listener_helper(&full(UV_PY, EXE), &json!({"launch_cmd": [], "port": 8090}), &h), "no basalt.exe set");
 }
 
 #[test]
