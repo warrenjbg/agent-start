@@ -378,9 +378,9 @@ fn linked_version(link: &str, versions: &str) -> Result<String, String> {
     let target = target.to_string_lossy().into_owned();
     let target = ntpath::normpath(target.strip_prefix(r"\\?\").unwrap_or(&target));
     let parent = ntpath::dirname(&target);
-    // the link may spell the same folder another way (a short 8.3 name); a network path is never touched
-    let beside = same_path(&parent, versions)
-        || (local_root(&parent) && real_path(&parent).is_some_and(|p| Some(p) == real_path(versions)));
+    // the link may name the folder in full where `versions` has a short 8.3 name. The link's own text is never
+    // resolved: that would also follow a link inside it
+    let beside = same_path(&parent, versions) || real_path(versions).is_some_and(|v| same_path(&parent, &v));
     if !beside || !plain_folder(&target) {
         return Err(format!("a link leads the interpreter out of this Strata install: {link}"));
     }

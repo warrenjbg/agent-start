@@ -413,6 +413,13 @@ fn links_and_servers_outside_the_installers_folder_are_refused() {
     junction(&g.join("terminal").join("mid"), &g.join("terminal").join("0.1.83"));
     junction(&g.join("terminal").join("current"), &g.join("terminal").join("mid"));
     none(&g, "a link to a link");
+    // ... or through a link above it, which leads to this very terminal\
+    let i = make_managed(&t.0.join("i"));
+    let (versions, link) = (i.join("terminal"), i.join("terminal").join("current"));
+    fs::remove_dir(&link).unwrap();
+    junction(&t.0.join("i").join("mid"), &versions);
+    junction(&link, &t.0.join("i").join("mid").join("0.1.83"));
+    none(&i, "a link above the version");
 }
 
 /// terminal\current may lead to another version than the server's: that version's folders count as well.
