@@ -2,10 +2,10 @@
 // packs, Strata's launchers. One row each on dividers (the name, then its size and one useful fact, quieter),
 // favourites first. While the pointer is over a row or it has the keyboard's focus, a strip unfolds under it: Use (the
 // picker's switch; a model of another engine brings its engine), Open folder and delete, or why it has no delete. The
-// delete question takes the strip's place, naming the files and sizes, and so does a switch that turns an engine off.
-// "Download" opens a sub-page for a .gguf from a public Hugging Face repo. All behaviour lives in Rust
-// (core::folder_flow, model_files, hf_download; app::models_ctl, models_page, picker_ctl); this file only draws and
-// forwards, through the ModelsData global.
+// delete question opens over the window (DeletePanel), naming the files and sizes; a switch that turns an engine off is
+// asked in the strip's place. "Download" opens a sub-page for a .gguf from a public Hugging Face repo. All behaviour
+// lives in Rust (core::folder_flow, model_files, hf_download; app::models_ctl, models_page, picker_ctl); this file only
+// draws and forwards, through the ModelsData global.
 import { Theme, Motion } from "theme.slint";
 import { Button, Divider, Link, Badge, Tick, Bar, Segment, SegmentBar } from "widgets.slint";
 import { LineEdit, ScrollView } from "std-widgets.slint";
@@ -52,8 +52,9 @@ export global ModelsData {
     in-out property <string> hint;
     in-out property <string> asking;        // the row a question is about
     in-out property <string> question;      // non-empty: the question is up (a delete, or a switch of engines)
+    in-out property <string> asking-name;   // the model a delete question is about
     in-out property <string> confirm-label: "Delete for good";
-    in-out property <bool> confirm-deletes: true; // a red button
+    in-out property <bool> confirm-deletes: true; // a delete: asked over the window (DeletePanel), not in the row
     in-out property <string> message;
     in-out property <int> message-tone;     // 0 info, 1 warn, 2 error
     callback pick-tab(int);
@@ -406,7 +407,16 @@ component ModelRow inherits FocusScope {
     callback delete();
     callback star();
     callback open-folder();
-    property <bool> asking: root.actions && root.item.id == ModelsData.asking && ModelsData.question != "";
+    property <bool> asked: root.actions && root.item.id == ModelsData.asking && ModelsData.question != "";
+    property <bool> asking: root.asked && !ModelsData.confirm-deletes;
+    property <bool> deleting: root.asked && ModelsData.confirm-deletes;
+    property <bool> refocus;          // Delete was pressed here: the keys come back when its question closes
+    changed deleting => {
+        if !self.deleting && root.refocus {
+            root.refocus = false;
+            root.focus();
+        }
+    }
     property <bool> tuning: root.actions && root.item.tunable && ModelsData.tuning == root.item.id;
     property <int> resets;
     property <int> menu-asked;        // counts the C key: its context menu opens
@@ -439,7 +449,11 @@ component ModelRow inherits FocusScope {
             root.use();
             return accept;
         }
-        if root.actions && e.text == Key.Delete && root.item.deletable { root.delete(); return accept; }
+        if root.actions && e.text == Key.Delete && root.item.deletable {
+            root.refocus = true;
+            root.delete();
+            return accept;
+        }
         if root.actions && root.item.ctx != "" && (e.text == "c" || e.text == "C") {
             root.menu-asked += 1;
             return accept;
@@ -703,7 +717,7 @@ component ModelRow inherits FocusScope {
                         wrap: word-wrap;
                     }
                 }
-                // the question: the files and their sizes, or what a switch turns off
+                // the question: what a switch turns off
                 question := VerticalLayout {
                     y: 0;
                     width: parent.width;
@@ -724,7 +738,7 @@ component ModelRow inherits FocusScope {
                         spacing: 8px;
                         alignment: start;
                         Button {
-                            kind: ModelsData.confirm-deletes ? 3 : 1;
+                            kind: 1;
                             h: 30px;
                             label: ModelsData.confirm-label;
                             clicked => { ModelsData.confirm(); }
@@ -736,6 +750,95 @@ component ModelRow inherits FocusScope {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+// "Are you sure you want to delete …?" over the whole window: the files and their sizes, then Delete for good or Keep.
+// Escape, or a click beside it, keeps; no other key does anything.
+export component DeletePanel inherits Rectangle {
+    background: Theme.bg.with-alpha(0.72);
+    property <bool> ready;      // not at once: the second click of a double click on the bin is no yes
+    Timer {
+        interval: 400ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+    TouchArea {
+        clicked => { ModelsData.keep(); }
+        scroll-event(e) => { accept }
+    }
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { ModelsData.keep(); }
+            return accept;
+        }
+    }
+    Rectangle {
+        x: 16px;
+        width: parent.width - 32px;
+        height: min(parent.height - 32px, head.preferred-height + body.preferred-height + foot.preferred-height);
+        y: (parent.height - self.height) / 2;
+        background: Theme.surface;
+        border-radius: Theme.radius-block;
+        border-width: 1px;
+        border-color: Theme.border;
+        accessible-role: groupbox;
+        accessible-label: title.text;
+        // a click inside the panel stays in it
+        TouchArea { }
+        head := VerticalLayout {
+            y: 0;
+            width: parent.width;
+            height: self.preferred-height;
+            padding: 16px;
+            padding-bottom: 8px;
+            title := Text {
+                text: "Are you sure you want to delete " + ModelsData.asking-name + "?";
+                color: Theme.text;
+                font-size: Theme.fs-name;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+        }
+        // a long list of files scrolls; the buttons stay in view
+        ScrollView {
+            y: head.height;
+            width: parent.width;
+            height: parent.height - head.height - foot.height;
+            content-width: self.width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                padding-left: 16px;
+                padding-right: 16px;
+                Text {
+                    text: ModelsData.question;
+                    color: Theme.text-2;
+                    font-size: Theme.fs-body;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        foot := HorizontalLayout {
+            y: parent.height - self.height;
+            width: parent.width;
+            height: self.preferred-height;
+            padding: 16px;
+            padding-top: 14px;
+            spacing: 8px;
+            alignment: end;
+            Button {
+                label: "Keep";
+                clicked => { ModelsData.keep(); }
+            }
+            Button {
+                kind: 3;
+                label: ModelsData.confirm-label;
+                clicked => { if root.ready { ModelsData.confirm(); } }
             }
         }
     }

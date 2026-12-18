@@ -243,9 +243,10 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     // the pointer over the second row: its delete and Use show; then over refresh: its tooltip
     hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-hover-{t}.bmp")));
     hover_shot(win, &ui, (REFRESH_X, 74.0), &dir.join(format!("models-refresh-tip-{t}.bmp")));
-    // the delete question, in place
+    // the delete question, over the window
     w.set_asking("gemma-3-12b-it-Q4_K_M.gguf".into());
-    w.set_question("Delete gemma-3-12b-it-Q4_K_M.gguf (6.8 GB) for good? It does not go to the Recycle Bin.".into());
+    w.set_asking_name("gemma-3-12b-it-Q4_K_M.gguf".into());
+    w.set_question("gemma-3-12b-it-Q4_K_M.gguf (6.8 GB). This cannot be undone.".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-delete-{t}.bmp")));
     w.set_question("".into());
     // the download page
@@ -389,8 +390,13 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         also: vec!["run-qwen4-35b-512k.bat".into()],
     };
     w.set_asking("34.0 GB · run-qwen4-35b.bat".into());
-    w.set_question(agent_start_core::strata_delete::question(&plan).into());
+    w.set_asking_name("qwen4-35b-a3b-ud-q4_k_xl".into());
+    let question = crate::models_page::delete_body(&agent_start_core::strata_delete::question(&plan));
+    w.set_question(question.clone().into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-delete-{t}.bmp")));
+    w.set_question(format!("{question}\n{}", "\n• one-more-part-of-it.gguf (1.0 GB)".repeat(30)).into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-delete-long-{t}.bmp")));
+    delete_panel(win, &ui, &question);
     w.set_question("".into());
     // Basalt's packs: a favourite first, the one in use; then looked at while another engine runs, the switch asked
     tab(2);
@@ -428,6 +434,8 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     shoot(win, &ui, 330, 900, &dir.join(format!("models-empty-{t}.bmp")));
 }
 
+/// The buttons of the sample launcher's delete question.
+const DELETE_Y: f32 = 459.0;
 /// Where the off Overview's Memory legend sits (logical px): its line, and the model's entry on it.
 const MEMORY_LEGEND_Y: f32 = 196.0;
 const MODEL_LEGEND_X: f32 = 150.0;
@@ -484,6 +492,74 @@ fn hover_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), p
     frame(win, w, h, path);
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
+    ui.hide().unwrap();
+}
+
+/// The delete question's answers: a second click right after it opened, its buttons, a click beside it, the keys.
+fn delete_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, question: &str) {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let w = ui.global::<ModelsData>();
+    let log = Rc::new(std::cell::RefCell::new(Vec::<&str>::new()));
+    let (l, ww) = (log.clone(), ui.as_weak());
+    w.on_keep(move || {
+        l.borrow_mut().push("keep");
+        ww.unwrap().global::<ModelsData>().set_question("".into());
+    });
+    let l = log.clone();
+    w.on_confirm(move || l.borrow_mut().push("confirm"));
+    let l = log.clone();
+    w.on_use(move |_| l.borrow_mut().push("use"));
+    let l = log.clone();
+    w.on_delete(move |_| l.borrow_mut().push("delete"));
+    w.set_question("".into());
+    win.set_size(slint::PhysicalSize::new(330, 900));
+    ui.show().unwrap();
+    let settle = || (0..4).for_each(|_| slint::platform::update_timers_and_animations());
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        settle();
+    };
+    let key = |text: SharedString| {
+        win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        win.dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    };
+    let ask = || {
+        log.borrow_mut().clear();
+        w.set_question(question.into());
+        settle();
+        frame(win, 330, 900, &std::env::temp_dir().join("agentstart-delete-panel.bmp"));
+    };
+    let wait = || {
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        settle();
+    };
+    let (yes, keep) = ((240.0, DELETE_Y), (140.0, DELETE_Y));
+    ask();
+    click(yes.0, yes.1);
+    assert!(log.borrow().is_empty(), "the second click of a double click: {:?}", log.borrow());
+    wait();
+    for k in [Key::Return.into(), " ".into(), Key::Delete.into(), Key::Tab.into(), Key::Return.into()] {
+        key(k);
+    }
+    click(150.0, 400.0);
+    assert!(log.borrow().is_empty(), "no key says yes, and a click in the text is none: {:?}", log.borrow());
+    click(yes.0, yes.1);
+    assert_eq!(*log.borrow(), ["confirm"]);
+    log.borrow_mut().clear();
+    click(keep.0, keep.1);
+    assert_eq!((log.borrow().as_slice(), w.get_question().as_str()), (["keep"].as_slice(), ""));
+    ask();
+    key(Key::Escape.into());
+    assert_eq!(*log.borrow(), ["keep"], "Escape");
+    ask();
+    wait();
+    click(165.0, 4.0);
+    assert_eq!(*log.borrow(), ["keep"], "beside it");
+    win.dispatch_event(WindowEvent::PointerExited);
     ui.hide().unwrap();
 }
 

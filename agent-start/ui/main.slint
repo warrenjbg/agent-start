@@ -26,7 +26,7 @@ import { Divider, Button, Tick, Bar, Swatch, Pin, Link, LabelRow, Toggle, Sectio
     from "widgets.slint";
 export { Seg, SegRow }
 export { Theme }
-import { ModelsView, ModelsData, FileRow } from "models.slint";
+import { ModelsView, ModelsData, FileRow, DeletePanel } from "models.slint";
 import { PickerPanel, PickerData, PickRow } from "picker.slint";
 import { SettingsView, SettingsData, ChoiceRow } from "settings.slint";
 import { HistoryView, HistoryData, HistDay, HistModel, HistFact } from "history.slint";
@@ -1522,6 +1522,9 @@ export component AppWindow inherits Window {
             }
         }
     }
+
+    // ---- the delete question over everything
+    if root.view == 1 && ModelsData.question != "" && ModelsData.confirm-deletes: DeletePanel { }
 
     // ---- the model switcher over everything: a click beside it closes it
     if root.picker-open: Rectangle {

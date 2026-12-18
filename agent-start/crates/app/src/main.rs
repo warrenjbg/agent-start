@@ -635,8 +635,10 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     }
     w.set_tuning(c.tuning_row().into());
     w.set_tune_changed(c.tuning_changed());
+    let name = w.get_rows().iter().find(|r| r.id == v.asking).map(|r| r.name);
+    w.set_asking_name(name.unwrap_or_else(|| "this model".into()));
     w.set_asking(v.asking.into());
-    w.set_question(v.question.into());
+    w.set_question(if v.deletes { models_page::delete_body(&v.question) } else { v.question }.into());
     w.set_confirm_label(v.confirm.into());
     w.set_confirm_deletes(v.deletes);
     w.set_message(v.message.into());

@@ -109,6 +109,14 @@ pub fn ctx_word(tokens: Option<i64>) -> String {
     tokens.map_or("Auto".into(), |n| model_menu::context_short(n).trim_end_matches(" context").to_string())
 }
 
+/// A delete question (core's) under its title "Are you sure you want to delete …?": without asking a second time.
+pub fn delete_body(question: &str) -> String {
+    match question.strip_prefix("Delete ").and_then(|q| q.split_once(" for good? ")) {
+        Some((what, rest)) => format!("{what}. {rest}"),
+        None => question.to_string(),
+    }
+}
+
 /// Every name a row's star may be kept under: its own file, then the launchers folded into it.
 pub fn fav_keys(engine: &str, id: &str, shelf: Option<&ShelfRow>) -> Vec<String> {
     let folded = shelf.map_or(&[][..], |s| s.folded.as_slice());
@@ -272,6 +280,16 @@ mod tests {
     fn none_set() -> &'static HashMap<String, Values> {
         static NONE: std::sync::OnceLock<HashMap<String, Values>> = std::sync::OnceLock::new();
         NONE.get_or_init(HashMap::new)
+    }
+
+    #[test]
+    fn a_delete_question_under_its_title() {
+        assert_eq!(delete_body("Delete b.gguf (900 MB) for good? This cannot be undone."),
+                   "b.gguf (900 MB). This cannot be undone.");
+        let strata = "Delete 2 files for good? This frees 4.0 GB and cannot be undone.\n\nIn D:\\M:\n• a (4.0 GB)";
+        assert_eq!(delete_body(strata),
+                   "2 files. This frees 4.0 GB and cannot be undone.\n\nIn D:\\M:\n• a (4.0 GB)");
+        assert_eq!(delete_body("Anything else?"), "Anything else?");
     }
 
     #[test]
