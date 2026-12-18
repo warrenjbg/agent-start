@@ -6,7 +6,7 @@
 //! proven parts only). Workers send their results back over a channel; the window's timer calls [`ModelsCtl::poll`]
 //! on the UI thread, which applies them and redraws.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::cell::{Cell, RefCell};
@@ -196,10 +196,10 @@ pub struct ModelsCtl {
     ctx_picks: HashMap<String, Option<i64>>,
     ctx_row: String,
     /// sampling values set in the list and not used yet, by row id; the row whose Tuning is open ("": none), and
-    /// what is wrong with a value typed there (its line)
+    /// the wrong values typed there, by line: the text, and what is wrong with it
     word_picks: HashMap<String, Values>,
     tuning_row: String,
-    tuning_error: Option<(usize, String)>,
+    tuning_wrong: BTreeMap<usize, (String, String)>,
     /// sizes the folder views do not know, by row id, and those asked for already
     sizes: HashMap<String, Option<u64>>,
     sized: RefCell<HashSet<String>>,
@@ -278,7 +278,7 @@ impl ModelsCtl {
         self.ctx_picks.clear();
         self.word_picks.clear();
         self.tuning_row.clear();
-        self.tuning_error = None;
+        self.tuning_wrong.clear();
         self.closing = false;
         if !self.unseen {
             self.strata.clear_message();
@@ -436,7 +436,7 @@ impl ModelsCtl {
     pub fn toggle_tuning(&mut self, id: &str) {
         let open = self.tuning_row != id;
         self.tuning_row = if open { id.to_string() } else { String::new() };
-        self.tuning_error = None;
+        self.tuning_wrong.clear();
         self.dirty.set(true);
     }
 
@@ -447,19 +447,30 @@ impl ModelsCtl {
         Some((row, s, self.word_picks.get(&row.id).copied().unwrap_or(s.now)))
     }
 
-    /// Tuning's lines: (the setting, its value as typed, "": the model's own default), and what is wrong with one.
-    pub fn tuning_lines(&self) -> Vec<(&'static str, String)> {
+    /// Tuning's lines: (the setting, its value as typed, what is wrong with it). Value "": the model's own default.
+    pub fn tuning_lines(&self) -> Vec<(&'static str, String, String)> {
         let Some((_, s, v)) = self.tuned() else { return Vec::new() };
-        s.keys.iter().map(|i| (strata_sampling::KEYS[*i].label, strata_sampling::text(v[*i]))).collect()
+        s.keys
+            .iter()
+            .enumerate()
+            .map(|(line, i)| {
+                let (text, wrong) = match self.tuning_wrong.get(&line) {
+                    Some((t, e)) => (t.clone(), e.clone()),
+                    None => (strata_sampling::text(v[*i]), String::new()),
+                };
+                (strata_sampling::KEYS[*i].label, text, wrong)
+            })
+            .collect()
     }
 
-    pub fn tuning_error(&self) -> Option<&(usize, String)> {
-        self.tuning_error.as_ref()
+    /// What is wrong with a value typed for this row (None: every value shown is one it can start with).
+    pub fn tuning_error(&self, id: &str) -> Option<&str> {
+        self.tuning_wrong.values().next().filter(|_| self.tuning_row == id).map(|(_, e)| e.as_str())
     }
 
-    /// Tuning shows other values than the launcher's file has.
+    /// Tuning shows something else than the launcher's file has.
     pub fn tuning_changed(&self) -> bool {
-        self.tuned().is_some_and(|(_, s, v)| v != s.file)
+        !self.tuning_wrong.is_empty() || self.tuned().is_some_and(|(_, s, v)| v != s.file)
     }
 
     /// A value typed on a line: set when it is one Strata takes, else said under it (the value before stays).
@@ -469,10 +480,11 @@ impl ModelsCtl {
         match strata_sampling::parse(i, text) {
             Ok(n) => {
                 v[i] = n;
+                self.tuning_wrong.remove(&line);
                 self.set_words(v);
             }
             Err(e) => {
-                self.tuning_error = Some((line, e));
+                self.tuning_wrong.insert(line, (text.to_string(), e));
                 self.dirty.set(true);
             }
         }
@@ -482,12 +494,14 @@ impl ModelsCtl {
         let Some((_, s, mut v)) = self.tuned() else { return };
         let Some(i) = s.keys.get(line).copied() else { return };
         v[i] = strata_sampling::step(i, v[i], up);
+        self.tuning_wrong.remove(&line);
         self.set_words(v);
     }
 
     /// Back to what the launcher's file says.
     pub fn reset_tuning(&mut self) {
         if let Some(file) = self.tuned().map(|(_, s, _)| s.file) {
+            self.tuning_wrong.clear();
             self.set_words(file);
         }
     }
@@ -495,7 +509,6 @@ impl ModelsCtl {
     fn set_words(&mut self, v: Values) {
         let Some((id, now)) = self.tuned().map(|(r, s, _)| (r.id.clone(), s.now)) else { return };
         self.note.clear();
-        self.tuning_error = None;
         if v == now {
             self.word_picks.remove(&id);
         } else {
@@ -519,7 +532,7 @@ impl ModelsCtl {
         if before.iter().any(|r| r.id == self.tuning_row) && !rows.iter().any(|r| r.id == self.tuning_row) {
             let now = rows.iter().find(|r| r.folded.contains(&self.tuning_row));
             self.tuning_row = now.map(|r| r.id.clone()).unwrap_or_default();
-            self.tuning_error = None;
+            self.tuning_wrong.clear();
         }
     }
 
@@ -684,7 +697,7 @@ impl ModelsCtl {
             shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
             tab: 0, packs, pack_answers, state_path, favs, sort, sizes: HashMap::new(), sized: RefCell::default(),
             ctx_picks: HashMap::new(), ctx_row: String::new(),
-            word_picks: HashMap::new(), tuning_row: String::new(), tuning_error: None,
+            word_picks: HashMap::new(), tuning_row: String::new(), tuning_wrong: BTreeMap::new(),
             strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
             unseen: false,
             switch_ask: None, note: String::new(), pack_free: None,
@@ -1169,16 +1182,31 @@ mod tests {
         m.type_tuning(1, "1.1");
         assert!(m.word_picks().is_empty(), "nothing open, nothing set");
         m.toggle_tuning("a");
-        assert_eq!(m.tuning_lines(), [("Temperature", String::new()), ("Repetition penalty", "1.07".into())]);
+        let line = |m: &ModelsCtl, i: usize| m.tuning_lines().swap_remove(i);
+        assert_eq!(m.tuning_lines().len(), 2);
+        assert_eq!(line(&m, 0), ("Temperature", String::new(), String::new()));
+        assert_eq!(line(&m, 1), ("Repetition penalty", "1.07".into(), String::new()));
         m.type_tuning(1, "1.1");
         m.step_tuning(1, true);
         assert_eq!((m.word_picks()["a"][4], m.tuning_changed()), (Some(1.11), true));
         // a value Strata would not start with: said, and the one before stays
         m.type_tuning(1, "0");
-        assert_eq!(m.tuning_error().unwrap().0, 1);
-        assert_eq!(m.word_picks()["a"][4], Some(1.11));
+        let said = |m: &ModelsCtl| m.tuning_error("a").is_some() && m.tuning_error("other").is_none();
+        assert!(said(&m) && m.word_picks()["a"][4] == Some(1.11));
+        // … as it is typed, whatever is done on the other lines: Use waits until it is put right
+        m.step_tuning(0, true);
+        m.type_tuning(0, "9");
+        m.type_tuning(0, "0.5");
+        m.set_tab(1);
+        m.set_tab(0);
+        assert!(said(&m) && line(&m, 1).1 == "0" && !line(&m, 1).2.is_empty() && line(&m, 0).1 == "0.5");
+        m.type_tuning(0, "");
         m.step_tuning(1, false);
-        assert!(m.tuning_error().is_none() && m.word_picks()["a"][4] == Some(1.1));
+        assert!(m.tuning_error("a").is_none() && m.word_picks()["a"][4] == Some(1.1));
+        m.type_tuning(1, "x");
+        m.reset_tuning();
+        assert!(m.tuning_error("a").is_none() && m.word_picks().is_empty() && !m.tuning_changed());
+        m.type_tuning(1, "1.1");
         m.type_tuning(9, "1");
         // read again: it waits; in place: done with. The row's other launcher stands for it then: still open
         m.settle_picks("strata", &[row("a", "b", Some(1.07))]);

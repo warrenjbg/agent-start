@@ -196,8 +196,13 @@ pub fn parse(i: usize, typed: &str) -> Result<Option<f64>, String> {
 pub fn step(i: usize, now: Option<f64>, up: bool) -> Option<f64> {
     let k = &KEYS[i];
     let least = if k.above { k.step } else { k.min };
-    let v = now.unwrap_or(k.from) + if up { k.step } else { -k.step };
-    Some(tidy(v.clamp(least, k.max)))
+    let to = |v: f64| tidy((v + if up { k.step } else { -k.step }).clamp(least, k.max));
+    // a value already past the ends of the steps (typed, or the file's) does not turn back
+    Some(match now {
+        Some(n) if up => to(n).max(n),
+        Some(n) => to(n).min(n),
+        None => to(k.from),
+    })
 }
 
 /// What is set, in a few words for the list: "repetition penalty 1.07", "temperature 0.7 · top P 0.95 · 3 more".
@@ -261,6 +266,7 @@ mod tests {
             }
         }
         assert_eq!((step(REP, None, true), step(REP, Some(1.07), false)), (Some(1.01), Some(1.06)));
+        assert_eq!((step(1, Some(0.02), false), step(0, Some(7.0), true)), (Some(0.02), Some(7.0)), "never back");
         assert_eq!((step(0, Some(0.2), true), step(8, None, true)), (Some(0.3), Some(1.0)));
     }
 
@@ -281,7 +287,8 @@ mod tests {
         let mut out = r.clone();
         apply(&mut out, &c);
         assert_eq!(out.to_serde()["sampling"],
-                   serde_json::json!({"loop_passes": 2, "min_p": "x", "repetition_penalty": 1.1, "penalty_last_n": 128}),
+                   serde_json::json!({"loop_passes": 2, "min_p": "x", "repetition_penalty": 1.1,
+                                      "penalty_last_n": 128}),
                    "one name for the penalty, whole numbers whole, the other keys as they were");
         assert_eq!(of_file(&out), want);
         // nothing changed: nothing kept, nothing touched; the last value gone: no empty block

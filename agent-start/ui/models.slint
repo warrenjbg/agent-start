@@ -34,6 +34,7 @@ export struct FileRow {
 export struct TuneLine {
     label: string,
     value: string,      // as typed ("1.07"; empty: the model's own default)
+    wrong: string,      // what is wrong with it (empty: nothing)
 }
 
 export global ModelsData {
@@ -69,12 +70,10 @@ export global ModelsData {
     in-out property <int> ctx-at;
     callback open-context(string);
     callback pick-context(int);
-    // a row's Tuning: the row it is open on (empty: none), its lines, and what is wrong with a value typed on one
+    // a row's Tuning: the row it is open on (empty: none), and its lines
     in-out property <string> tuning;
     in-out property <[TuneLine]> tune-lines;
-    in-out property <int> tune-error-at: -1;
-    in-out property <string> tune-error;
-    in-out property <bool> tune-changed;    // other values than the launcher's file has
+    in-out property <bool> tune-changed;    // something else than the launcher's file has
     callback toggle-tuning(string);
     callback tune-type(int, string);
     callback tune-step(int, bool);
@@ -316,7 +315,7 @@ component TuneRow inherits VerticalLayout {
     in property <int> at;
     in property <bool> on-raised;       // on the current row's fill
     in property <int> resets;           // counts Reset: the field shows its value again
-    property <bool> wrong: ModelsData.tune-error-at == root.at;
+    property <bool> wrong: root.line.wrong != "";
     property <color> fill: root.on-raised ? Theme.surface : Theme.neutral-fill;
     changed resets => { edit.text = root.line.value; }
     spacing: 2px;
@@ -386,7 +385,7 @@ component TuneRow inherits VerticalLayout {
         }
     }
     if root.wrong: Text {
-        text: ModelsData.tune-error;
+        text: root.line.wrong;
         color: Theme.danger;
         font-size: Theme.fs-label;
         wrap: word-wrap;
@@ -684,7 +683,7 @@ component ModelRow inherits FocusScope {
                             font-size: Theme.fs-label;
                             wrap: word-wrap;
                         }
-                        if ModelsData.tune-changed || ModelsData.tune-error-at >= 0: HorizontalLayout {
+                        if ModelsData.tune-changed: HorizontalLayout {
                             alignment: start;
                             height: 24px;
                             Link {

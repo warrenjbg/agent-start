@@ -497,7 +497,7 @@ fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path
     let lines: Vec<TuneLine> = agent_start_core::strata_sampling::KEYS
         .iter()
         .map(|k| (k.label, if k.id == "repetition_penalty" { "1.07" } else { "" }))
-        .map(|(label, value)| TuneLine { label: label.into(), value: value.into() })
+        .map(|(label, value)| TuneLine { label: label.into(), value: value.into(), wrong: "".into() })
         .collect();
     let lines = Rc::new(VecModel::from(lines));
     w.set_tune_lines(lines.clone().into());
@@ -566,12 +566,13 @@ fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path
     click(300.0, LINE);
     click(268.0, LINE);
     assert_eq!(log.borrow()[1..], ["step 4 true", "step 4 false"]);
-    w.set_tune_error_at(1);
-    w.set_tune_error("Top P takes a number above 0 and up to 1".into());
+    let fine = lines.row_data(1).unwrap();
+    let wrong = "Top P takes a number above 0 and up to 1".into();
+    lines.set_row_data(1, TuneLine { value: "2".into(), wrong, ..fine.clone() });
     w.set_tune_changed(true);
     settle();
     frame(win, wd, h, &dir.join(format!("models-tuning-error-{t}.bmp")));
-    w.set_tune_error_at(-1);
+    lines.set_row_data(1, fine);
     w.set_tuning(w.get_rows().row_data(0).unwrap().id);
     settle();
     frame(win, wd, h, &dir.join(format!("models-tuning-in-use-{t}.bmp")));

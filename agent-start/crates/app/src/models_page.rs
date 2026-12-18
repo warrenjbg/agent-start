@@ -10,7 +10,7 @@ use agent_start_core::folder_flow::{FolderRow, fmt_size};
 use agent_start_core::model_sort::{self, SortBy};
 use agent_start_core::model_menu;
 use agent_start_core::ntpath;
-use agent_start_core::strata_sampling::Values;
+use agent_start_core::strata_sampling::{self, Values};
 use agent_start_core::pyjson::PyValue;
 
 use crate::picker_ctl::ShelfRow;
@@ -165,9 +165,13 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         };
         let missing = if shelf.is_some_and(|s| s.missing) { "Model files missing" } else { "" };
         // the sampling values it starts with say more than its file name
-        let note = shelf.map_or("", |s| s.note.as_str());
+        // (with those set in the list and not used yet: what Use starts)
+        let note = match p.word_picks.get(&id) {
+            Some(w) => strata_sampling::summary(w),
+            None => shelf.map(|s| s.note.clone()).unwrap_or_default(),
+        };
         let fact = if !note.is_empty() && shelf.is_some_and(|s| s.detail == fact) { String::new() } else { fact };
-        let parts = [state, missing, &size, &fact, note];
+        let parts = [state, missing, &size, &fact, &note];
         let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let now = shelf.filter(|s| !s.ctx.is_empty()).map(|s| s.ctx_now);
         let picked = now.map(|n| p.ctx_picks.get(&id).copied().unwrap_or(n));
@@ -306,6 +310,8 @@ mod tests {
             let picks = word(v);
             let r = rows(&PageIn { word_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) });
             assert_eq!((r[0].apply.as_str(), r[0].tunable, r[1].tunable), (want, true, false), "{v:?}");
+            let said = v.map_or("In use · run-a.bat".into(), |v| format!("In use · repetition penalty {v}"));
+            assert_eq!(r[0].second, said, "what starts next");
         }
         sh[0].missing = true;
         assert_eq!(rows(&PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) })[0].apply, "");

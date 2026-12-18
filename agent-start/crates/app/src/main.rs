@@ -484,7 +484,7 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
     // the list as it is now: a row that is gone, or in use already, is ignored
     let (ctx, words) = (c.borrow().ctx_picks().get(id).copied(), c.borrow().word_picks().get(id).copied());
     // a value still typed wrong in its open Tuning is put right first: the one before it is not used in its place
-    let wrong = c.borrow().tuning_error().filter(|_| c.borrow().tuning_row() == id).map(|(_, e)| e.clone());
+    let wrong = c.borrow().tuning_error(id).map(str::to_string);
     if let Some(e) = wrong {
         return c.borrow_mut().refuse(e);
     }
@@ -621,7 +621,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     }
     w.set_ctx_at(at as i32);
     let lines: Vec<TuneLine> = c.tuning_lines().into_iter()
-        .map(|(label, value)| TuneLine { label: label.into(), value: value.into() })
+        .map(|(label, value, wrong)| TuneLine { label: label.into(), value: value.into(), wrong: wrong.into() })
         .collect();
     // another row's lines are new ones; the open row's keep their fields, and with them the typing
     if w.get_tuning() != c.tuning_row() || w.get_tune_lines().row_count() != lines.len() {
@@ -634,9 +634,6 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         }
     }
     w.set_tuning(c.tuning_row().into());
-    let (at, error) = c.tuning_error().map_or((-1, ""), |(i, e)| (*i as i32, e.as_str()));
-    w.set_tune_error_at(at);
-    w.set_tune_error(error.into());
     w.set_tune_changed(c.tuning_changed());
     w.set_asking(v.asking.into());
     w.set_question(v.question.into());
