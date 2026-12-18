@@ -108,6 +108,35 @@ pub fn switch(cfg: &PyValue, old_id: &str, new_id: &str, defaults: Option<&PyVal
     out
 }
 
+/// Settings each engine keeps for itself in the Rust app only (Python's switch leaves them global, and its golden
+/// cases are left as they are): a Basalt pack takes minutes to load, a Strata model seconds.
+pub const OWN_KEYS: [&str; 1] = ["ready_timeout_s"];
+
+/// [`switch`], and each of [`OWN_KEYS`] parked with `old_id` and brought back for `new_id` (its parked value, else
+/// the value in `defaults`, else the one in place stays). The Python app reading this config ignores the extra key
+/// in a profile.
+pub fn switch_own(cfg: &PyValue, old_id: &str, new_id: &str, defaults: Option<&PyValue>) -> PyValue {
+    let mut out = switch(cfg, old_id, new_id, defaults);
+    if old_id == new_id {
+        return out;
+    }
+    let incoming = profiles(cfg).into_iter().find(|(k, _)| k == new_id).map(|(_, v)| v);
+    let mut table = profiles(&out);
+    for key in OWN_KEYS {
+        if let (Some(now), Some((_, parked))) = (cfg.get(key), table.iter_mut().find(|(k, _)| k == old_id)) {
+            parked.set(key, now.clone());
+        }
+        let back = incoming.as_ref().and_then(|p| p.get(key)).or_else(|| defaults.and_then(|d| d.get(key)));
+        if let Some(v) = back {
+            out.set(key, v.clone());
+        }
+    }
+    if !table.is_empty() {
+        out.set(PROFILES_KEY, PyValue::Dict(table));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +154,35 @@ mod tests {
             let out = switch(&cfg, c[1].as_str().unwrap(), c[2].as_str().unwrap(), defaults.as_ref());
             assert_eq!(dumps_indent2(&out), c[4].as_str().unwrap(), "{c}");
         }
+    }
+
+    #[test]
+    fn each_engine_keeps_its_own_ready_wait() {
+        let defaults = loads(r#"{"ready_timeout_s": 180, "launch_cmd": [], "port": 8080}"#).unwrap();
+        let strata = loads(r#"{"backend": "strata", "launch_cmd": ["py.exe"], "port": 8080, "ready_timeout_s": 240,
+                              "unknown": true}"#).unwrap();
+        // first switch to Basalt: no profile yet, the default wait; Strata's own wait is parked with it
+        let mut basalt = switch_own(&strata, "strata", "basalt", Some(&defaults));
+        assert_eq!(basalt.get("ready_timeout_s"), Some(&PyValue::Int("180".into())));
+        assert_eq!(basalt.get("unknown"), Some(&PyValue::Bool(true)), "unknown keys are kept");
+        let parked = basalt.get(PROFILES_KEY).and_then(|t| t.get("strata")).unwrap();
+        assert_eq!(parked.get("ready_timeout_s"), Some(&PyValue::Int("240".into())));
+        // Basalt set up with its long wait, then back to Strata and back again: each gets its own
+        basalt.set("ready_timeout_s", PyValue::Int("1200".into()));
+        let back = switch_own(&basalt, "basalt", "strata", Some(&defaults));
+        assert_eq!(back.get("ready_timeout_s"), Some(&PyValue::Int("240".into())));
+        assert_eq!(back.get("launch_cmd"), strata.get("launch_cmd"));
+        let again = switch_own(&back, "strata", "basalt", Some(&defaults));
+        assert_eq!(again.get("ready_timeout_s"), Some(&PyValue::Int("1200".into())));
+        // the same engine: nothing moves
+        assert_eq!(switch_own(&strata, "strata", "strata", Some(&defaults)), switch(&strata, "strata", "strata",
+                                                                                     Some(&defaults)));
+        // a profile parked by Python (no ready_timeout_s): the default
+        let py = loads(r#"{"backend": "strata", "ready_timeout_s": 240,
+                           "engine_profiles": {"basalt": {"launch_cmd": ["b.exe"], "port": 8090}}}"#).unwrap();
+        let out = switch_own(&py, "strata", "basalt", Some(&defaults));
+        assert_eq!(out.get("ready_timeout_s"), Some(&PyValue::Int("180".into())));
+        assert_eq!(out.get("port"), Some(&PyValue::Int("8090".into())));
     }
 
     #[test]

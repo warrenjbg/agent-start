@@ -744,14 +744,15 @@ impl PickerCtl {
         Some((write, name))
     }
 
-    /// The engine switch (engine_profiles.switch): this engine's launch settings are parked, the other's come back.
+    /// The engine switch (engine_profiles.switch_own): this engine's launch settings and its own ready wait are
+    /// parked, the other's come back.
     pub fn engine_write(&self, new_id: &str) -> Option<ConfigWrite> {
         if new_id == self.engine_id || !ENGINES.iter().any(|(id, _)| *id == new_id) {
             return None;
         }
         let (old, new) = (self.engine_id.clone(), new_id.to_string());
         Some(Arc::new(move |c: &mut PyValue| {
-            *c = engine_profiles::switch(c, &old, &new, Some(&config_store::defaults()));
+            *c = engine_profiles::switch_own(c, &old, &new, Some(&config_store::defaults()));
         }))
     }
 }
