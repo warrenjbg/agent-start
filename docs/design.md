@@ -178,6 +178,9 @@ energy and the served time it covers; the bar chart (newest bar in the accent, t
 page: the same six figures, its models as rows (a click opens that model's history), and under Details tokens in, GPU
 energy with the time it covers, tokens per Wh and a note on what the energy counts.
 
+Hermes left alone (it is set to use another provider or server) is not a message on the Overview: the line under
+"Keep Hermes' default model in step" in Settings says why.
+
 **Settings** is a start page plus sub-pages, as Windows Settings: "General" with the everyday things (Theme:
 System / Light / Dark, Start with Windows, Keep running in the tray, Tell me when a reply finishes), then "More settings": five rows, each
 with a muted one-line summary and a chevron - Turning on (ask which apps to close, Protected apps as a page of its

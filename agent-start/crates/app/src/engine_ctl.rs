@@ -1712,10 +1712,9 @@ impl EngineCtl {
                     self.hermes_default.busy = false;
                     if res.changed {
                         self.note = Some(format!("Hermes now uses {}", agent_start_core::text_util::short(&model, 40)));
-                    } else if !res.ok && !res.note.is_empty() {
-                        let n = agent_start_core::alias_controller::alias_note(&res.note);
-                        self.note = Some(n.replace('\n', " · "));
                     }
+                    // left alone: usually because Hermes is set to use something else, so Settings says it, not a note
+                    self.hermes_default.why_not = agent_start_core::alias_controller::why_not(&res);
                     self.alias_check(); // the model may have changed while hermes ran
                 }
                 Ev::Metrics { epoch, sample } => {

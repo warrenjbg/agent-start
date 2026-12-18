@@ -808,6 +808,11 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         w.set_page(page);
         shoot(win, &ui, 330, 900, &dir.join(format!("settings-p{page}-{t}.bmp")));
     }
+    // Hermes left alone: its switch's line says why
+    w.set_page(4);
+    w.set_hermes_default_why("Left as it is: Hermes uses the openai-codex provider, not this PC's server".into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("settings-hermes-why-{t}.bmp")));
+    w.set_hermes_default_why("".into());
     // the engine page with a refused argument under its field
     w.set_page(3);
     w.set_last_field("args".into());
@@ -1319,7 +1324,7 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_ram_open(false);
     // a note with its reason: both lines wrap, nothing is cut (the app joins them with " · ")
     let note = agent_start_core::alias_controller::alias_note(
-        "Hermes' default model not changed: Hermes uses the openai-codex provider, not this PC's server");
+        "Hermes alias not updated: hermes exited with code 1 (its settings file could not be written)");
     crate::show_message(&ui, &note.replace('\n', " · "));
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-hermes-note-{t}.bmp")));
     crate::show_message(&ui, "");

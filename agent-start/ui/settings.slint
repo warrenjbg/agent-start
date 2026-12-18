@@ -27,6 +27,7 @@ export global SettingsData {
     in-out property <string> autostart-hint;
     in-out property <bool> alias-supported;
     in-out property <bool> hermes-default;
+    in-out property <string> hermes-default-why;   // why Hermes was left alone (empty: it was not)
     in-out property <bool> hermes-context;
     in-out property <bool> alias;
     in-out property <string> alias-label;
@@ -952,7 +953,9 @@ export component SettingsView inherits Rectangle {
                     SwitchRow {
                         line: false;
                         label: "Keep Hermes' default model in step";
-                        hint: "Hermes asks for the model that is running (only while it uses this PC's server)";
+                        hint: SettingsData.hermes-default && SettingsData.hermes-default-why != ""
+                            ? SettingsData.hermes-default-why
+                            : "Hermes asks for the model that is running (only while it uses this PC's server)";
                         checked: SettingsData.hermes-default;
                         toggled(on) => { SettingsData.hermes-default-toggled(on); }
                     }

@@ -194,6 +194,8 @@ struct FakePc {
     hermes: Mutex<Option<String>>,
     hermes_jobs: Mutex<Vec<(String, String)>>,
     hermes_changes: AtomicBool,
+    /// what hermes_default refuses with (None: it does not)
+    hermes_refuses: Mutex<Option<String>>,
     /// the RAM free now (None: unknown, as the fit check then is)
     avail: Mutex<Option<f64>>,
 }
@@ -215,6 +217,7 @@ impl FakePc {
             hermes: Mutex::new(Some(r"C:\hermes\hermes.exe".into())),
             hermes_jobs: Mutex::new(Vec::new()),
             hermes_changes: AtomicBool::new(false),
+            hermes_refuses: Mutex::new(None),
             avail: Mutex::new(None),
         })
     }
@@ -250,6 +253,9 @@ impl Pc for FakePc {
     fn hermes_default(&self, _exe: &str, model: &str, url: &str) -> agent_start_core::hermes_alias::AliasResult {
         // a recorder: hermes.exe is never run, Hermes' config never written
         self.hermes_jobs.lock().unwrap().push((model.into(), url.into()));
+        if let Some(note) = self.hermes_refuses.lock().unwrap().clone() {
+            return agent_start_core::hermes_alias::AliasResult { ok: false, changed: false, note };
+        }
         let changed = self.hermes_changes.load(Ordering::SeqCst);
         agent_start_core::hermes_alias::AliasResult { ok: true, changed, note: String::new() }
     }
@@ -1785,6 +1791,20 @@ fn hermes_default_model_follows_the_served_model_once_per_model() {
     c.set_hermes_default(false);
     let saved: Value = serde_json::from_slice(&std::fs::read(h.join("state.json")).unwrap()).unwrap();
     assert_eq!(saved["hermes_default"], json!(false));
+}
+
+#[test]
+fn hermes_left_alone_is_said_in_settings_and_not_on_the_overview() {
+    let (mut c, pc, _h) = ctl(None);
+    let why = "Hermes uses the openai-codex provider, not this PC's server";
+    *pc.hermes_refuses.lock().unwrap() = Some(format!("Hermes' default model not changed: {why}"));
+    serve(&mut c, &pc);
+    pump(&mut c, "the refusal", |c| c.hermes_default.why_not.is_some());
+    assert_eq!(c.hermes_default.why_not.as_deref(), Some(why));
+    assert!(!c.note.as_deref().unwrap_or_default().contains("Hermes"), "{:?}", c.note);
+    assert!(!c.hermes_default.busy);
+    c.set_hermes_default(false);
+    assert_eq!(c.hermes_default.why_not, None, "switched off: nothing to explain");
 }
 
 #[test]

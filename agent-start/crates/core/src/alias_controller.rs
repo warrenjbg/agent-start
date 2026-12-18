@@ -37,13 +37,15 @@ pub struct AliasController {
     pub done: Option<(String, String)>,
     /// a hermes run is in flight
     pub busy: bool,
+    /// why the last update did not happen, for the switch's line in Settings (None: it did, or none ran yet)
+    pub why_not: Option<String>,
     /// None = not looked for yet; Some(None) = not found
     exe: Option<Option<String>>,
 }
 
 impl AliasController {
     pub fn new(pref: bool, can_run: bool) -> Self {
-        Self { pref, can_run, done: None, busy: false, exe: None }
+        Self { pref, can_run, done: None, busy: false, why_not: None, exe: None }
     }
 
     /// hermes.exe, looked for once per app run (`find` does file checks only; nothing is started).
@@ -95,7 +97,13 @@ impl AliasController {
     pub fn set_pref(&mut self, on: bool) {
         self.pref = on;
         self.done = None;
+        self.why_not = None;
     }
+}
+
+/// Why an update did not happen, as alias_note says it on its second line (None: it did).
+pub fn why_not(res: &AliasResult) -> Option<String> {
+    (!res.ok).then(|| alias_note(&res.note)).and_then(|n| n.split_once('\n').map(|(_, why)| why.to_string()))
 }
 
 /// The module's sentence as a result note: what happened, and why on a second line. The window wraps it, so the reason
@@ -181,6 +189,8 @@ mod tests {
                    format!("Hermes' default model not changed\n{why}"), "said whole");
         assert!(alias_note(&format!("a: {}", "x".repeat(900))).chars().count() < 170, "an endless error is cut");
         assert_eq!(alias_note(""), "Hermes alias not updated");
+        let res = |ok| AliasResult { ok, changed: false, note: format!("Hermes' default model not changed: {why}") };
+        assert_eq!((why_not(&res(false)).as_deref(), why_not(&res(true))), (Some(why), None));
         assert_eq!(row_label(false), "Hermes \u{201c}llama\u{201d} alias (Hermes not found)");
     }
 }

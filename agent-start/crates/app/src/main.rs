@@ -1203,6 +1203,8 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     );
     w.set_alias_supported(b.alias_supported);
     w.set_hermes_default(ctl.hermes_default.pref);
+    let why = ctl.hermes_default.why_not.as_ref().map(|why| format!("Left as it is: {why}"));
+    w.set_hermes_default_why(why.unwrap_or_default().into());
     w.set_hermes_context(hooks.hermes.borrow().on);
     w.set_ignore_low_ram(hooks.ignore_low_ram.get());
     w.set_alias(b.alias);
