@@ -1280,6 +1280,17 @@ fn save_path(
         Browse::Launcher => {
             let write = cc.borrow_mut().set_launcher(path, &agent_start_system::launchers::read_launcher);
             if let Some(write) = write {
+                // a config that cannot be read keeps nothing; settings_write says what is wrong with it
+                let file = agent_start_system::engine_sys::data_dir().join("config.json");
+                let bat = cc.borrow().launcher.clone();
+                let keep = agent_start_core::config_store::load_config(&file).ok();
+                let write: engine_ctl::ConfigWrite = match keep.and_then(|c| picker_ctl::leaving(&c, &bat)) {
+                    Some(keep) => std::sync::Arc::new(move |c| {
+                        keep(c);
+                        write(c);
+                    }),
+                    None => write,
+                };
                 settings_write(ctl, cc, write, Some(engine));
                 applies_next(ctl, cc, path);
             }

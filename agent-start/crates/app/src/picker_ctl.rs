@@ -956,6 +956,23 @@ pub fn shelf_write(cfg: &PyValue, engine: &str, id: &str, ctx: Option<Option<i64
     shelf_write_from(cfg, engine, id, ctx, &|c| list_rows(c))
 }
 
+/// Settings names another launcher (`bat`): what the one in use is left with is kept for its row, as a pick in the
+/// lists does ([`PickerCtl::left_behind`]). None: nothing to keep, or `bat` is in that same row: the user named that
+/// very launcher, so its own values count.
+pub fn leaving(cfg: &PyValue, bat: &str) -> Option<ConfigWrite> {
+    leaving_from(cfg, bat, &|c| list_rows(c))
+}
+
+fn leaving_from(cfg: &PyValue, bat: &str, rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>)) -> Option<ConfigWrite> {
+    let p = PickerCtl::from_cfg(cfg.clone(), rows_of);
+    let Pick::Strata { info, twins, .. } = &p.rows.iter().find(|r| r.current)?.pick else { return None };
+    let bat = ntpath::normcase(bat);
+    if ntpath::normcase(&info.bat_path) == bat || twins.folded.contains(&bat) {
+        return None;
+    }
+    p.left_behind()
+}
+
 fn shelf_write_from(cfg: &PyValue, engine: &str, id: &str, ctx: Option<Option<i64>>,
                     rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>)) -> Option<(ConfigWrite, String)> {
     let mut p = PickerCtl::from_cfg(cfg_for(cfg, engine), rows_of);
@@ -1682,6 +1699,17 @@ mod tests {
         model_menu::apply_strata(&mut cfg, &info, Some((Some(&file), Some(524_288), Some(false))));
         let s = shelf_rows(&rows_of(&cfg).1);
         assert!(s[0].current && s[0].id == small, "{s:?}");
+        // the same through Settings, which names a launcher file
+        let mut set = cfg.clone();
+        leaving_from(&cfg, r"C:\S\Run-B.bat", &rows_of).expect("kept for the row")(&mut set);
+        model_menu::apply_strata(&mut set, &run("run-b.bat", "b", 65_536, false).1, None);
+        let rows = rows_of(&set).1;
+        assert!(rows[1].current && shelf_rows(&rows)[0].id == big);
+        let Pick::Strata { controls: Some(c), .. } = &rows[0].pick else { panic!("controls") };
+        assert_eq!((c.context, c.vision), (Some(524_288), false), "kept when Settings names another one");
+        assert!(leaving_from(&cfg, big, &rows_of).is_none(), "the row's other launcher, named itself: as it is");
+        assert!(leaving_from(&cfg, small, &rows_of).is_none(), "the one in use");
+        assert!(leaving_from(&set, big, &rows_of).is_none(), "nothing folded is in use");
         shelf_write_from(&cfg, "strata", b, None, &rows_of).expect("another model").0(&mut cfg);
         shelf_write_from(&cfg, "strata", big, None, &rows_of).expect("and back").0(&mut cfg);
         let rows = rows_of(&cfg).1;
