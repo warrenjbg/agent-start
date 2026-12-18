@@ -253,6 +253,9 @@ fn the_port_helper_is_only_this_installs_python_server() {
     assert!(!e.listener_helper(&full(UV_PY, OTHER_EXE), &cf, &h), "another install's server");
     assert!(!e.listener_helper(&proc("python.exe", UV_PY, &[UV_PY, "app.py"]), &cf, &h));
     assert!(!e.listener_helper(&proc("basalt.exe", EXE, &[EXE, "serve", PACK]), &cf, &h), "the server itself is not");
+    let tool = r"C:\Apps\tool.exe";
+    assert!(!e.listener_helper(&proc("tool.exe", tool, &[tool, "-m", "serve.server", "--engine-bin", EXE]), &cf, &h),
+            "the server's arguments in a program that is not a python");
     let strata_py = r"C:\AI\Strata\.venv\Scripts\python.exe";
     assert!(!e.listener_helper(&proc("python.exe", strata_py, &[strata_py, r"C:\AI\Strata\serve\server.py"]), &cf, &h));
     let mut hidden = full(UV_PY, EXE);

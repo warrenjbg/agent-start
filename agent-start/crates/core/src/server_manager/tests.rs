@@ -581,6 +581,15 @@ fn basalt_is_found_through_the_python_that_holds_its_port() {
     let res = run_stop(&m, true);
     assert!(!res.ok && f.kills().is_empty() && !f.paths().iter().any(|p| p.contains("unload")), "{res:?}");
 
+    // the helper is ours but the basalt.exe serve above it serves another port: found, never verified, so no
+    // /unload and nothing ended, even forced
+    let (f, cfg) = basalt_fixture(&exe);
+    let other = (PORT + 1).to_string();
+    f.procs.lock().unwrap().get_mut(&100).unwrap().0.cmdline = Some(v(&[&exe, "serve", "x.basalt", "--port", &other]));
+    let m = mgr_with(&f, cfg, Box::new(BasaltEngine));
+    let res = run_stop(&m, true);
+    assert!(!res.ok && f.kills().is_empty() && !f.paths().iter().any(|p| p.contains("unload")), "{res:?}");
+
     // our python server with no basalt.exe serve above it (its root gone): foreign, never a root of its own
     let (f, cfg) = basalt_fixture(&exe);
     f.procs.lock().unwrap().get_mut(&100).unwrap().1 = false;
