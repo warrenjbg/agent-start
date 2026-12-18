@@ -15,6 +15,8 @@ pub const TREE_PROTECTED: &[&str] = &[
     "code - insiders", "cursor", "windsurf", "zed", "devenv", "idea64", "pycharm64", "rider64",
     "clion64", "webstorm64", "goland64", "claude", "node", "hermes", "python", "pythonw", "py",
     "pyw", "strata", "fancontrol", "librehardwaremonitor", "tailscale-ipn", "tailscaled",
+    // Basalt (Rust app only): a Basalt server is never offered for closing, whichever engine Agent Start runs
+    "basalt",
 ];
 
 pub const SYSTEM_PROTECTED: &[&str] = &[
@@ -472,6 +474,45 @@ pub fn build_apps(procs: &BTreeMap<u32, ProcInfo>, ctx: &GraphContext) -> Vec<Ap
         b.ram_mb.total_cmp(&a.ram_mb).then_with(|| casefold(&a.name).cmp(&casefold(&b.name))).then(a.pid.cmp(&b.pid))
     });
     apps
+}
+
+#[cfg(test)]
+mod basalt_protected {
+    use super::*;
+
+    /// A Basalt server started by hand (50+ GB in RAM) while Agent Start runs Strata: no engine rule covers it. A
+    /// running server is kept by Rule B already (its python child is protected by name), but basalt.exe alone
+    /// (running its start-up checks before the python server, or left after that server ended) is kept only by its
+    /// own name.
+    #[test]
+    fn a_basalt_tree_is_never_a_candidate() {
+        let p = |pid: u32, ppid: Option<u32>, name: &str, exe: &str, rss_mb: u64| ProcInfo {
+            pid,
+            name: name.into(),
+            exe: Some(exe.into()),
+            ppid,
+            create_time: Some(f64::from(pid)),
+            rss: rss_mb << 20,
+            cmdline: Some(vec![exe.into()]),
+        };
+        let root = r"D:\basalt-nano\basalt-nemochonk-nano";
+        let procs: BTreeMap<u32, ProcInfo> = [
+            p(100, None, "basalt.exe", &format!(r"{root}\bin\basalt.exe"), 50_000),
+            p(101, Some(100), "python.exe", &format!(r"{root}\.venv\Scripts\python.exe"), 2_000),
+            p(102, Some(101), "basalt.exe", &format!(r"{root}\bin\basalt.exe"), 9_000),
+            p(200, None, "bigtool.exe", r"C:\Tools\bigtool.exe", 3_000),
+            p(300, None, "basalt.exe", r"C:\Basalt\bin\basalt.exe", 4_000),
+        ]
+        .into_iter()
+        .map(|i| (i.pid, i))
+        .collect();
+        let apps = build_apps(&procs, &GraphContext::default());
+        let pids: Vec<u32> = apps.iter().flat_map(|a| a.member_pids.clone()).collect();
+        assert!(pids.contains(&200), "an ordinary large app is still offered: {pids:?}");
+        for pid in [100, 101, 102, 300] {
+            assert!(!pids.contains(&pid), "pid {pid} offered for closing: {pids:?}");
+        }
+    }
 }
 
 #[cfg(test)]
