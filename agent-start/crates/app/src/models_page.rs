@@ -189,7 +189,11 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             tunable: set.is_some(),
             name,
             second,
-            hint: shelf.map(|s| s.hint.clone()).unwrap_or_default(),
+            // a context picked and not used yet: from what to what
+            hint: match now.zip(picked).filter(|(n, p)| n != p) {
+                Some((n, p)) => format!("{} → {} context", ctx_word(n), ctx_word(p)),
+                None => shelf.map(|s| s.hint.clone()).unwrap_or_default(),
+            },
             current: chosen && p.active,
             usable: p.enabled && shelf.is_some_and(|s| !s.missing) && !(chosen && p.active),
             // the model an engine is set to start stays, parked or not (for a pack delete_pack refuses it too)
@@ -277,6 +281,7 @@ mod tests {
         for s in &mut sh {
             s.detail = ntpath::basename(&s.id);
             (s.ctx, s.ctx_now) = (vec![Some(512 * K), Some(1024 * K)], Some(1024 * K));
+            s.hint = "1M context".into();
         }
         sh[0].folded = vec![r"c:\l\run-a-512k.bat".into()];
         sh[1].note = "repetition penalty 1.07".into();
@@ -288,12 +293,13 @@ mod tests {
         toggle(&mut favs, &fav_keys("strata", &sh[0].id, Some(&sh[0])));
         assert!(favs.is_empty());
         assert_eq!((r[0].second.as_str(), r[1].second.as_str()), ("In use · run-a.bat", "repetition penalty 1.07"));
-        assert_eq!((r[0].ctx.as_str(), r[0].apply.as_str()), ("1M", ""));
+        assert_eq!((r[0].ctx.as_str(), r[0].apply.as_str(), r[0].hint.as_str()), ("1M", "", "1M context"));
         // another context picked: the model in use is started again with it, any other one just uses it
         let picks: HashMap<_, _> = sh.iter().map(|s| (s.id.clone(), Some(512 * K))).collect();
         let p = PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
         let r = rows(&p);
         assert_eq!((r[0].ctx.as_str(), r[0].apply.as_str()), ("512K", "Restart"));
+        assert_eq!((r[0].hint.as_str(), r[1].hint.as_str()), ("1M → 512K context", "1M → 512K context"));
         assert_eq!((r[1].ctx.as_str(), r[1].apply.as_str(), r[1].usable), ("512K", "", true));
         assert_eq!(rows(&PageIn { serving: false, ..p })[0].apply, "Save");
         assert_eq!(ctx_word(None), "Auto");

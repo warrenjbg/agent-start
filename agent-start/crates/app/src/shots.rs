@@ -330,7 +330,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_rows(ModelRc::new(VecModel::from(vec![
         FileRow { ctx: "512K".into(), apply: "Restart".into(), current: true, usable: false, deletable: false,
                   kept: "In use now, so it can't be deleted.".into(),
-                  ..twin("In use · 34.0 GB · run-qwen4-35b.bat", "", "1M context") },
+                  ..twin("In use · 34.0 GB · run-qwen4-35b.bat", "", "1M → 512K context") },
         FileRow { ctx: "1M".into(), ..twin("59.8 GB · repetition penalty 1.07", "", "1M context") },
         FileRow { ctx: "512K".into(), ..twin("59.8 GB · run-qwen4-35b-q8.bat", "", "512K context") },
     ])));
