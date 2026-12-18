@@ -2,7 +2,7 @@
 //! and what it can do. The models come from the picker's own list (picker_ctl::shelf) and, for llama.cpp and Basalt,
 //! from the folder view (core::folder_flow), which alone decides what may be deleted. Favourites are kept in
 //! state.json ([`FAVOURITES_KEY`]) by engine and file, and are listed first; the rest is in the order picked
-//! ([`SORT_KEY`], core::model_sort), which the second line then shows.
+//! ([`SORT_KEY`], core::model_sort), under its headings.
 
 use std::collections::HashMap;
 
@@ -87,6 +87,9 @@ pub struct PageRow {
     /// why it has no delete, when that is not plain to see ("": nothing to say)
     pub kept: String,
     pub fav: bool,
+    /// the first row under a heading: the heading, and how many models are under it ("": none above this row)
+    pub group: String,
+    pub group_note: String,
 }
 
 pub fn rows(p: &PageIn) -> Vec<PageRow> {
@@ -109,9 +112,11 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             drive: file.map_or_else(|| shelf.map(|s| s.drive.clone()).unwrap_or_default(),
                                     |f| model_sort::drive(&f.file.path)),
         };
-        // the second line's fact is what the list is sorted by
+        // a speed is said on the row; a drive or precision by the heading, so only a favourite's row says it
         let fact = match p.sort {
             SortBy::Name | SortBy::Size => fact.to_string(),
+            SortBy::Quant | SortBy::Drive if !facts.fav => fact.to_string(),
+            SortBy::Speed if facts.speed.is_none() && !facts.fav => fact.to_string(),
             SortBy::Speed => facts.speed.map_or("no speed yet".into(), |v| format!("{v:.0} tok/s")),
             SortBy::Quant => quant.map_or("precision unknown".into(), |(bits, word)| format!("{bits}-bit ({word})")),
             SortBy::Drive if facts.drive.is_empty() => "drive unknown".into(),
@@ -153,6 +158,8 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             kept,
             fav: facts.fav,
             id,
+            group: String::new(),
+            group_note: String::new(),
         };
         (facts, row)
     };
@@ -172,6 +179,14 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         out.push(make(id, name, Some(f.file.size), &fact, shelf, Some(f)));
     }
     out.sort_by(|a, b| model_sort::compare(p.sort, &a.0, &b.0));
+    let heads: Vec<String> = out.iter().map(|(f, _)| model_sort::group(p.sort, f)).collect();
+    for (i, (_, row)) in out.iter_mut().enumerate() {
+        if !heads[i].is_empty() && (i == 0 || heads[i - 1] != heads[i]) {
+            let n = heads.iter().filter(|h| **h == heads[i]).count();
+            row.group = heads[i].clone();
+            row.group_note = format!("{n} model{}", if n == 1 { "" } else { "s" });
+        }
+    }
     out.into_iter().map(|(_, r)| r).collect()
 }
 
@@ -234,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn the_second_line_shows_what_the_list_is_sorted_by() {
+    fn the_list_under_its_headings() {
         let mut sh = [shelf(r"c:\l\run-a-q4_k_m.bat", "a", false), shelf(r"c:\l\run-b-q8_0.bat", "b", false)];
         for s in &mut sh {
             s.detail = ntpath::basename(&s.id);
@@ -244,13 +259,27 @@ mod tests {
         let speeds = [("B".to_string(), 91.6)];
         let seen = |sort| -> Vec<String> {
             let p = PageIn { sort, speeds: &speeds, ..page("strata", true, &sh, &[], &sizes, &[]) };
-            rows(&p).into_iter().map(|r| format!("{} {}", r.name, r.second)).collect()
+            let head = |r: &PageRow| {
+                if r.group.is_empty() { String::new() } else { format!("[{}, {}] ", r.group, r.group_note) }
+            };
+            rows(&p).into_iter().map(|r| format!("{}{} {}", head(&r), r.name, r.second)).collect()
         };
         assert_eq!(seen(SortBy::Name), ["a 40.0 GB · run-a-q4_k_m.bat", "b 20.0 GB · run-b-q8_0.bat"]);
-        assert_eq!(seen(SortBy::Size), seen(SortBy::Name));
-        assert_eq!(seen(SortBy::Speed), ["b 20.0 GB · 92 tok/s", "a 40.0 GB · no speed yet"]);
-        assert_eq!(seen(SortBy::Quant), ["b 20.0 GB · 8-bit (Q8_0)", "a 40.0 GB · 4-bit (Q4_K_M)"]);
-        assert_eq!(seen(SortBy::Drive), ["b 20.0 GB · C: drive", "a 40.0 GB · E: drive"]);
+        assert_eq!(seen(SortBy::Size), ["[30 to 60 GB, 1 model] a 40.0 GB · run-a-q4_k_m.bat",
+                                        "[10 to 30 GB, 1 model] b 20.0 GB · run-b-q8_0.bat"]);
+        assert_eq!(seen(SortBy::Speed), ["[50 to 100 tok/s, 1 model] b 20.0 GB · 92 tok/s",
+                                         "[No speed yet, 1 model] a 40.0 GB · run-a-q4_k_m.bat"]);
+        assert_eq!(seen(SortBy::Quant), ["[8-bit, 1 model] b 20.0 GB · run-b-q8_0.bat",
+                                         "[4-bit, 1 model] a 40.0 GB · run-a-q4_k_m.bat"]);
+        let drives = |favs: &[String], sh: &[ShelfRow]| -> Vec<String> {
+            let p = PageIn { sort: SortBy::Drive, ..page("strata", true, sh, &[], &sizes, favs) };
+            rows(&p).into_iter().map(|r| format!("{} {} {}", r.group, r.group_note, r.second)).collect()
+        };
+        let mut same = sh.clone();
+        same[1].drive = "E:".into();
+        assert_eq!(drives(&[], &same), ["E: drive 2 models 40.0 GB · run-a-q4_k_m.bat", "  20.0 GB · run-b-q8_0.bat"]);
+        assert_eq!(drives(&[fav_key("strata", &same[1].id)], &same),
+                   ["Favourites 1 model 20.0 GB · E: drive", "E: drive 1 model 40.0 GB · run-a-q4_k_m.bat"]);
     }
 
     #[test]

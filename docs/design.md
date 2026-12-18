@@ -135,10 +135,12 @@ first page.
 and looking at another does not switch to it. Header: the folder's name (14 px semibold; Strata: "Launchers"), then
 muted "3 models · 24.9 GB · 212 GB free" ("3 launchers"); at the right a refresh icon button (tooltip and accessible
 label "Refresh the list") and, llama.cpp only, a secondary "Download" button that opens the Hugging Face download as a
-sub-page. Under it, one quiet line "Sort by Name Size Speed Quant Drive", the picked word strong (state.json
-`models_sort`, for every engine): largest, fastest and most precise first, a model without the value last; by speed,
-quant or drive the row's fact is that value. The speed is the usage history's average, "no speed yet" when none is
-surely this model's. Rows on dividers, no boxes, favourites first: the name; the state ("In use", "Selected", or "Last
+sub-page. Under it a filled button "Sort by Drive" with a chevron; it opens a menu of Name, Size, Speed, Quant and
+Drive, each with what it does ("Largest first"), the picked one ticked (state.json `models_sort`, for every engine; Up
+and Down change it from the keyboard). Every order but Name divides the list under headings (14 px semibold, "2 models"
+muted at the right, a line under it): the favourites first, then "C: drive", "8-bit", "30 to 60 GB" or "50 to 100
+tok/s", the unknown ones last. The speed is the usage history's average, only when it is surely this model's; by speed
+each row says its own. Rows on dividers, no boxes, favourites first: the name; the state ("In use", "Selected", or "Last
 used" for the model of an engine that is not in use), the size, and one fact (the precision read from a .gguf's name, or
 Strata's launcher file). A Strata model's size is its pack folder and .gguf files, each once; unreadable: no size. A
 favourite has a small filled star beside its name (state.json `favourite_models`). While the pointer is over a row or it

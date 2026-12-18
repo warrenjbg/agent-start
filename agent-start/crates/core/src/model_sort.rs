@@ -33,6 +33,17 @@ impl SortBy {
         }
     }
 
+    /// What the order is, for the menu.
+    pub fn note(self) -> &'static str {
+        match self {
+            SortBy::Name => "A to Z",
+            SortBy::Size => "Largest first",
+            SortBy::Speed => "Fastest first",
+            SortBy::Quant => "Most bits first",
+            SortBy::Drive => "By drive letter",
+        }
+    }
+
     /// The word kept in state.json; an unknown one is the name order.
     pub fn key(self) -> String {
         self.label().to_lowercase()
@@ -71,6 +82,36 @@ pub fn compare(by: SortBy, a: &Facts, b: &Facts) -> Ordering {
             .then(down(&a.size, &b.size)),
     };
     b.fav.cmp(&a.fav).then(first).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+}
+
+/// The heading a model is listed under: one run of the order has one heading ("": the name order has none).
+pub fn group(by: SortBy, f: &Facts) -> String {
+    /// "Over 60 GB", "30 to 60 GB", …, "Under 10 GB" (`steps`: the largest first)
+    fn band(v: f64, steps: [u32; 3], unit: &str) -> String {
+        let [a, b, c] = steps;
+        match v {
+            v if v >= f64::from(a) => format!("{a} {unit} and more"),
+            v if v >= f64::from(b) => format!("{b} to {a} {unit}"),
+            v if v >= f64::from(c) => format!("{c} to {b} {unit}"),
+            _ => format!("Under {c} {unit}"),
+        }
+    }
+    if by == SortBy::Name {
+        return String::new();
+    }
+    if f.fav {
+        return "Favourites".into();
+    }
+    match by {
+        SortBy::Name => String::new(),
+        SortBy::Size => {
+            f.size.map_or("Size unknown".into(), |n| band(n as f64 / f64::from(1 << 30), [60, 30, 10], "GB"))
+        }
+        SortBy::Speed => f.speed.map_or("No speed yet".into(), |v| band(v, [100, 50, 20], "tok/s")),
+        SortBy::Quant => f.bits.map_or("Quant unknown".into(), |b| format!("{b}-bit")),
+        SortBy::Drive if f.drive.is_empty() => "Drive unknown".into(),
+        SortBy::Drive => format!("{} drive", f.drive),
+    }
 }
 
 /// The precision a model's name says: (4, "Q4_K_M"), (3, "IQ3_S"), (16, "BF16"), (4, "MXFP4"). The last such word
@@ -150,6 +191,34 @@ mod tests {
         assert_eq!(order(SortBy::Drive, &list), "cAb0", "on one drive the largest first");
         list[0].fav = true;
         assert!(SortBy::ALL.iter().all(|s| order(*s, &list).starts_with('b')), "a favourite stays on top");
+    }
+
+    #[test]
+    fn each_heading_comes_once() {
+        let gib = 1u64 << 30;
+        let mut list = vec![Facts { name: "x".into(), ..Facts::default() }];
+        for (i, (size, speed, bits, drive)) in
+            [(80, 179.0, 4, "E:"), (60, 100.0, 8, "C:"), (59, 99.9, 4, "E:"), (12, 30.0, 3, "C:"), (9, 5.0, 8, "E:")]
+                .into_iter().enumerate()
+        {
+            list.push(m(&format!("m{i}"), size * gib, speed, bits, drive));
+        }
+        let heads = |by, list: &[Facts]| {
+            let mut l = list.to_vec();
+            l.sort_by(|a, b| compare(by, a, b));
+            let mut out: Vec<String> = l.iter().map(|f| group(by, f)).collect();
+            out.dedup();
+            out
+        };
+        assert_eq!(heads(SortBy::Name, &list), [""]);
+        assert_eq!(heads(SortBy::Size, &list), ["60 GB and more", "30 to 60 GB", "10 to 30 GB", "Under 10 GB",
+                                                 "Size unknown"]);
+        assert_eq!(heads(SortBy::Speed, &list), ["100 tok/s and more", "50 to 100 tok/s", "20 to 50 tok/s",
+                                                  "Under 20 tok/s", "No speed yet"]);
+        assert_eq!(heads(SortBy::Quant, &list), ["8-bit", "4-bit", "3-bit", "Quant unknown"]);
+        assert_eq!(heads(SortBy::Drive, &list), ["C: drive", "E: drive", "Drive unknown"]);
+        list[4].fav = true;
+        assert_eq!(heads(SortBy::Drive, &list), ["Favourites", "C: drive", "E: drive", "Drive unknown"]);
     }
 
     #[test]

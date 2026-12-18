@@ -546,6 +546,8 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     if w.get_sorts().row_count() != SortBy::ALL.len() {
         let names: Vec<SharedString> = SortBy::ALL.iter().map(|s| s.label().into()).collect();
         w.set_sorts(ModelRc::new(VecModel::from(names)));
+        let notes: Vec<SharedString> = SortBy::ALL.iter().map(|s| s.note().into()).collect();
+        w.set_sort_notes(ModelRc::new(VecModel::from(notes)));
     }
     w.set_sort(SortBy::ALL.iter().position(|s| *s == c.sort()).unwrap_or(0) as i32);
     let n = rows.len();
@@ -581,6 +583,8 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
             current: r.current,
             deletable: r.deletable,
             kept: r.kept.into(),
+            group: r.group.into(),
+            group_note: r.group_note.into(),
             fav: r.fav,
             hint: r.hint.into(),
             ..FileRow::default()

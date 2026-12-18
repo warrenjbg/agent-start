@@ -206,10 +206,12 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         name: n.into(), size: s.into(), note: if note == "in use" { "" } else { note }.into(), selectable: sel,
         chosen: ch, usable: sel && note.is_empty() && !n.starts_with("mmproj"), current: note == "in use",
         deletable: sel && note.is_empty(), fav: false, hint: "".into(), kept: "".into(),
+        group: "".into(), group_note: "".into(),
     };
     let tab = |i: i32| {
         w.set_engines(strs(&["Strata", "llama.cpp", "Basalt"]));
         w.set_sorts(strs(&["Name", "Size", "Speed", "Quant", "Drive"]));
+        w.set_sort_notes(strs(&["A to Z", "Largest first", "Fastest first", "Most bits first", "By drive letter"]));
         w.set_tab(i);
         w.set_downloads(i == 1);
     };
@@ -303,14 +305,19 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-off-{t}.bmp")));
     w.set_serving(true);
     hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-strata-hover-{t}.bmp")));
-    // sorted by speed
-    w.set_sort(2);
+    // sorted by drive, under headings; then the menu open over them
+    w.set_sort(4);
+    let under = |g: &str, n: &str, r: FileRow| FileRow { group: g.into(), group_note: n.into(), ..r };
     w.set_rows(ModelRc::new(VecModel::from(vec![
-        twin("34.0 GB · 179 tok/s", "", "256K context"),
-        FileRow { fav: true, ..row("GLM-4.5-Air", "61.2 GB · 21 tok/s", "", true, true) },
-        twin("In use · 34.0 GB · no speed yet", "in use", "512K context"),
+        under("Favourites", "1 model",
+              FileRow { fav: true, ..row("GLM-4.5-Air", "61.2 GB · E: drive", "", true, true) }),
+        under("C: drive", "2 models", row("swift-1.5-iq3_s", "79.4 GB · run-swift-iq3_s.bat", "", true, false)),
+        row("swift-1.5-iq3_xxs", "72.2 GB · run-swift-iq3_xxs.bat", "", true, false),
+        under("E: drive", "2 models", twin("In use · 34.0 GB · run-qwen4-35b-512k.bat", "in use", "512K context")),
+        twin("34.0 GB · run-qwen4-35b.bat", "", "256K context"),
     ])));
-    hover_shot(win, &ui, (150.0, ROW2_Y - 50.0), &dir.join(format!("models-sorted-{t}.bmp")));
+    hover_shot(win, &ui, (150.0, 250.0), &dir.join(format!("models-sorted-{t}.bmp")));
+    press_shot(win, &ui, (60.0, 118.0), &dir.join(format!("models-sort-menu-{t}.bmp")));
     w.set_rows(ModelRc::new(VecModel::from(off)));
     w.set_sort(0);
     // delete on a Strata launcher: every file, and the other launcher that stops working
@@ -369,7 +376,7 @@ const MEMORY_LEGEND_Y: f32 = 196.0;
 const MODEL_LEGEND_X: f32 = 150.0;
 
 /// Where the Models pictures point (logical px): the second row of the list, the refresh button.
-const ROW2_Y: f32 = 196.0;
+const ROW2_Y: f32 = 202.0;
 const REFRESH_X: f32 = 216.0;
 
 /// The Models strip slides open under the pointer, stays open when the list is read again, and folds away after it.
@@ -420,6 +427,26 @@ fn hover_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), p
     frame(win, w, h, path);
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
+    ui.hide().unwrap();
+}
+
+/// The window after a click at `at` (a menu opens), drawn, then the menu closed again.
+fn press_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), path: &std::path::Path) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let (w, h) = (330u32, 900u32);
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    };
+    win.set_size(slint::PhysicalSize::new(w, h));
+    ui.show().unwrap();
+    click(at.0, at.1);
+    frame(win, w, h, path);
+    click(320.0, 820.0);
+    win.dispatch_event(WindowEvent::PointerExited);
     ui.hide().unwrap();
 }
 

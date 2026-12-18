@@ -22,6 +22,8 @@ export struct FileRow {
     deletable: bool,    // the list: the folder view takes a delete question about it now
     fav: bool,          // the list: a favourite (listed first, its star always shown)
     kept: string,       // the list: why it has no delete (empty: nothing to say)
+    group: string,      // the list: the heading above this row (empty: none), and how many models are under it
+    group-note: string,
     hint: string,       // muted beside the name: what tells two launchers of one model apart ("512K context")
 }
 
@@ -46,6 +48,7 @@ export global ModelsData {
     in-out property <int> message-tone;     // 0 info, 1 warn, 2 error
     callback pick-tab(int);
     in-out property <[string]> sorts;       // the orders of the list ("Name", "Size", …) and the one picked
+    in-out property <[string]> sort-notes;  // what each order is ("Largest first")
     in-out property <int> sort;
     callback pick-sort(int);
     callback use(string);
@@ -135,6 +138,121 @@ component IconButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// The list's order: a button that names it and opens a menu of the others (the picked one ticked). With the keyboard's
+// focus Enter opens the menu, Up and Down change the order.
+component SortMenu inherits FocusScope {
+    width: face.preferred-width;
+    height: 30px;
+    focus-on-click: false;
+    accessible-role: combobox;
+    accessible-label: "Sort by";
+    accessible-value: ModelsData.sorts[ModelsData.sort];
+    accessible-action-default => { menu.show(); }
+    key-pressed(e) => {
+        if e.text == Key.Return || e.text == " " { menu.show(); return accept; }
+        if e.text == Key.DownArrow && ModelsData.sort + 1 < ModelsData.sorts.length {
+            ModelsData.pick-sort(ModelsData.sort + 1);
+            return accept;
+        }
+        if e.text == Key.UpArrow && ModelsData.sort > 0 { ModelsData.pick-sort(ModelsData.sort - 1); return accept; }
+        return reject;
+    }
+    Rectangle {
+        border-radius: Theme.radius-button;
+        background: Theme.neutral-fill;
+        border-width: root.has-focus ? 1px : 0px;
+        border-color: Theme.accent;
+        Rectangle {
+            border-radius: Theme.radius-button;
+            background: open-ta.pressed ? Theme.press : open-ta.has-hover ? Theme.hover : transparent;
+            animate background { duration: Theme.fast; easing: Motion.ease; }
+        }
+    }
+    face := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text {
+            text: "Sort by";
+            color: Theme.muted;
+            font-size: Theme.fs-body;
+            vertical-alignment: center;
+        }
+        Text {
+            text: ModelsData.sorts[ModelsData.sort];
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: Theme.i-chevron-down;
+            font-family: Theme.icon-font;
+            font-size: 10px;
+            color: Theme.text-2;
+            vertical-alignment: center;
+        }
+    }
+    open-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { menu.show(); }
+    }
+    menu := PopupWindow {
+        y: root.height + 4px;
+        width: 216px;
+        height: ModelsData.sorts.length * 32px + 8px;
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.radius-button;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 4px;
+                for name[i] in ModelsData.sorts: Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: it.pressed ? Theme.press : it.has-hover ? Theme.hover : transparent;
+                    accessible-role: button;
+                    accessible-label: "Sort by " + name + ", " + ModelsData.sort-notes[i];
+                    accessible-action-default => { ModelsData.pick-sort(i); menu.close(); }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Text {
+                            width: 14px;
+                            text: ModelsData.sort == i ? Theme.i-check : "";
+                            font-family: Theme.icon-font;
+                            font-size: 12px;
+                            color: Theme.accent;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: name;
+                            color: Theme.text;
+                            font-size: Theme.fs-body;
+                            font-weight: ModelsData.sort == i ? 600 : 400;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: ModelsData.sort-notes[i];
+                            color: Theme.muted;
+                            font-size: Theme.fs-label;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    it := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ModelsData.pick-sort(i); menu.close(); }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -433,39 +551,9 @@ export component ModelsView inherits Rectangle {
                     }
                 }
             }
-            // the order: one quiet line of words, the picked one strong
             if ModelsData.rows.length > 1: HorizontalLayout {
-                spacing: 4px;
-                height: 24px;
-                Text {
-                    text: "Sort by";
-                    color: Theme.muted;
-                    font-size: Theme.fs-label;
-                    vertical-alignment: center;
-                }
-                for name[i] in ModelsData.sorts: Rectangle {
-                    property <bool> on: ModelsData.sort == i;
-                    width: word.preferred-width + 12px;
-                    border-radius: 6px;
-                    background: st.pressed ? Theme.press : st.has-hover ? Theme.hover : transparent;
-                    animate background { duration: Theme.fast; easing: Motion.ease; }
-                    accessible-role: button;
-                    accessible-label: "Sort by " + name;
-                    accessible-checkable: true;
-                    accessible-checked: self.on;
-                    accessible-action-default => { ModelsData.pick-sort(i); }
-                    word := Text {
-                        text: name;
-                        color: parent.on ? Theme.text : Theme.muted;
-                        font-size: Theme.fs-label;
-                        font-weight: parent.on ? 600 : 400;
-                    }
-                    st := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { ModelsData.pick-sort(i); }
-                    }
-                }
-                Rectangle { horizontal-stretch: 1; }
+                alignment: start;
+                SortMenu { }
             }
             if ModelsData.rows.length == 0: Text {
                 text: ModelsData.hint;
@@ -475,15 +563,40 @@ export component ModelsView inherits Rectangle {
             }
             VerticalLayout {
                 spacing: 0px;
-                for row[i] in ModelsData.rows: ModelRow {
-                    item: row;
-                    first: i == 0;
-                    after-current: i > 0 && ModelsData.rows[i - 1].current;
-                    actions: true;
-                    use => { ModelsData.use(row.id); }
-                    delete => { ModelsData.delete(row.id); }
-                    star => { ModelsData.star(row.id); }
-                    open-folder => { ModelsData.open-folder(row.id); }
+                for row[i] in ModelsData.rows: VerticalLayout {
+                    // what the models under it share ("E: drive"), and how many they are; a line under it
+                    if row.group != "": VerticalLayout {
+                        padding-top: i == 0 ? 2px : 18px;
+                        padding-bottom: 2px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            Text {
+                                text: row.group;
+                                color: Theme.text;
+                                font-size: Theme.fs-name;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                                accessible-role: text;
+                            }
+                            Text {
+                                text: row.group-note;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.border; }
+                    }
+                    ModelRow {
+                        item: row;
+                        first: i == 0 || row.group != "";
+                        after-current: i > 0 && ModelsData.rows[i - 1].current;
+                        actions: true;
+                        use => { ModelsData.use(row.id); }
+                        delete => { ModelsData.delete(row.id); }
+                        star => { ModelsData.star(row.id); }
+                        open-folder => { ModelsData.open-folder(row.id); }
+                    }
                 }
             }
             if ModelsData.message != "": Tone {
