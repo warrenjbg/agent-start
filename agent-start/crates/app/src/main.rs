@@ -13,6 +13,7 @@ mod hermes_poll;
 mod history_ui;
 mod load_watch;
 mod low_ram;
+mod restart;
 mod models_ctl;
 mod models_page;
 mod strata_delete;
@@ -472,9 +473,11 @@ fn switch_enabled(c: &EngineCtl) -> bool {
 
 /// A pick on the Models page: the row's model, with its engine when another one is in use. While that other engine
 /// serves it is asked first (`sure`: answered); the switch itself is engine_ctl's own (a safe stop, then the change).
-fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl>>, id: &str, sure: bool) {
+/// On the model in use it is a restart with the changed settings: asked first too, then followed on its row.
+fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl>>,
+              restart: &RefCell<restart::Restart>, id: &str, sure: bool) {
     // an open question is answered first (a confirmed one is closed by now)
-    if !switch_enabled(&ctl.borrow()) || c.borrow().asking() {
+    if !switch_enabled(&ctl.borrow()) || c.borrow().asking() || restart.borrow().active() {
         return;
     }
     let engine = c.borrow().engine();
@@ -492,7 +495,17 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
     }
     let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, id, ctx, words) else { return };
     let res = if agent_start_core::engines::backend_of(&cfg.to_serde()) == engine {
-        ctl.borrow_mut().apply_config(write, label)
+        let restarts = ctl.borrow().ui == Ui::Serving && c.borrow().is_current(id);
+        // while a reply runs the engine's own question comes instead: not two in a row
+        if restarts && !sure && restart.borrow().ask && !ctl.borrow().busy_now() {
+            return c.borrow_mut().ask_restart(id, restart::question(&ctl.borrow().name));
+        }
+        let old = ctl.borrow().ready_at;
+        let res = ctl.borrow_mut().apply_config(write, label.clone());
+        if restarts && res.is_ok() {
+            restart.borrow_mut().begin(&label, old);
+        }
+        res
     } else {
         let name = picker_ctl::ENGINES.iter().find(|(e, _)| *e == engine).map_or(engine, |(_, n)| *n);
         if ctl.borrow().ui == Ui::Serving && !sure {
@@ -526,8 +539,9 @@ fn set_rows_in_place(old: ModelRc<FileRow>, rows: Vec<FileRow>) -> Option<ModelR
     None
 }
 
-fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
+fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, restart: &RefCell<restart::Restart>) {
     let w = ui.global::<ModelsData>();
+    let restarting = restart.borrow().active();
     let engine = c.engine();
     if w.get_engines().row_count() != picker_ctl::ENGINES.len() {
         let engines: Vec<SharedString> = picker_ctl::ENGINES.iter().map(|(_, n)| SharedString::from(*n)).collect();
@@ -606,7 +620,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
             group: r.group.into(),
             group_note: r.group_note.into(),
             ctx: r.ctx.into(),
-            apply: r.apply.into(),
+            apply: if restarting { SharedString::default() } else { r.apply.into() },
             tunable: r.tunable,
             fav: r.fav,
             hint: r.hint.into(),
@@ -616,6 +630,22 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     if let Some(new) = set_rows_in_place(w.get_rows(), rows) {
         w.set_rows(new);
     }
+    {
+        let r = restart.borrow();
+        // "Restarted" is old news once something else is changed
+        let changed = w.get_rows().iter().any(|r| r.current && !r.apply.is_empty());
+        let line = r.line().filter(|_| !(r.done() && changed));
+        w.set_restart_text(line.map_or("", |l| l.text.as_str()).into());
+        w.set_restart_tone(line.map_or(0, |l| l.tone));
+        w.set_restart_frac(line.map_or(-1.0, |l| l.frac));
+        let [later, now, not] = line.map_or([""; 3], |l| l.answers);
+        w.set_restart_later(later.into());
+        w.set_restart_now(now.into());
+        w.set_restart_not(not.into());
+        w.set_restart_overview(line.is_some_and(|l| l.overview));
+    }
+    w.set_can_mute(c.asking_restart());
+    w.set_keep_label(if c.asking_restart() { "Not now" } else { "Keep" }.into());
     let (ctxs, at) = c.context_menu();
     let ctxs: Vec<SharedString> = ctxs.into_iter().map(|n| models_page::ctx_word(n).into()).collect();
     if !w.get_ctxs().iter().eq(ctxs.iter().cloned()) {
@@ -660,6 +690,13 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     w.set_dl_tone(v.dl_tone);
 }
 
+/// Where a restart of the model in use is now. Left for the next second when the engine's state is in use.
+fn follow_restart(restart: &RefCell<restart::Restart>, ctl: &RefCell<EngineCtl>) {
+    if let Ok(mut ctl) = ctl.try_borrow_mut() {
+        restart.borrow_mut().follow(&mut ctl);
+    }
+}
+
 /// Leaving the Models view closes it, as closing its window did: false while a delete runs (the view stays until
 /// that delete answered; the timer then moves on to `pending`).
 fn leave_models(slot: &ModelsSlot) -> bool {
@@ -674,7 +711,8 @@ fn leave_models(slot: &ModelsSlot) -> bool {
 
 /// Models: fills the Models view (the controller is made on first open). A view that was left is opened again
 /// with a fresh flow (its flow ignores every later answer); a running download stays cancellable.
-fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, pending: &Rc<Cell<i32>>) {
+fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, pending: &Rc<Cell<i32>>,
+               restart: &Rc<RefCell<restart::Restart>>) {
     let cfg = ctl.borrow().cfg().clone();
     // each engine's folder as it is set with that engine in use
     let py = agent_start_core::pyjson::from_serde(&cfg);
@@ -693,7 +731,8 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
         let tab = strata.filter(|_| unseen).unwrap_or(tab);
         c.borrow_mut().set_tab(tab);
         ui.global::<ModelsData>().set_page(0);
-        draw_models(ui, &c.borrow(), &ctl.borrow());
+        follow_restart(restart, ctl);
+        draw_models(ui, &c.borrow(), &ctl.borrow(), restart);
         return;
     }
     let w = ui.global::<ModelsData>();
@@ -702,10 +741,11 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     c.borrow_mut().set_tab(tab);
     let ua = format!("AgentStart/{}", env!("AGENT_START_VERSION"));
     let redraw = {
-        let (ww, cc, ctl) = (ui.as_weak(), c.clone(), ctl.clone());
+        let (ww, cc, ctl, restart) = (ui.as_weak(), c.clone(), ctl.clone(), restart.clone());
         move || {
             if let Some(ui) = ww.upgrade() {
-                draw_models(&ui, &cc.borrow(), &ctl.borrow());
+                follow_restart(&restart, &ctl);
+                draw_models(&ui, &cc.borrow(), &ctl.borrow(), &restart);
             }
         }
     };
@@ -723,19 +763,53 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     }
     {
         // Use: a model of the engine in use as the tray's "Switch model"; another engine's brings its engine
-        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        let (cc, rd, ctl, restart, ww) = (c.clone(), redraw.clone(), ctl.clone(), restart.clone(), ui.as_weak());
         w.on_use(move |id| {
-            models_use(&cc, &ctl, &id, false);
+            if let Some(ui) = ww.upgrade().filter(|_| !cc.borrow().asking()) {
+                ui.global::<ModelsData>().set_mute(false);
+            }
+            models_use(&cc, &ctl, &restart, &id, false);
             rd();
         });
     }
     {
-        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        // a running reply's question, answered on the row: as on the Overview
+        let (rd, ctl, restart) = (redraw.clone(), ctl.clone(), restart.clone());
+        w.on_restart_answer(move |i| {
+            let (asked, waits) = {
+                let (r, c) = (restart.borrow(), ctl.borrow());
+                (r.asked(&c), r.waits(&c))
+            };
+            match i {
+                0 if asked => ctl.borrow_mut().busy_decide(engine_ctl::Busy::WhenDone),
+                1 if asked => ctl.borrow_mut().busy_decide(engine_ctl::Busy::Now),
+                2 if asked => ctl.borrow_mut().busy_decide(engine_ctl::Busy::Keep),
+                1 if waits => ctl.borrow_mut().toggle(), // the Overview's "Restart now"
+                2 if waits => ctl.borrow_mut().cancel_pending_stop(),
+                _ => {}
+            }
+            rd();
+        });
+    }
+    {
+        let ww = ui.as_weak();
+        w.on_open_overview(move || {
+            if let Some(ui) = ww.upgrade() {
+                ui.invoke_navigate(0);
+            }
+        });
+    }
+    {
+        let (cc, rd, ctl, restart, ww) = (c.clone(), redraw.clone(), ctl.clone(), restart.clone(), ui.as_weak());
         w.on_confirm(move || {
+            let mute = ww.upgrade().is_some_and(|ui| ui.global::<ModelsData>().get_mute());
+            if mute && cc.borrow().asking_restart() {
+                restart.borrow_mut().set_ask(false);
+            }
             let switching = ctl.borrow().switch_waiting();
             let switch = cc.borrow_mut().confirm(switching); // a delete starts here
             if let Some(id) = switch {
-                models_use(&cc, &ctl, &id, true);
+                models_use(&cc, &ctl, &restart, &id, true);
             }
             rd();
         });
@@ -1090,6 +1164,8 @@ struct AppHooks {
     hermes: Rc<RefCell<hermes_poll::HermesCtx>>,
     /// "Ignore Low-RAM mode" (low_ram.rs, off by default)
     ignore_low_ram: Rc<Cell<bool>>,
+    /// "Ask before restarting the model" (restart.rs, on by default)
+    restart: Rc<RefCell<restart::Restart>>,
 }
 
 /// The update line's link and Settings' install button: Install (refused, with a note, while the engine starts or
@@ -1207,6 +1283,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_hermes_default_why(why.unwrap_or_default().into());
     w.set_hermes_context(hooks.hermes.borrow().on);
     w.set_ignore_low_ram(hooks.ignore_low_ram.get());
+    w.set_ask_restart(hooks.restart.borrow().ask);
     w.set_alias(b.alias);
     let found = agent_start_core::hermes_alias::find_hermes(
         &std::env::vars().collect::<Vec<_>>(),
@@ -1530,6 +1607,13 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
             let state = agent_start_system::engine_sys::data_dir().join("state.json");
             let v = agent_start_core::pyjson::PyValue::Bool(on);
             let _ = agent_start_core::config_store::save_state(&state, &[(HERMES_CONTEXT_KEY, v)]);
+            rd();
+        });
+    }
+    {
+        let (hooks, rd) = (hooks.clone(), redraw.clone());
+        w.on_ask_restart_toggled(move |on| {
+            hooks.restart.borrow_mut().set_ask(on);
             rd();
         });
     }
@@ -2047,6 +2131,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let state_path = agent_start_system::engine_sys::data_dir().join("state.json");
     let saved = agent_start_core::config_store::load_state(&state_path);
     let ignore_low_ram = Rc::new(Cell::new(low_ram::ignored_of(&saved)));
+    let restart = Rc::new(RefCell::new(restart::Restart::new(state_path.clone())));
     // Settings > Theme: Light or Dark fixed; System (the default) leaves the window following Windows
     let theme = settings_ctl::theme_of(&saved);
     if theme != 0 {
@@ -2347,6 +2432,7 @@ fn main() -> Result<(), slint::PlatformError> {
         set_tray,
         hermes: hermes.clone(),
         ignore_low_ram: ignore_low_ram.clone(),
+        restart: restart.clone(),
         open_history: {
             let nav_cell = nav_cell.clone();
             Rc::new(move || {
@@ -2360,7 +2446,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let navigate: Rc<dyn Fn(i32)> = {
         let weak = ui.as_weak();
         let (models, picker, history, settings) = (models.clone(), picker.clone(), history.clone(), settings.clone());
-        let (ctl, hooks, pending) = (ctl.clone(), hooks.clone(), pending_view.clone());
+        let (ctl, hooks, pending, restart) = (ctl.clone(), hooks.clone(), pending_view.clone(), restart.clone());
         Rc::new(move |to: i32| {
             let Some(ui) = weak.upgrade() else { return };
             let from = ui.get_view();
@@ -2374,8 +2460,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 pending.set(to); // a delete runs: the view goes once it answered
                 return;
             }
+            if from == 1 && to != 1 {
+                restart.borrow_mut().leave();
+            }
             match to {
-                1 => open_models(&ui, &models, &ctl, &pending),
+                1 => open_models(&ui, &models, &ctl, &pending, &restart),
                 2 => {
                     ui.global::<HistoryData>().set_open_day(-1); // the list first
                     history_ui::draw(&ui, &history, &ctl.borrow())
@@ -2529,10 +2618,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 agent_start_system::trim_own_working_set();
             }
             // the Models view on screen follows the engine (its state, an engine switch) once a second
+            follow_restart(&restart, &ctl); // also while another view is open
             if ui.get_view() == 1
                 && let Some((mc, _)) = models.borrow().as_ref()
             {
-                draw_models(&ui, &mc.borrow(), &ctl.borrow());
+                draw_models(&ui, &mc.borrow(), &ctl.borrow(), &restart);
             }
             // Windows' "Animation effects" off: state changes without motion (read again each second: it is live)
             ui.global::<Theme>().set_motion(agent_start_system::ui_prefs::animations_on());
@@ -2693,7 +2783,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 (title, tone, detail) = ("Can't turn on", 3, format!("· {name}"));
                 (why.clone(), true)
             } else if let Some(n) = &c.note {
-                (n.clone(), false)
+                (restart::note(n.clone(), cur_model.borrow().as_deref()), false)
             } else {
                 (String::new(), false)
             };
@@ -2772,7 +2862,8 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.global::<SettingsData>().set_engine_locked(engine_settings_locked(&c));
             ui.set_metrics_down(c.ui == Ui::Serving && c.metrics_fails >= METRICS_FAILS_SHOWN);
             // a stop waiting for the reply: its line, and the button stops now
-            let pending = c.pending_texts();
+            let current = cur_model.borrow().clone();
+            let pending = restart::pending(&c, current.as_deref());
             // or a model picked while it starts: "Switching to X when ready · Cancel" (the start goes on)
             let line = pending.as_ref().map(|p| p.0.clone()).or_else(|| c.queued_line());
             ui.set_pending_line(line.unwrap_or_default().into());
@@ -2780,8 +2871,10 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_main_label(pending.map(|p| p.1).or(c.setup_action()).or(restart).unwrap_or_default().into());
             // the busy question, in place (busy_dialog.py)
             let ask = c.busy_ask.as_ref().map(|act| {
+                let same = |l: &str| restart::same_model(l, current.as_deref());
                 let (verb, what) = match act {
                     engine_ctl::StopAct::Off => ("Turn off", String::new()),
+                    engine_ctl::StopAct::Switch(_, label) if same(label) => ("Restart", String::new()),
                     engine_ctl::StopAct::Switch(_, label) => ("Switch", format!(" to {}", short(&model_title(label), 30))),
                     engine_ctl::StopAct::Engine(_, n) => ("Switch", format!(" to {n}")),
                 };
@@ -2790,6 +2883,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     // what it is doing is the status line above: the question says only what stopping costs
                     line: String::new(),
                     note: match (c.tool_running().is_some(), what.is_empty()) {
+                        (agent, _) if verb == "Restart" => format!(
+                            "Your changes need a restart. Restarting now {}.",
+                            if agent { "interrupts the agent's work" } else { "cuts this reply off" }
+                        ),
                         (true, true) => "Stopping now interrupts the agent's work.".to_string(),
                         (true, false) => format!("Switching{what} now interrupts the agent's work."),
                         (false, true) => "Stopping now cuts this reply off.".to_string(),

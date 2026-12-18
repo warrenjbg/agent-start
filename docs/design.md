@@ -168,7 +168,13 @@ Tuning (Strata) unfolds the sampling values in the row: a name, a field and − 
 under its line, the Resets last. An empty field shows the model's own default in `muted`, read from the launcher's
 Strata (core `strata_defaults`), or "Default" when it is not known; a set one has a reset icon left of it. "Reset all
 to defaults" shows while a value is set, "Reset to the launcher's values" while the file has others than are shown. It stays open when the pointer leaves, and its values wait for Use
-or Restart like the context. A context picked and not used yet shows beside the name as "256K → 512K context".
+or Restart like the context. A context picked and not used yet shows beside the name as "256K → 512K context". What is
+picked stays when the page is left, until it is in place.
+Restart asks first, in the strip's place: why it is needed, "Don't ask again" (state.json `ask_before_restart`; Settings
+> Turning on > "Ask before restarting the model" takes it back), Restart and Not now. While a reply runs the question is
+When it's done / Restart now / Not now instead. From then on the row says where the restart is, pointed at or not: turning
+off, loading with a thin bar, "Restarted. Your changes are in use.", or in `danger` why not. The outcome goes when the
+page is left. The Overview says "restart" for it too; "switch" is for another model.
 
 **History.** The range (7 days / 30 days / All) as a segmented control at the top; "Model", a menu of all models or
 one to look into (everything below is then that model's); two rows of three figures (Tokens out, Requests, Served;
@@ -184,7 +190,8 @@ Hermes left alone (it is set to use another provider or server) is not a message
 **Settings** is a start page plus sub-pages, as Windows Settings: "General" with the everyday things (Theme:
 System / Light / Dark, Start with Windows, Keep running in the tray, Tell me when a reply finishes), then "More settings": five rows, each
 with a muted one-line summary and a chevron - Turning on (ask which apps to close, Protected apps as a page of its
-own with a remove × per row, "Add an app", "Add a running app", reopen closed apps, restart after a crash),
+own with a remove × per row, "Add an app", "Add a running app", ask before restarting the model, reopen closed apps,
+restart after a crash),
 Automatic actions (when a game starts, memory runs low, that app closes, idle; the programs that are not games),
 Engine (paths, models folder, port, arguments; inline validation), Hermes (default model, context breakdown, the
 alias), Updates and about. Settings always opens; while the engine starts or stops only the Engine page waits

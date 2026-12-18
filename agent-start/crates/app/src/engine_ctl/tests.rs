@@ -921,6 +921,47 @@ fn a_switch_refused_by_a_running_reply_keeps_the_old_model() {
     assert_eq!(saved_model(&h), MODEL_A, "a later Turn off switches nothing");
 }
 
+/// Restart on the Models page (restart.rs), followed over the engine's own steps.
+#[test]
+fn a_restart_is_followed_until_it_serves_again() {
+    let (mut c, pc, h) = ctl(None);
+    serve(&mut c, &pc);
+    let mut r = crate::restart::Restart::new(h.join("state.json"));
+    let said = |r: &crate::restart::Restart| r.line().map_or(String::new(), |l| l.text.clone());
+    // a reply runs: asked, kept running; nothing is left to read
+    let old = c.ready_at;
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    r.begin("b", old);
+    r.follow(&mut c);
+    assert!(said(&r).contains("turning llama.cpp off"), "{}", said(&r));
+    pc.sup().fire_stopped(busy());
+    pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
+    r.follow(&mut c);
+    assert!(r.asked(&c) && said(&r).contains("working on a reply"), "{}", said(&r));
+    c.busy_decide(Busy::WhenDone);
+    r.follow(&mut c);
+    assert!(r.waits(&c) && r.active());
+    let said_there = crate::restart::pending(&c, Some("b · 256K")).unwrap();
+    assert_eq!(said_there, ("Restarts after this reply".into(), "Restart now"));
+    assert_eq!(crate::restart::pending(&c, Some("a")).unwrap().1, "Switch now", "another model: a switch");
+    c.cancel_pending_stop();
+    r.follow(&mut c);
+    assert_eq!(said(&r), "", "kept running");
+    // now: off, loading, serving
+    let old = c.ready_at;
+    c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+    r.begin("b", old);
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
+    r.follow(&mut c);
+    assert!(said(&r).starts_with("Restarting · starting llama-server") && r.active(), "{}", said(&r));
+    assert_eq!(saved_model(&h), MODEL_B);
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+    r.follow(&mut c);
+    assert!(r.done(), "{}", said(&r));
+}
+
 #[test]
 fn engine_switches_wait_while_starting_and_model_switches_wait_for_a_game_stop() {
     let (mut c, pc, _h) = ctl(None);

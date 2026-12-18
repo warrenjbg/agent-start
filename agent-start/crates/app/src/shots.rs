@@ -425,6 +425,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_confirm_deletes(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-switch-{t}.bmp")));
     w.set_question("".into());
+    restart_row(win, &ui, dir, t);
     // empty
     tab(1);
     w.set_title("llama-models".into());
@@ -434,6 +435,78 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     shoot(win, &ui, 330, 900, &dir.join(format!("models-empty-{t}.bmp")));
 }
 
+/// Restart on the model in use: the question with "Don't ask again" (clicked), then what its row says.
+fn restart_row(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path::Path, t: &str) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let w = ui.global::<ModelsData>();
+    let row = |id: &str, current: bool| FileRow {
+        id: id.into(), name: id.into(), size: if current { "In use · 47.2 GB" } else { "18.2 GB" }.into(),
+        selectable: true, usable: !current, current, tunable: true, ctx: "256K".into(), ..FileRow::default()
+    };
+    let first = "qwen4-35b-a3b-ud-q4_k_xl";
+    w.set_tab(0);
+    w.set_title("Launchers".into());
+    w.set_facts("2 models".into());
+    w.set_rows(ModelRc::new(VecModel::from(vec![row(first, true), row("gemma-5-27b", false)])));
+    w.set_asking(first.into());
+    w.set_question(crate::restart::question("Strata").into());
+    w.set_confirm_label("Restart".into());
+    w.set_keep_label("Not now".into());
+    w.set_can_mute(true);
+    let (wd, h) = (330u32, 900u32);
+    win.set_size(slint::PhysicalSize::new(wd, h));
+    ui.show().unwrap();
+    frame(win, wd, h, &dir.join(format!("models-restart-ask-{t}.bmp")));
+    // the tick, wherever the text above it ends: a click on its line sets it and nothing else
+    let log = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let l = log.clone();
+    w.on_confirm(move || l.borrow_mut().push("confirm".into()));
+    let l = log.clone();
+    w.on_restart_answer(move |i| l.borrow_mut().push(format!("answer {i}")));
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        (0..3).for_each(|_| slint::platform::update_timers_and_animations());
+    };
+    click(60.0, RESTART_MUTE_Y);
+    assert!(w.get_mute() && log.borrow().is_empty(), "\"Don't ask again\" is ticked, nothing restarts yet");
+    frame(win, wd, h, &dir.join(format!("models-restart-ask-ticked-{t}.bmp")));
+    click(50.0, RESTART_MUTE_Y + 36.0);
+    assert_eq!(*log.borrow(), ["confirm"]);
+    win.dispatch_event(WindowEvent::PointerExited);
+    ui.hide().unwrap();
+    w.set_question("".into());
+    w.set_can_mute(false);
+    w.set_mute(false);
+    w.set_keep_label("Keep".into());
+    let say = |text: &str, tone: i32, frac: f32, answers: [&str; 3], overview: bool| {
+        w.set_restart_text(text.into());
+        w.set_restart_tone(tone);
+        w.set_restart_frac(frac);
+        w.set_restart_later(answers[0].into());
+        w.set_restart_now(answers[1].into());
+        w.set_restart_not(answers[2].into());
+        w.set_restart_overview(overview);
+    };
+    let shot = |n: &str| shoot(win, ui, 330, 900, &dir.join(format!("models-restart-{n}-{t}.bmp")));
+    say("Strata has to restart to use your changes. It is working on a reply: restarting now cuts it off.", 0, -1.0,
+        ["When it's done", "Restart now", "Not now"], false);
+    shot("busy");
+    say("Restarting · loading experts into RAM…", 0, 0.4, [""; 3], false);
+    shot("loading");
+    say("Restarting · choose which apps to close on the Overview.", 1, -1.0, [""; 3], true);
+    shot("apps");
+    say("Restarted. Your changes are in use.", 0, -1.0, [""; 3], false);
+    shot("done");
+    say("Strata did not start again: the model does not fit in memory", 2, -1.0, [""; 3], false);
+    shot("failed");
+    say("", 0, -1.0, [""; 3], false);
+}
+
+/// The "Don't ask again" line of the sample restart question.
+const RESTART_MUTE_Y: f32 = 261.0;
 /// The buttons of the sample launcher's delete question.
 const DELETE_Y: f32 = 459.0;
 /// Where the off Overview's Memory legend sits (logical px): its line, and the model's entry on it.

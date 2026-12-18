@@ -21,6 +21,7 @@ export global SettingsData {
     in-out property <bool> reopen-after;
     in-out property <bool> skip-sweep;
     in-out property <bool> ignore-low-ram;
+    in-out property <bool> ask-restart: true;
     in-out property <bool> crash-restart;
     in-out property <bool> reply-toast;
     in-out property <bool> autostart;
@@ -92,6 +93,7 @@ export global SettingsData {
     callback reopen-toggled(bool);
     callback skip-sweep-toggled(bool);
     callback ignore-low-ram-toggled(bool);
+    callback ask-restart-toggled(bool);
     callback crash-restart-toggled(bool);
     callback reply-toast-toggled(bool);
     callback autostart-toggled(bool);
@@ -719,6 +721,12 @@ export component SettingsView inherits Rectangle {
                         hint: "Skipped when the model clearly fits";
                         checked: !SettingsData.skip-sweep;
                         toggled(on) => { SettingsData.skip-sweep-toggled(!on); }
+                    }
+                    SwitchRow {
+                        label: "Ask before restarting the model";
+                        hint: "When its changed settings need a restart";
+                        checked: SettingsData.ask-restart;
+                        toggled(on) => { SettingsData.ask-restart-toggled(on); }
                     }
                     SwitchRow {
                         label: "Ignore Low-RAM mode";

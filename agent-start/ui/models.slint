@@ -56,6 +56,19 @@ export global ModelsData {
     in-out property <string> asking-name;   // the model a delete question is about
     in-out property <string> confirm-label: "Delete for good";
     in-out property <bool> confirm-deletes: true; // a delete: asked over the window (DeletePanel), not in the row
+    in-out property <string> keep-label: "Keep";
+    in-out property <bool> can-mute;        // the question can be left out from now on ("Don't ask again")
+    in-out property <bool> mute;            // … and that is ticked
+    // the model in use is being restarted (or was): what happens, on its row, and a running reply's answers
+    in-out property <string> restart-text;
+    in-out property <int> restart-tone;
+    in-out property <float> restart-frac: -1;
+    in-out property <string> restart-later;
+    in-out property <string> restart-now;
+    in-out property <string> restart-not;
+    in-out property <bool> restart-overview; // the apps to close are chosen there
+    callback restart-answer(int);           // 0 when the reply is done, 1 now, 2 not
+    callback open-overview();
     in-out property <string> message;
     in-out property <int> message-tone;     // 0 info, 1 warn, 2 error
     callback pick-tab(int);
@@ -582,6 +595,47 @@ component ModelRow inherits FocusScope {
                     vertical-alignment: center;
                 }
             }
+            // a restart of this model: what happens now, whether the row is pointed at or not
+            if root.actions && root.item.current && ModelsData.restart-text != "": VerticalLayout {
+                padding-top: 6px;
+                padding-bottom: 2px;
+                spacing: 8px;
+                Tone {
+                    text: ModelsData.restart-text;
+                    tone: ModelsData.restart-tone;
+                }
+                if ModelsData.restart-frac >= 0: Bar { a: ModelsData.restart-frac; }
+                if ModelsData.restart-now != "" || ModelsData.restart-overview: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    if ModelsData.restart-later != "": Button {
+                        kind: 0;
+                        h: 30px;
+                        label: ModelsData.restart-later;
+                        clicked => { ModelsData.restart-answer(0); }
+                    }
+                    if ModelsData.restart-now != "": Button {
+                        kind: 3;
+                        h: 30px;
+                        label: ModelsData.restart-now;
+                        clicked => { ModelsData.restart-answer(1); }
+                    }
+                    if ModelsData.restart-overview: Button {
+                        kind: 0;
+                        h: 30px;
+                        label: "Open Overview";
+                        clicked => { ModelsData.open-overview(); }
+                    }
+                }
+                if ModelsData.restart-not != "": HorizontalLayout {
+                    alignment: start;
+                    height: 24px;
+                    Link {
+                        text: ModelsData.restart-not;
+                        clicked => { ModelsData.restart-answer(2); }
+                    }
+                }
+            }
             // the strip: folded away until the row is pointed at or a question is about it. Its parts keep their own
             // height and are clipped, so they slide into view
             if root.actions: strip := Rectangle {
@@ -759,18 +813,42 @@ component ModelRow inherits FocusScope {
                         font-size: Theme.fs-body;
                         wrap: word-wrap;
                     }
+                    if root.asking && ModelsData.can-mute: TouchArea {
+                        height: 24px;
+                        mouse-cursor: pointer;
+                        accessible-role: checkbox;
+                        accessible-label: "Don't ask again";
+                        accessible-checkable: true;
+                        accessible-checked: ModelsData.mute;
+                        accessible-action-default => { ModelsData.mute = !ModelsData.mute; }
+                        clicked => { ModelsData.mute = !ModelsData.mute; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Tick { checked: ModelsData.mute; }
+                            }
+                            Text {
+                                text: "Don't ask again";
+                                color: Theme.text-2;
+                                font-size: Theme.fs-body;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
                         Button {
-                            kind: 1;
+                            kind: ModelsData.can-mute ? 0 : 1; // a restart is asked on the raised row: filled
                             h: 30px;
                             label: ModelsData.confirm-label;
                             clicked => { ModelsData.confirm(); }
                         }
                         Button {
                             h: 30px;
-                            label: "Keep";
+                            label: ModelsData.keep-label;
                             clicked => { ModelsData.keep(); }
                         }
                     }

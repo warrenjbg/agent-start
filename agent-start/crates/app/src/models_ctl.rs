@@ -207,8 +207,10 @@ pub struct ModelsCtl {
     shelves: HashMap<&'static str, (Vec<ShelfRow>, bool)>,
     shelf_busy: RefCell<HashMap<&'static str, Instant>>,
     shelf_read: RefCell<Option<(&'static str, PyValue, Instant)>>,
-    /// a model of another engine picked while this one runs: (its row id, the question) waits for an answer
+    /// a model of another engine picked while this one runs, or a restart of the one in use: (its row id, the
+    /// question) waits for an answer, and whether it is a restart
     switch_ask: Option<(String, String)>,
+    restart_ask: bool,
     /// why a pick was refused
     note: String,
     /// shows a file in its folder (open_folder::show; a test's recorder)
@@ -275,8 +277,7 @@ impl ModelsCtl {
         let files = Arc::new(DiskPacks { cfg_path: self.cfg_path.clone() });
         (self.packs, self.pack_answers) = Self::make_flow(packs, files, &self.dirty);
         self.switch_ask = None;
-        self.ctx_picks.clear();
-        self.word_picks.clear();
+        // contexts and sampling values picked and not used yet stay until they are in place (settle_picks)
         self.tuning_row.clear();
         self.tuning_wrong.clear();
         self.closing = false;
@@ -645,7 +646,24 @@ impl ModelsCtl {
         self.keep();
         self.note.clear();
         self.switch_ask = Some((id.to_string(), question));
+        self.restart_ask = false;
         self.dirty.set(true);
+    }
+
+    /// Restart on the model in use: asked first.
+    pub fn ask_restart(&mut self, id: &str, question: String) {
+        self.ask_switch(id, question);
+        self.restart_ask = true;
+    }
+
+    /// The question that is up is a restart's.
+    pub fn asking_restart(&self) -> bool {
+        self.restart_ask && self.switch_ask.is_some()
+    }
+
+    /// The row is the model its engine is set to start.
+    pub fn is_current(&self, id: &str) -> bool {
+        self.shelf().is_some_and(|(rows, _)| rows.iter().any(|r| r.current && r.id == id))
     }
 
     /// Keep: whatever question is open goes, nothing happens.
@@ -730,7 +748,7 @@ impl ModelsCtl {
             word_picks: HashMap::new(), tuning_row: String::new(), tuning_wrong: BTreeMap::new(),
             strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
             unseen: false,
-            switch_ask: None, note: String::new(), pack_free: None,
+            switch_ask: None, restart_ask: false, note: String::new(), pack_free: None,
             show_file: Arc::new(agent_start_system::open_folder::show),
             cfg_path, flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx,
             listing: None, hf_picked: Vec::new(), batch: Vec::new(),
@@ -998,7 +1016,11 @@ impl ModelsCtl {
             hint: f.map(|f| f.hint().to_string()).unwrap_or_default(),
             asking,
             question,
-            confirm: if self.switch_ask.is_some() { "Turn off and switch" } else { "Delete for good" },
+            confirm: match &self.switch_ask {
+                Some(_) if self.restart_ask => "Restart",
+                Some(_) => "Turn off and switch",
+                None => "Delete for good",
+            },
             deletes: self.switch_ask.is_none(),
             message: message.to_string(),
             tone: t,
@@ -1188,6 +1210,49 @@ mod tests {
         m.pick_context(1);
         m.pick_context(0);
         assert!(m.ctx_picks().is_empty(), "back to what is set");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn picks_are_still_there_when_the_page_is_opened_again() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-picks-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        let (mut now, mut want) = (Values::default(), Values::default());
+        (now[4], want[4]) = (Some(1.0), Some(1.08));
+        let row = |now: Values, ctx: i64| ShelfRow {
+            id: "a".into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
+            missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
+            ctx: vec![Some(1), Some(2)], ctx_now: Some(ctx),
+            sampling: Some(Sampling { file: Values::default(), now, keys: vec![4], card: None }) };
+        m.shelves.insert("strata", (vec![row(now, 1)], true));
+        m.open_context("a");
+        m.pick_context(1);
+        m.toggle_tuning("a");
+        m.type_tuning(0, "1.08");
+        m.close();
+        m.reopen("", "");
+        m.toggle_tuning("a");
+        assert_eq!(m.tuning_lines()[0].1, "1.08", "not the value it started with");
+        assert_eq!(m.ctx_picks().get("a"), Some(&Some(2)));
+        m.settle_picks("strata", &[row(want, 2)]);
+        assert!(m.word_picks().is_empty() && m.ctx_picks().is_empty(), "in place after the restart");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_restart_is_asked_in_its_own_words() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-ask-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        m.ask_restart("a", "Restart?".into());
+        assert!(m.asking() && m.asking_restart() && !m.view().deletes);
+        assert_eq!(m.view().confirm, "Restart");
+        m.keep();
+        assert!(!m.asking() && !m.asking_restart());
+        m.ask_switch("b", "Switch?".into());
+        assert!(!m.asking_restart() && m.view().confirm == "Turn off and switch");
+        assert_eq!(m.confirm(false).as_deref(), Some("b"));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
