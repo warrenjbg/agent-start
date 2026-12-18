@@ -142,7 +142,8 @@ size. Each row keeps a place at its right edge for the star (filled on a favouri
 `favourite_models`), so no other button appears where the star was. "Use" (never for the current model, not while the
 engine starts or stops), the star and, for a .gguf or a Basalt pack, a red delete icon show while the pointer is over
 the row or it has the keyboard's focus (a ring; Enter uses it, Delete asks, F stars it). Delete asks in place, naming
-the file and size; a pack Basalt is set to start has no delete. Use on another engine's model switches the engine too;
+the file and size (Escape keeps); the model an engine is set to start has no delete, nor has any while a switch is on
+its way. Use on another engine's model switches the engine too;
 while one serves it asks in place first ("Turn off and switch"), and the new one is not started. The download page:
 the repo field and List in one row, the files as ticked rows on dividers, a thin progress bar with "1.2 of 2.5 GB ·
 41 MB/s · about 3 min left" under it, the buttons at the right with Download last.

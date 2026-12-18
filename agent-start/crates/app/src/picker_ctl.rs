@@ -790,10 +790,9 @@ pub enum SizeOf {
 /// One model an engine can start, for the Models page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShelfRow {
-    /// the model file's (Strata: the launcher's) path, normcased
+    /// the model file's (Strata: the launcher's) path, normcased: what [`shelf_write`] takes (two packs in different
+    /// folders can have one name)
     pub id: String,
-    /// the row's key for [`shelf_write`]
-    pub key: String,
     pub name: String,
     /// Strata: the launcher's file name
     pub detail: String,
@@ -824,49 +823,55 @@ pub fn shelf(cfg: &PyValue, engine: &str) -> (Vec<ShelfRow>, bool) {
     (shelf_rows(&list_rows(&there).1), ready)
 }
 
-fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
+/// A row's id, its quiet detail, and where its size comes from. None: it names no model file.
+fn shelf_id(pick: &Pick) -> Option<(String, String, Option<SizeOf>)> {
     use agent_start_core::ntpath::normcase;
     // as the folder view names its files: every link resolved
     let real = |p: &str| agent_start_system::model_files::realpath(p).unwrap_or_else(|| p.to_string());
+    Some(match pick {
+        Pick::Strata { info, .. } => {
+            (normcase(&info.bat_path), info.bat_name(), info.config_path.clone().map(SizeOf::RunConfig))
+        }
+        Pick::Llama { launch } => {
+            let p = real(&llama_models::last_model(&launch.args)?);
+            (normcase(&p), String::new(), Some(SizeOf::File(p)))
+        }
+        Pick::Basalt { args, .. } => {
+            let p = real(&bl::pack_of(args)?);
+            (normcase(&p), String::new(), Some(SizeOf::File(p)))
+        }
+    })
+}
+
+fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
     let hints = row_hints(rows);
     rows.iter()
         .zip(hints)
         .filter_map(|(r, hint)| {
             let key = tray_key(&r.label);
             let name = key.split_once(" · ").map_or(key.as_str(), |p| p.0).trim().to_string();
-            let (id, detail, size_of) = match &r.pick {
-                Pick::Strata { info, .. } => {
-                    (normcase(&info.bat_path), info.bat_name(), info.config_path.clone().map(SizeOf::RunConfig))
-                }
-                Pick::Llama { launch } => {
-                    let p = real(&llama_models::last_model(&launch.args)?);
-                    (normcase(&p), String::new(), Some(SizeOf::File(p)))
-                }
-                Pick::Basalt { args, .. } => {
-                    let p = real(&bl::pack_of(args)?);
-                    (normcase(&p), String::new(), Some(SizeOf::File(p)))
-                }
-            };
-            Some(ShelfRow { id, key, name, detail, hint, current: r.current, size_of })
+            let (id, detail, size_of) = shelf_id(&r.pick)?;
+            Some(ShelfRow { id, name, detail, hint, current: r.current, size_of })
         })
         .collect()
 }
 
-/// The config change that starts the model `key` of `engine`'s shelf, and its name: the picker's own write, after
+/// The config change that starts the model `id` of `engine`'s shelf, and its name: the picker's own write, after
 /// the engine switch when another engine is in use. None when the model is no longer listed or already in use.
-pub fn shelf_write(cfg: &PyValue, engine: &str, key: &str) -> Option<(ConfigWrite, String)> {
-    shelf_write_from(cfg, engine, key, &|c| list_rows(c))
+pub fn shelf_write(cfg: &PyValue, engine: &str, id: &str) -> Option<(ConfigWrite, String)> {
+    shelf_write_from(cfg, engine, id, &|c| list_rows(c))
 }
 
-fn shelf_write_from(cfg: &PyValue, engine: &str, key: &str, rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>))
+fn shelf_write_from(cfg: &PyValue, engine: &str, id: &str, rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>))
     -> Option<(ConfigWrite, String)> {
-    if backend_of(&cfg.to_serde()) == engine {
-        return tray_write_from(PickerCtl::from_cfg(cfg.clone(), rows_of), key);
-    }
     let mut p = PickerCtl::from_cfg(cfg_for(cfg, engine), rows_of);
-    let i = p.rows.iter().position(|r| tray_key(&r.label) == key)?;
+    let i = p.rows.iter().position(|r| shelf_id(&r.pick).is_some_and(|(x, ..)| x == id))?;
     p.choose(i);
-    let name = key.split_once(" · ").map_or(key, |k| k.0).trim().to_string();
+    if backend_of(&cfg.to_serde()) == engine {
+        return p.write();
+    }
+    let key = tray_key(&p.rows[i].label);
+    let name = key.split_once(" · ").map_or(key.as_str(), |k| k.0).trim().to_string();
     let model = p.write().map(|(w, _)| w); // None: the model that engine was parked with
     let engine = engine.to_string();
     Some((
@@ -1130,8 +1135,9 @@ mod tests {
         let packs = |c: &PyValue| {
             (String::new(), basalt_rows(c, &[r"D:\m\A.basalt".to_string(), r"D:\m\B.basalt".to_string()]))
         };
+        let (a, b) = (r"d:\m\a.basalt", r"d:\m\b.basalt");
         // another pack
-        let (write, name) = shelf_write_from(&llama, "basalt", "B", &packs).expect("a change");
+        let (write, name) = shelf_write_from(&llama, "basalt", b, &packs).expect("a change");
         assert_eq!(name, "B");
         let mut c = llama.clone();
         write(&mut c);
@@ -1139,14 +1145,22 @@ mod tests {
         assert_eq!(bl::pack_of(&bl::configured_args(&c)).as_deref(), Some(r"D:\m\B.basalt"));
         assert_eq!(bl::configured_args(&c)[2..], basalt[2..], "the flags Settings set are kept");
         // the pack it was parked with: the engine switch alone
-        let (write, _) = shelf_write_from(&llama, "basalt", "A", &packs).expect("the engine changes");
+        let (write, _) = shelf_write_from(&llama, "basalt", a, &packs).expect("the engine changes");
         let mut c = llama.clone();
         write(&mut c);
         assert_eq!(bl::configured_args(&c), basalt);
         assert!(shelf_write_from(&llama, "basalt", "gone", &packs).is_none());
         // in use already: nothing to write; another pack of the same engine is the picker's own write
-        assert!(shelf_write_from(&start, "basalt", "A", &packs).is_none());
-        assert!(shelf_write_from(&start, "basalt", "B", &packs).is_some());
+        assert!(shelf_write_from(&start, "basalt", a, &packs).is_none());
+        assert!(shelf_write_from(&start, "basalt", b, &packs).is_some());
+        // two packs of one name, the one in use listed first: the one clicked is the one written
+        let twins = |c: &PyValue| (String::new(), basalt_rows(c, &[r"E:\new\A.basalt".to_string()]));
+        for cfg in [&start, &llama] {
+            let (write, _) = shelf_write_from(cfg, "basalt", r"e:\new\a.basalt", &twins).expect("the other A");
+            let mut c = cfg.clone();
+            write(&mut c);
+            assert_eq!(bl::pack_of(&bl::configured_args(&c)).as_deref(), Some(r"E:\new\A.basalt"));
+        }
         let rows = shelf_rows(&packs(&start).1);
         assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.current)).collect::<Vec<_>>(), [("A", true), ("B", false)]);
     }

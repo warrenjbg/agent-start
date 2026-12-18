@@ -473,7 +473,8 @@ fn switch_enabled(c: &EngineCtl) -> bool {
 /// A pick on the Models page: the row's model, with its engine when another one is in use. While that other engine
 /// serves it is asked first (`sure`: answered); the switch itself is engine_ctl's own (a safe stop, then the change).
 fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl>>, id: &str, sure: bool) {
-    if !switch_enabled(&ctl.borrow()) {
+    // an open question is answered first (a confirmed one is closed by now)
+    if !switch_enabled(&ctl.borrow()) || c.borrow().asking() {
         return;
     }
     let engine = c.borrow().engine();
@@ -483,9 +484,7 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
         Err(e) => return c.borrow_mut().refuse(format!("Settings unreadable: {e:?}")),
     };
     // the list as it is now: a row that is gone, or in use already, is ignored
-    let (shelf, _) = picker_ctl::shelf(&cfg, engine);
-    let Some(row) = shelf.iter().find(|s| s.id == id) else { return };
-    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, &row.key) else { return };
+    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, id) else { return };
     let res = if agent_start_core::engines::backend_of(&cfg.to_serde()) == engine {
         ctl.borrow_mut().apply_config(write, label)
     } else {
@@ -514,17 +513,20 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     let serving = ctl.ui == Ui::Serving;
     w.set_serving(serving);
     let cfg = agent_start_core::pyjson::from_serde(ctl.cfg());
-    let (shelf, ready) = picker_ctl::shelf(&cfg, engine);
-    c.want_sizes(&shelf);
+    c.want_shelf(&cfg);
+    let read = c.shelf();
+    let (shelf, ready) = read.map_or((&[][..], true), |(s, ready)| (s.as_slice(), *ready));
+    c.want_sizes(shelf);
     let v = c.view();
     let rows = models_page::rows(&models_page::PageIn {
         engine,
         active: agent_start_core::engines::backend_of(ctl.cfg()) == engine,
         serving,
         enabled: switch_enabled(ctl),
-        shelf: &shelf,
+        shelf,
         files: c.files().map_or(&[], |f| f.rows()),
-        can_delete: c.files().is_some_and(|f| f.can_choose()),
+        // not before the list says which model is set to start
+        can_delete: read.is_some() && c.files().is_some_and(|f| f.can_choose()) && !ctl.switch_waiting(),
         sizes: c.sizes(),
         favs: c.favourites(),
     });
@@ -546,7 +548,9 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     } else {
         w.set_title("Launchers".into());
         w.set_facts(format!("{n} launcher{plural}").into());
-        w.set_hint("No launchers found · choose one in Settings › Engine".into());
+        w.set_hint(if read.is_none() { "Reading the launchers…" } else {
+            "No launchers found · choose one in Settings › Engine"
+        }.into());
     }
     let rows: Vec<FileRow> = rows
         .into_iter()
@@ -651,7 +655,8 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     {
         let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
         w.on_confirm(move || {
-            let switch = cc.borrow_mut().confirm(); // a delete starts here
+            let switching = ctl.borrow().switch_waiting();
+            let switch = cc.borrow_mut().confirm(switching); // a delete starts here
             if let Some(id) = switch {
                 models_use(&cc, &ctl, &id, true);
             }

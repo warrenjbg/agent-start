@@ -51,7 +51,7 @@ pub struct PageIn<'a> {
     pub enabled: bool,
     pub shelf: &'a [ShelfRow],
     pub files: &'a [FolderRow],
-    /// the folder view takes a delete question now
+    /// the folder view takes a delete question now, and no switch is on its way
     pub can_delete: bool,
     /// sizes read on a worker, by row id (None: could not be read)
     pub sizes: &'a HashMap<String, Option<u64>>,
@@ -93,8 +93,8 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             hint: shelf.map(|s| s.hint.clone()).unwrap_or_default(),
             current: chosen && p.active,
             usable: p.enabled && shelf.is_some() && !(chosen && p.active),
-            // a pack Basalt is set to start stays, parked or not (model_files::delete_pack refuses it too)
-            deletable: p.can_delete && file.is_some_and(|f| f.selectable) && !(chosen && p.engine == "basalt"),
+            // the model an engine is set to start stays, parked or not (for a pack delete_pack refuses it too)
+            deletable: p.can_delete && file.is_some_and(|f| f.selectable) && !chosen,
             fav: p.favs.contains(&fav_key(p.engine, &id)),
             id,
         }
@@ -139,7 +139,7 @@ mod tests {
     }
 
     fn shelf(path: &str, name: &str, current: bool) -> ShelfRow {
-        ShelfRow { id: ntpath::normcase(path), key: name.into(), name: name.into(), detail: String::new(),
+        ShelfRow { id: ntpath::normcase(path), name: name.into(), detail: String::new(),
                    hint: String::new(), current, size_of: None }
     }
 
@@ -196,6 +196,10 @@ mod tests {
         assert!(r[0].fav && r[1].current && !r[1].deletable, "a file outside the folder is never deletable");
         assert_eq!(r[2].second, "5.0 GB · 4-bit (Q4_K_M)");
         assert!(!r[3].usable && r[3].deletable, "a vision add-on is not started by itself");
+        // the .gguf llama.cpp is set to start, with another engine in use
+        let sh = [shelf(a, "a", true)];
+        let r = rows(&page("llama_cpp", false, &sh, &fs[..2], &sizes, &[]));
+        assert!(!r[0].deletable && r[1].deletable);
     }
 
     #[test]

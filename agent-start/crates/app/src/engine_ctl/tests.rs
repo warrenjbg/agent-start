@@ -923,7 +923,7 @@ fn engine_switches_wait_while_starting_and_model_switches_wait_for_a_game_stop()
     // a model pick while it starts is kept for when it serves (Switch when ready; its own tests below); dropped
     // here so this test's start just serves
     c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
-    assert!(c.queued_line().is_some());
+    assert!(c.queued_line().is_some() && c.switch_waiting());
     c.cancel_queued_switch();
     let err = c.switch_engine(model_write(MODEL_B), "llama.cpp").unwrap_err();
     assert!(err.contains("Wait until"), "not while it starts: {err}");
@@ -969,13 +969,16 @@ fn a_model_of_another_engine_that_cannot_start_leaves_the_running_one_on() {
     assert_eq!((pc.sup().stop_count(), c.ui == Ui::Serving), (0, true), "nothing was turned off");
     assert_eq!(std::fs::read(h.join("config.json")).unwrap(), before);
     // one that can start: the safe stop first, the change only after it
+    assert!(!c.switch_waiting());
     c.switch_engine_model(model_write(MODEL_B), "llama.cpp", "b").unwrap();
+    assert!(c.switch_waiting(), "b is not in config.json yet: its file must stay");
     assert_eq!((pc.sup().stop_count(), c.ui == Ui::Stopping), (1, true));
     assert_eq!(std::fs::read(h.join("config.json")).unwrap(), before);
     pc.sup().fire_stopped(released(0.0));
     pump(&mut c, "off", |c| c.ui == Ui::Idle);
     assert_eq!(saved_model(&h), MODEL_B);
     assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "the new one is not started");
+    assert!(!c.switch_waiting());
 }
 
 #[test]

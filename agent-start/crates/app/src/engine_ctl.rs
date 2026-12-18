@@ -1342,6 +1342,14 @@ impl EngineCtl {
         }
     }
 
+    /// A switch of model or engine is on its way (stopping for it, waiting for a reply, asked, or queued): the model
+    /// it goes to is not in config.json yet, so no model file may be deleted now.
+    pub fn switch_waiting(&self) -> bool {
+        let act = |a: &Option<StopAct>| a.as_ref().is_some_and(|a| !a.is_off());
+        self.pending_switch.is_some() || self.pending_engine.is_some() || self.queued_switch.is_some()
+            || act(&self.stop_pending) || act(&self.busy_ask)
+    }
+
     /// The Models page's Use on another engine's model: [`Self::switch_engine`] with a change that also picks the
     /// model, checked first (as `apply_config` does) so a model that cannot start never turns the running one off.
     pub fn switch_engine_model(&mut self, write: ConfigWrite, engine: &str, model: &str) -> Result<(), String> {

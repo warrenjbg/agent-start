@@ -19,6 +19,7 @@ use agent_start_core::config_store;
 use agent_start_core::download_fmt::{DownloadProgress, fmt_free};
 use agent_start_core::folder_flow::{Answer, FolderFiles, FolderFlow, Job, Tone, fmt_size};
 use agent_start_core::hf_download::{HfError, HfFile, Hub, Kind, RepoListing};
+use agent_start_core::pyjson::PyValue;
 use agent_start_core::model_files::{self, Family, Kind as FileKind, ModelFile, ModelFileError};
 use agent_start_core::ntpath;
 use agent_start_system::hf_download::{self as hf, DownloadOpts};
@@ -97,6 +98,9 @@ pub fn download_dir(cfg: &serde_json::Value) -> String {
     ntpath::join(&ntpath::join(&home, "Downloads"), "llama-models")
 }
 
+/// How often the list of models is read again while the page is shown.
+const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
 enum HfMsg {
     Listed(Result<RepoListing, HfError>),
     Progress(u64, u64),
@@ -107,6 +111,8 @@ enum HfMsg {
     Free(bool, Option<u64>),
     /// models' sizes by row id
     Sizes(Vec<(String, Option<u64>)>),
+    /// an engine's models (picker_ctl::shelf), and whether it is set up
+    Shelf(&'static str, Vec<ShelfRow>, bool),
 }
 
 /// What the window shows (a snapshot taken after each change).
@@ -149,6 +155,10 @@ pub struct ModelsCtl {
     /// sizes the folder views do not know, by row id, and those asked for already
     sizes: HashMap<String, Option<u64>>,
     sized: RefCell<HashSet<String>>,
+    /// each engine's models as last read on a worker; the read under way or last made (its engine, settings, time)
+    shelves: HashMap<&'static str, (Vec<ShelfRow>, bool)>,
+    shelf_busy: Cell<bool>,
+    shelf_read: RefCell<Option<(&'static str, PyValue, Instant)>>,
     /// a model of another engine picked while this one runs: (its row id, the question) waits for an answer
     switch_ask: Option<(String, String)>,
     /// why a pick was refused
@@ -220,6 +230,7 @@ impl ModelsCtl {
         self.flow.refresh();
         self.packs.refresh();
         self.sized.borrow_mut().clear();
+        *self.shelf_read.borrow_mut() = None;
         self.note.clear();
         self.read_free();
     }
@@ -257,6 +268,30 @@ impl ModelsCtl {
             };
             let _ = tx.send(HfMsg::Sizes(want.into_iter().map(|(id, o)| { let n = read(&o); (id, n) }).collect()));
         });
+    }
+
+    /// Read the tab's models on a worker (folders and launchers may sit on a slow drive): at once for another tab or
+    /// changed settings, else again every few seconds. One read at a time; poll() takes it.
+    pub fn want_shelf(&self, cfg: &PyValue) {
+        let engine = self.engine();
+        let fresh = self.shelf_read.borrow().as_ref().is_some_and(|(e, c, at)| {
+            *e == engine && c == cfg && at.elapsed() < SHELF_EVERY
+        });
+        if fresh || self.shelf_busy.get() {
+            return;
+        }
+        *self.shelf_read.borrow_mut() = Some((engine, cfg.clone(), Instant::now()));
+        let (tx, cfg) = (self.hf_tx.clone(), cfg.clone());
+        let spawned = std::thread::Builder::new().name("models-list".into()).spawn(move || {
+            let (rows, ready) = crate::picker_ctl::shelf(&cfg, engine);
+            let _ = tx.send(HfMsg::Shelf(engine, rows, ready));
+        });
+        self.shelf_busy.set(spawned.is_ok());
+    }
+
+    /// The tab's models as last read (None: not read yet), and whether its engine is set up.
+    pub fn shelf(&self) -> Option<&(Vec<ShelfRow>, bool)> {
+        self.shelves.get(self.engine())
     }
 
     pub fn sizes(&self) -> &HashMap<String, Option<u64>> {
@@ -342,11 +377,22 @@ impl ModelsCtl {
         self.dirty.set(true);
     }
 
-    /// Yes: a delete starts here; a switch question hands back the row to switch to.
-    pub fn confirm(&mut self) -> Option<String> {
+    /// A question is open (or its delete runs): nothing else is picked until it is answered.
+    pub fn asking(&self) -> bool {
+        self.switch_ask.is_some() || self.files().is_some_and(|f| f.asked().is_some())
+    }
+
+    /// Yes: a delete starts here, unless a switch is on its way (`switching`: the file may be the model it goes to); a
+    /// switch question hands back the row to switch to.
+    pub fn confirm(&mut self, switching: bool) -> Option<String> {
         if let Some((id, _)) = self.switch_ask.take() {
             self.dirty.set(true);
             return Some(id);
+        }
+        if switching {
+            self.keep();
+            self.refuse("Not deleted: a switch of models is under way. Try again after it.".into());
+            return None;
         }
         if let Some(f) = self.files_mut() {
             f.confirm();
@@ -383,6 +429,7 @@ impl ModelsCtl {
         let favs = models_page::favourites_of(&config_store::load_state(&state_path));
         let (hf_tx, hf_rx) = channel();
         let mut me = ModelsCtl {
+            shelves: HashMap::new(), shelf_busy: Cell::new(false), shelf_read: RefCell::default(),
             tab: 0, packs, pack_answers, cfg_path, state_path, favs, sizes: HashMap::new(), sized: RefCell::default(),
             switch_ask: None, note: String::new(), pack_free: None,
             flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx, listing: None, hf_picked: Vec::new(), batch: Vec::new(),
@@ -567,6 +614,15 @@ impl ModelsCtl {
                     *(if packs { &mut self.pack_free } else { &mut self.free }) = n;
                     self.dirty.set(true);
                 }
+                HfMsg::Shelf(engine, rows, ready) => {
+                    self.shelf_busy.set(false);
+                    let new = (rows, ready);
+                    // drawn again only for a change, or to ask for the tab picked meanwhile
+                    if self.shelves.get(engine) != Some(&new) || engine != self.engine() {
+                        self.dirty.set(true);
+                    }
+                    self.shelves.insert(engine, new);
+                }
                 HfMsg::Sizes(s) => {
                     self.sizes.extend(s);
                     self.dirty.set(true);
@@ -728,7 +784,12 @@ mod tests {
             m.ask_delete(&id);
             let v = m.view();
             assert!(v.asking == id && v.question.contains("B.basalt") && v.deletes, "{}", v.question);
-            assert!(m.holds_exit(), "an update waits for the answer");
+            assert!(m.holds_exit() && m.asking(), "an update waits for the answer");
+            assert_eq!(m.confirm(true), None);
+            assert!(!m.asking() && m.view().message.contains("Not deleted"), "a switch is on its way");
+            assert!(std::path::Path::new(&b).is_file());
+            m.ask_delete(&id);
+            assert!(m.asking());
             m.set_tab(0);
             assert!(m.view().question.is_empty() && m.files().is_none(), "Strata has no files to delete");
             m.set_tab(basalt);
@@ -739,8 +800,10 @@ mod tests {
         // a switch of engines: yes hands the row back, and starts no delete
         m.ask_switch(&id, "Turn it off?".into());
         assert!(!m.view().deletes && m.view().confirm == "Turn off and switch");
-        assert_eq!(m.confirm(), Some(id.clone()));
-        assert_eq!(m.confirm(), None);
+        assert!(m.asking());
+        assert_eq!(m.confirm(false), Some(id.clone()));
+        assert!(!m.asking());
+        assert_eq!(m.confirm(false), None);
         assert!(std::path::Path::new(&b).is_file());
         // favourites are there again after a restart
         m.toggle_favourite(&id);

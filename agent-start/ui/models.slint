@@ -154,6 +154,11 @@ component ModelRow inherits FocusScope {
         if !root.actions { root.choose(); } else if root.item.usable { root.use(); }
     }
     key-pressed(e) => {
+        // a question is open on this row: Escape keeps, every other key waits for its buttons
+        if root.asking {
+            if e.text == Key.Escape { ModelsData.keep(); return accept; }
+            return reject;
+        }
         if !root.actions && (e.text == Key.Return || e.text == " ") { root.choose(); return accept; }
         if root.actions && e.text == Key.Return && root.item.usable { root.use(); return accept; }
         if root.actions && e.text == Key.Delete && root.item.deletable { root.delete(); return accept; }
