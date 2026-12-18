@@ -655,6 +655,8 @@ mod tests {
         let live = s.live.unwrap();
         assert_eq!((live.state.as_deref(), live.decode_tps), (Some("generating"), Some(34.9)));
         assert_eq!(s.context_window, Some(32768));
+        // the context indicator: the larger of the running request (31 + 120) and the recent finished one (3100 + 239)
+        assert_eq!((s.context_tokens, s.context_replies), (Some(3339), Some(239)));
         assert_eq!(s.vram_mb, None, "no GPU memory figures: none shown rather than a guess");
     }
 
