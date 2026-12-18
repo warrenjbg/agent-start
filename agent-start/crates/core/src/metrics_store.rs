@@ -769,7 +769,7 @@ mod tests {
         store.ingest(strata_sample(&doc).as_ref(), None);
         assert_eq!(store.first_token_series(), [0.4, 3.25], "oldest first, the unknown ones left out");
         assert_eq!(store.decode_series().len(), 5);
-        let text: Vec<String> = [0.0, 0.42, 0.996, 3.14, 9.96, 48.2, 59.6, 125.0].map(fmt_wait).into();
+        let text: Vec<String> = [0.0, 0.42, 0.996, 3.12, 9.96, 48.2, 59.6, 125.0].map(fmt_wait).into();
         assert_eq!(text, ["0.00 s", "0.42 s", "1.0 s", "3.1 s", "10 s", "48 s", "1m 00s", "2m 05s"]);
     }
 
