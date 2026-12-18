@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use agent_start_core::folder_flow::{FolderRow, fmt_size};
 use agent_start_core::model_sort::{self, SortBy};
+use agent_start_core::model_menu;
 use agent_start_core::ntpath;
 use agent_start_core::pyjson::PyValue;
 
@@ -43,13 +44,12 @@ pub fn to_state(favs: &[String]) -> PyValue {
     PyValue::List(favs.iter().cloned().map(PyValue::Str).collect())
 }
 
-/// The star clicked: the model becomes a favourite, or stops being one.
-pub fn toggle(favs: &mut Vec<String>, key: &str) {
-    match favs.iter().position(|f| f == key) {
-        Some(i) => {
-            favs.remove(i);
-        }
-        None => favs.push(key.to_string()),
+/// The star clicked: the model becomes a favourite, or stops being one (under each of its names, [`fav_keys`]).
+pub fn toggle(favs: &mut Vec<String>, keys: &[String]) {
+    if favs.iter().any(|f| keys.contains(f)) {
+        favs.retain(|f| !keys.contains(f));
+    } else {
+        favs.extend(keys.first().cloned());
     }
 }
 
@@ -69,6 +69,8 @@ pub struct PageIn<'a> {
     pub sizes: &'a HashMap<String, Option<u64>>,
     pub favs: &'a [String],
     pub sort: SortBy,
+    /// the contexts picked in the open rows and not used yet, by row id
+    pub ctx_picks: &'a HashMap<String, Option<i64>>,
     /// the usage history's speeds: (the name the engine gave its model, tokens per second)
     pub speeds: &'a [(String, f64)],
 }
@@ -90,6 +92,21 @@ pub struct PageRow {
     /// the first row under a heading: the heading, and how many models are under it ("": none above this row)
     pub group: String,
     pub group_note: String,
+    /// the context it starts with ("512K"; "": not chosen here)
+    pub ctx: String,
+    /// the model in use with another context picked: the button that puts it in place ("": nothing to change)
+    pub apply: String,
+}
+
+/// A context size for its button and menu: "512K", "1M"; None: the engine decides.
+pub fn ctx_word(tokens: Option<i64>) -> String {
+    tokens.map_or("Auto".into(), |n| model_menu::context_short(n).trim_end_matches(" context").to_string())
+}
+
+/// Every name a row's star may be kept under: its own file, then the launchers folded into it.
+pub fn fav_keys(engine: &str, id: &str, shelf: Option<&ShelfRow>) -> Vec<String> {
+    let folded = shelf.map_or(&[][..], |s| s.folded.as_slice());
+    std::iter::once(id).chain(folded.iter().map(String::as_str)).map(|i| fav_key(engine, i)).collect()
 }
 
 pub fn rows(p: &PageIn) -> Vec<PageRow> {
@@ -105,7 +122,7 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         let own = file.map_or(name.as_str(), |f| f.name.as_str());
         let facts = model_sort::Facts {
             name: name.clone(),
-            fav: p.favs.contains(&fav_key(p.engine, &id)),
+            fav: fav_keys(p.engine, &id, shelf).iter().any(|k| p.favs.contains(k)),
             size,
             speed: model_sort::speed_of(own, &names, p.speeds),
             bits: quant.as_ref().map(|q| q.0),
@@ -141,9 +158,21 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             String::new()
         };
         let missing = if shelf.is_some_and(|s| s.missing) { "Model files missing" } else { "" };
-        let parts = [state, missing, &size, &fact];
+        // what sets a launcher apart from its twin says more than its file name
+        let note = shelf.map_or("", |s| s.note.as_str());
+        let fact = if !note.is_empty() && shelf.is_some_and(|s| s.detail == fact) { String::new() } else { fact };
+        let parts = [state, missing, &size, &fact, note];
         let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let now = shelf.filter(|s| !s.ctx.is_empty()).map(|s| s.ctx_now);
+        let picked = now.map(|n| p.ctx_picks.get(&id).copied().unwrap_or(n));
+        let apply = match (chosen && p.active && p.enabled && now != picked, p.serving) {
+            (false, _) => "",
+            (true, true) => "Restart",
+            (true, false) => "Save",
+        };
         let row = PageRow {
+            ctx: picked.map(ctx_word).unwrap_or_default(),
+            apply: apply.into(),
             name,
             second,
             hint: shelf.map(|s| s.hint.clone()).unwrap_or_default(),
@@ -212,13 +241,48 @@ mod tests {
 
     fn shelf(path: &str, name: &str, current: bool) -> ShelfRow {
         ShelfRow { id: ntpath::normcase(path), name: name.into(), detail: String::new(),
-                   hint: String::new(), current, size_of: None, missing: false, left: true, drive: "E:".into() }
+                   hint: String::new(), current, size_of: None, missing: false, left: true, drive: "E:".into(),
+                   folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None }
+    }
+
+    fn none_picked() -> &'static HashMap<String, Option<i64>> {
+        static NONE: std::sync::OnceLock<HashMap<String, Option<i64>>> = std::sync::OnceLock::new();
+        NONE.get_or_init(HashMap::new)
+    }
+
+    #[test]
+    fn a_row_with_folded_launchers_and_its_context() {
+        const K: i64 = 1024;
+        let mut sh = [shelf(r"C:\L\run-a.bat", "a", true), shelf(r"C:\L\run-b.bat", "b", false)];
+        for s in &mut sh {
+            s.detail = ntpath::basename(&s.id);
+            (s.ctx, s.ctx_now) = (vec![Some(512 * K), Some(1024 * K)], Some(1024 * K));
+        }
+        sh[0].folded = vec![r"c:\l\run-a-512k.bat".into()];
+        sh[1].note = "repetition penalty 1.07".into();
+        let sizes = HashMap::new();
+        // a star given to a launcher that is folded now still counts, and one click takes it off
+        let mut favs = vec![fav_key("strata", r"C:\L\run-a-512k.bat")];
+        let r = rows(&page("strata", true, &sh, &[], &sizes, &favs));
+        assert!(r[0].fav && !r[1].fav);
+        toggle(&mut favs, &fav_keys("strata", &sh[0].id, Some(&sh[0])));
+        assert!(favs.is_empty());
+        assert_eq!((r[0].second.as_str(), r[1].second.as_str()), ("In use · run-a.bat", "repetition penalty 1.07"));
+        assert_eq!((r[0].ctx.as_str(), r[0].apply.as_str()), ("1M", ""));
+        // another context picked: the model in use is started again with it, any other one just uses it
+        let picks: HashMap<_, _> = sh.iter().map(|s| (s.id.clone(), Some(512 * K))).collect();
+        let p = PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
+        let r = rows(&p);
+        assert_eq!((r[0].ctx.as_str(), r[0].apply.as_str()), ("512K", "Restart"));
+        assert_eq!((r[1].ctx.as_str(), r[1].apply.as_str(), r[1].usable), ("512K", "", true));
+        assert_eq!(rows(&PageIn { serving: false, ..p })[0].apply, "Save");
+        assert_eq!(ctx_word(None), "Auto");
     }
 
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],
                 sizes: &'a HashMap<String, Option<u64>>, favs: &'a [String]) -> PageIn<'a> {
         PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs,
-                 sort: SortBy::Name, speeds: &[] }
+                 sort: SortBy::Name, speeds: &[], ctx_picks: none_picked() }
     }
 
     #[test]
@@ -328,8 +392,8 @@ mod tests {
     fn favourites_are_kept_in_state() {
         let mut f = favourites_of(&loads(r#"{"favourite_models": ["basalt|d:\\m\\a.basalt", 3]}"#).unwrap());
         assert_eq!(f, [r"basalt|d:\m\a.basalt"]);
-        toggle(&mut f, "strata|x");
-        toggle(&mut f, r"basalt|d:\m\a.basalt");
+        toggle(&mut f, &["strata|x".into()]);
+        toggle(&mut f, &[r"basalt|d:\m\a.basalt".into()]);
         assert_eq!(f, ["strata|x"]);
         assert_eq!(to_state(&f), PyValue::List(vec![PyValue::Str("strata|x".into())]));
         assert!(favourites_of(&loads(r#"{"favourite_models": "x"}"#).unwrap()).is_empty());

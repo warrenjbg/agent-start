@@ -148,11 +148,16 @@ pub fn list_launchers(cfg: &PyValue) -> Vec<String> {
 
 /// The context / vision a run config file sets (None when it cannot be read).
 pub fn run_config_tuning(path: &str) -> Option<Tuning> {
+    strata_tuning::tuning_of(run_config(path).as_ref())
+}
+
+/// A Strata run config, read (None: not there, too large, or not one).
+pub fn run_config(path: &str) -> Option<PyValue> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() > launcher_bat::MAX_CONFIG_BYTES {
         return None;
     }
-    strata_tuning::tuning_of(strata_tuning::parse_run_config(&std::fs::read(path).ok()?).as_ref())
+    strata_tuning::parse_run_config(&std::fs::read(path).ok()?)
 }
 
 /// The size on disk of the model a Strata run config starts: its pack folder and .gguf files, each once. None when

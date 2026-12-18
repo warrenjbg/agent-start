@@ -207,6 +207,72 @@ pub fn context_label(tokens: Option<i64>) -> String {
     }
 }
 
+/// What tells two run configs apart once the context is left out: the settings besides "args" that differ, each by
+/// its last name with both values ([`apart`]). None: the engine arguments differ too, or one cannot be read.
+/// "log" (each launcher's own file) and Strata's "args_written" do not count.
+fn differences(a: &PyValue, b: &PyValue) -> Option<Vec<(String, Option<Value>, Option<Value>)>> {
+    tuning_of(Some(a))?.context?;
+    tuning_of(Some(b))?.context?;
+    let flat = |c: &PyValue| {
+        fn walk(name: &str, v: &Value, path: &str, out: &mut std::collections::BTreeMap<String, (String, Value)>) {
+            match v {
+                Value::Object(m) if !m.is_empty() || path.is_empty() => {
+                    m.iter().for_each(|(k, v)| walk(k, v, &format!("{path}\u{0}{k}"), out));
+                }
+                _ => {
+                    out.insert(path.to_string(), (name.to_string(), v.clone()));
+                }
+            }
+        }
+        let mut v = tuned(c, Some(1), None).to_serde();
+        let args = v.as_object_mut().and_then(|m| {
+            m.remove("log");
+            m.remove("args")
+        });
+        let mut out = std::collections::BTreeMap::new();
+        walk("", &v, "", &mut out);
+        (args, out)
+    };
+    let ((args_a, a), (args_b, b)) = (flat(a), flat(b));
+    if args_a != args_b {
+        return None;
+    }
+    let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    Some(keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).map(|k| {
+        let name = a.get(k).or(b.get(k)).map(|x| x.0.clone()).unwrap_or_default();
+        (name, a.get(k).map(|x| x.1.clone()), b.get(k).map(|x| x.1.clone()))
+    }).collect())
+}
+
+/// Two run configs start the very same thing but for `--max-context` (both name one): the context choice of either
+/// does what the other launcher does.
+pub fn same_but_context(a: &PyValue, b: &PyValue) -> bool {
+    differences(a, b).is_some_and(|d| d.is_empty())
+}
+
+/// What `mine` has that its twin `other` has not, for the list: "repetition penalty 1.07", or "no repetition
+/// penalty". Numbers and switches only, two at most; "" when there is more, or nothing that may be shown (a setting
+/// that could hold a secret is never shown).
+pub fn apart(mine: &PyValue, other: &PyValue) -> String {
+    let Some(d) = differences(mine, other).filter(|d| (1..=2).contains(&d.len())) else { return String::new() };
+    let words: Option<Vec<String>> = d
+        .into_iter()
+        .map(|(name, mine, other)| {
+            let low = name.to_lowercase();
+            if ["key", "token", "secret", "pass", "auth"].iter().any(|s| low.contains(s)) {
+                return None;
+            }
+            let name = low.replace(['_', '-'], " ");
+            match (mine, other) {
+                (Some(v @ (Value::Number(_) | Value::Bool(_))), _) => Some(format!("{name} {v}")),
+                (None, Some(_)) => Some(format!("no {name}")),
+                _ => None,
+            }
+        })
+        .collect();
+    words.map(|w| w.join(" · ")).unwrap_or_default()
+}
+
 /// The model files a run config names: its `--pack` folder(s) and every .gguf in its args, each once, absolute paths
 /// only. The first part of a split .gguf (`-00001-of-0000N`) stands for all N; a later part named by itself is just
 /// that part (its launcher starts from another file). What several launchers share is named by each of them.
@@ -285,6 +351,31 @@ mod tests {
             Some(PyValue::List(a)) => a.iter().map(py_str).collect(),
             _ => vec![],
         }
+    }
+
+    #[test]
+    fn launchers_that_differ_only_in_context() {
+        let run = |ctx: &str, more: &str| crate::pyjson::loads(&format!(
+            r#"{{"args": ["--pack", "P", "--max-context", "{ctx}", "--spec", "2"],
+                "log": "{ctx}.log"{more}}}"#
+        )).unwrap();
+        let a = run("1048576", "");
+        assert!(same_but_context(&a, &run("524288", "")), "the context and the log file's name");
+        assert_eq!(apart(&a, &run("524288", "")), "");
+        // any other setting keeps them apart, and says which
+        let b = run("1048576", r#", "sampling": {"repetition_penalty": 1.07, "top_k": 20}"#);
+        let c = run("524288", r#", "sampling": {"top_k": 20}"#);
+        assert!(!same_but_context(&b, &c));
+        assert_eq!((apart(&b, &c), apart(&c, &b)),
+                   ("repetition penalty 1.07".to_string(), "no repetition penalty".to_string()));
+        // another engine argument, no context of its own, or not a run config
+        let d = crate::pyjson::loads(r#"{"args": ["--pack", "P", "--max-context", "524288", "--spec", "3"]}"#).unwrap();
+        assert!(!same_but_context(&a, &d) && apart(&a, &d).is_empty());
+        let e = crate::pyjson::loads(r#"{"args": ["--pack", "P", "--spec", "2"], "log": "e.log"}"#).unwrap();
+        assert!(!same_but_context(&a, &e) && !same_but_context(&e, &e));
+        // a secret is neither shown nor named, and still keeps them apart
+        let f = run("524288", r#", "api_key": "hunter2""#);
+        assert!(!same_but_context(&a, &f) && apart(&f, &a).is_empty() && apart(&a, &f).is_empty());
     }
 
     #[test]

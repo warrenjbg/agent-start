@@ -482,7 +482,8 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
         Err(e) => return c.borrow_mut().refuse(format!("Settings unreadable: {e:?}")),
     };
     // the list as it is now: a row that is gone, or in use already, is ignored
-    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, id) else { return };
+    let ctx = c.borrow().ctx_picks().get(id).copied();
+    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, id, ctx) else { return };
     let res = if agent_start_core::engines::backend_of(&cfg.to_serde()) == engine {
         ctl.borrow_mut().apply_config(write, label)
     } else {
@@ -494,8 +495,9 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
         }
         ctl.borrow_mut().switch_engine_model(write, name, &label)
     };
-    if let Err(e) = res {
-        c.borrow_mut().refuse(e);
+    match res {
+        Ok(()) => c.borrow_mut().context_used(id),
+        Err(e) => c.borrow_mut().refuse(e),
     }
 }
 
@@ -550,6 +552,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         sizes: c.sizes(),
         favs: c.favourites(),
         sort: c.sort(),
+        ctx_picks: c.ctx_picks(),
         speeds: &speeds,
     });
     if w.get_sorts().row_count() != SortBy::ALL.len() {
@@ -576,7 +579,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         });
     } else {
         w.set_title("Launchers".into());
-        w.set_facts(format!("{n} launcher{plural}").into());
+        w.set_facts(format!("{n} model{plural}").into());
         w.set_hint(if read.is_none() { "Reading the launchers…" } else {
             "No launchers found · choose one in Settings › Engine"
         }.into());
@@ -594,6 +597,8 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
             kept: r.kept.into(),
             group: r.group.into(),
             group_note: r.group_note.into(),
+            ctx: r.ctx.into(),
+            apply: r.apply.into(),
             fav: r.fav,
             hint: r.hint.into(),
             ..FileRow::default()
@@ -602,6 +607,12 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     if let Some(new) = set_rows_in_place(w.get_rows(), rows) {
         w.set_rows(new);
     }
+    let (ctxs, at) = c.context_menu();
+    let ctxs: Vec<SharedString> = ctxs.into_iter().map(|n| models_page::ctx_word(n).into()).collect();
+    if !w.get_ctxs().iter().eq(ctxs.iter().cloned()) {
+        w.set_ctxs(ModelRc::new(VecModel::from(ctxs)));
+    }
+    w.set_ctx_at(at as i32);
     w.set_asking(v.asking.into());
     w.set_question(v.question.into());
     w.set_confirm_label(v.confirm.into());
@@ -703,6 +714,8 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     on!(on_pick_tab, |m, i: i32| m.set_tab(i.max(0) as usize));
     on!(on_delete, |m, id: SharedString| m.ask_delete(&id));
     on!(on_pick_sort, |m, i: i32| m.set_sort(SortBy::ALL.get(i as usize).copied().unwrap_or_default()));
+    on!(on_open_context, |m, id: SharedString| m.open_context(&id));
+    on!(on_pick_context, |m, i: i32| m.pick_context(i.max(0) as usize));
     on!(on_open_folder, |m, id: SharedString| m.open_folder(&id));
     on!(on_star, |m, id: SharedString| m.toggle_favourite(&id));
     on!(on_keep, |m| m.keep());

@@ -22,6 +22,8 @@ export struct FileRow {
     deletable: bool,    // the list: the folder view takes a delete question about it now
     fav: bool,          // the list: a favourite (listed first, its star always shown)
     kept: string,       // the list: why it has no delete (empty: nothing to say)
+    ctx: string,        // the list: the context it starts with ("512K"; empty: not chosen here)
+    apply: string,      // the model in use with another context picked: "Restart" / "Save" (empty: nothing to do)
     group: string,      // the list: the heading above this row (empty: none), and how many models are under it
     group-note: string,
     hint: string,       // muted beside the name: what tells two launchers of one model apart ("512K context")
@@ -55,6 +57,11 @@ export global ModelsData {
     callback delete(string);
     callback star(string);
     callback open-folder(string);
+    // a row's context menu: it opens (its choices are filled in), and a choice of it
+    in-out property <[string]> ctxs;
+    in-out property <int> ctx-at;
+    callback open-context(string);
+    callback pick-context(int);
     callback keep();
     callback confirm();
     callback refresh();
@@ -141,28 +148,43 @@ component IconButton inherits Rectangle {
     }
 }
 
-// The list's order: a button that names it and opens a menu of the others (the picked one ticked). With the keyboard's
-// focus Enter opens the menu (there Up and Down move, Enter picks, Esc closes); closed, Up and Down change the order.
-component SortMenu inherits FocusScope {
+// A choice as a button that names it and opens a menu of the others (the picked one ticked). With the keyboard's focus
+// Enter opens the menu (there Up and Down move, Enter picks, Esc closes).
+component PickMenu inherits FocusScope {
+    in property <string> label;
+    in property <string> value;          // the choice that counts now, on the button
+    in property <[string]> names;
+    in property <[string]> notes;        // beside each name, muted (empty: none)
+    in property <int> at;                // the ticked one
+    in property <length> menu-width: 216px;
+    in property <brush> fill: Theme.neutral-fill;
+    in property <bool> quick: true;      // closed, Up and Down change the choice
+    out property <bool> open: menu.is-open;
+    callback opening();                  // right before it opens: the names may be filled in here
+    callback picked(int);
+    function open-menu() {
+        root.opening();
+        menu.show();
+    }
     width: face.preferred-width;
     height: 30px;
     focus-on-click: false;
     accessible-role: combobox;
-    accessible-label: "Sort by";
-    accessible-value: ModelsData.sorts[ModelsData.sort];
-    accessible-action-default => { menu.show(); }
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-action-default => { root.open-menu(); }
     key-pressed(e) => {
-        if e.text == Key.Return || e.text == " " { menu.show(); return accept; }
-        if e.text == Key.DownArrow && ModelsData.sort + 1 < ModelsData.sorts.length {
-            ModelsData.pick-sort(ModelsData.sort + 1);
+        if e.text == Key.Return || e.text == " " { root.open-menu(); return accept; }
+        if root.quick && e.text == Key.DownArrow && root.at + 1 < root.names.length {
+            root.picked(root.at + 1);
             return accept;
         }
-        if e.text == Key.UpArrow && ModelsData.sort > 0 { ModelsData.pick-sort(ModelsData.sort - 1); return accept; }
+        if root.quick && e.text == Key.UpArrow && root.at > 0 { root.picked(root.at - 1); return accept; }
         return reject;
     }
     Rectangle {
         border-radius: Theme.radius-button;
-        background: Theme.neutral-fill;
+        background: root.fill;
         border-width: root.has-focus ? 1px : 0px;
         border-color: Theme.accent;
         Rectangle {
@@ -176,13 +198,13 @@ component SortMenu inherits FocusScope {
         padding-right: 10px;
         spacing: 6px;
         Text {
-            text: "Sort by";
+            text: root.label;
             color: Theme.muted;
             font-size: Theme.fs-body;
             vertical-alignment: center;
         }
         Text {
-            text: ModelsData.sorts[ModelsData.sort];
+            text: root.value;
             color: Theme.text;
             font-size: Theme.fs-body;
             font-weight: 600;
@@ -198,20 +220,20 @@ component SortMenu inherits FocusScope {
     }
     open-ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { menu.show(); }
+        clicked => { root.open-menu(); }
     }
     menu := PopupWindow {
         y: root.height + 4px;
-        width: 216px;
-        height: ModelsData.sorts.length * 32px + 8px;
+        width: root.menu-width;
+        height: root.names.length * 32px + 8px;
         keys := FocusScope {
-            property <int> at: ModelsData.sort;
+            property <int> at: root.at;
             init => { self.focus(); }
             key-pressed(e) => {
-                if e.text == Key.DownArrow { keys.at = min(keys.at + 1, ModelsData.sorts.length - 1); return accept; }
+                if e.text == Key.DownArrow { keys.at = min(keys.at + 1, root.names.length - 1); return accept; }
                 if e.text == Key.UpArrow { keys.at = max(keys.at - 1, 0); return accept; }
                 if e.text == Key.Return || e.text == " " {
-                    ModelsData.pick-sort(keys.at);
+                    root.picked(keys.at);
                     menu.close();
                     return accept;
                 }
@@ -225,20 +247,20 @@ component SortMenu inherits FocusScope {
             border-color: Theme.border;
             VerticalLayout {
                 padding: 4px;
-                for name[i] in ModelsData.sorts: Rectangle {
+                for name[i] in root.names: Rectangle {
                     height: 32px;
                     border-radius: 6px;
                     background: it.pressed ? Theme.press : it.has-hover || keys.at == i ? Theme.hover : transparent;
                     accessible-role: button;
-                    accessible-label: "Sort by " + name + ", " + ModelsData.sort-notes[i];
-                    accessible-action-default => { ModelsData.pick-sort(i); menu.close(); }
+                    accessible-label: root.label + " " + name + (i < root.notes.length ? ", " + root.notes[i] : "");
+                    accessible-action-default => { root.picked(i); menu.close(); }
                     HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 10px;
                         spacing: 8px;
                         Text {
                             width: 14px;
-                            text: ModelsData.sort == i ? Theme.i-check : "";
+                            text: root.at == i ? Theme.i-check : "";
                             font-family: Theme.icon-font;
                             font-size: 12px;
                             color: Theme.accent;
@@ -248,11 +270,11 @@ component SortMenu inherits FocusScope {
                             text: name;
                             color: Theme.text;
                             font-size: Theme.fs-body;
-                            font-weight: ModelsData.sort == i ? 600 : 400;
+                            font-weight: root.at == i ? 600 : 400;
                             vertical-alignment: center;
                         }
                         Text {
-                            text: ModelsData.sort-notes[i];
+                            text: i < root.notes.length ? root.notes[i] : "";
                             color: Theme.muted;
                             font-size: Theme.fs-label;
                             horizontal-stretch: 1;
@@ -262,7 +284,7 @@ component SortMenu inherits FocusScope {
                     }
                     it := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { ModelsData.pick-sort(i); menu.close(); }
+                        clicked => { root.picked(i); menu.close(); }
                     }
                 }
             }
@@ -285,7 +307,8 @@ component ModelRow inherits FocusScope {
     callback star();
     callback open-folder();
     property <bool> asking: root.actions && root.item.id == ModelsData.asking && ModelsData.question != "";
-    property <bool> show: root.actions && !root.asking && (rt.has-hover || root.has-focus);
+    property <bool> menu-open;        // its context menu: the strip stays open under it
+    property <bool> show: root.actions && !root.asking && (rt.has-hover || root.has-focus || root.menu-open);
     height: lay.preferred-height;
     focus-on-click: false;
     focus-on-tab-navigation: root.actions || root.item.selectable;
@@ -306,7 +329,10 @@ component ModelRow inherits FocusScope {
             return reject;
         }
         if !root.actions && (e.text == Key.Return || e.text == " ") { root.choose(); return accept; }
-        if root.actions && e.text == Key.Return && root.item.usable { root.use(); return accept; }
+        if root.actions && e.text == Key.Return && (root.item.usable || root.item.apply != "") {
+            root.use();
+            return accept;
+        }
         if root.actions && e.text == Key.Delete && root.item.deletable { root.delete(); return accept; }
         if root.actions && (e.text == "o" || e.text == "O") { root.open-folder(); return accept; }
         if root.actions && (e.text == "f" || e.text == "F") { root.star(); return accept; }
@@ -439,6 +465,12 @@ component ModelRow inherits FocusScope {
                             label: "Use";
                             clicked => { root.use(); }
                         }
+                        if root.item.apply != "": Button {
+                            kind: 0;
+                            h: 28px;
+                            label: root.item.apply;
+                            clicked => { root.use(); }
+                        }
                         Button {
                             kind: 1;
                             h: 28px;
@@ -461,6 +493,21 @@ component ModelRow inherits FocusScope {
                             clicked => { root.delete(); }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                    }
+                    if root.item.ctx != "": HorizontalLayout {
+                        alignment: start;
+                        ctx := PickMenu {
+                            label: "Context";
+                            value: root.item.ctx;
+                            names: ModelsData.ctxs;
+                            at: ModelsData.ctx-at;
+                            menu-width: 136px;
+                            fill: root.item.current ? Theme.surface : Theme.neutral-fill; // seen on the raised row
+                            quick: false;
+                            opening => { ModelsData.open-context(root.item.id); }
+                            picked(i) => { ModelsData.pick-context(i); }
+                            changed open => { root.menu-open = self.open; }
+                        }
                     }
                     if root.item.kept != "": Text {
                         width: parent.width;
@@ -567,7 +614,14 @@ export component ModelsView inherits Rectangle {
             }
             if ModelsData.rows.length > 1: HorizontalLayout {
                 alignment: start;
-                SortMenu { }
+                PickMenu {
+                    label: "Sort by";
+                    value: ModelsData.sorts[ModelsData.sort];
+                    names: ModelsData.sorts;
+                    notes: ModelsData.sort-notes;
+                    at: ModelsData.sort;
+                    picked(i) => { ModelsData.pick-sort(i); }
+                }
             }
             if ModelsData.rows.length == 0: Text {
                 text: ModelsData.hint;
@@ -578,28 +632,37 @@ export component ModelsView inherits Rectangle {
             VerticalLayout {
                 spacing: 0px;
                 for row[i] in ModelsData.rows: VerticalLayout {
-                    // what the models under it share ("E: drive"), and how many they are; a line under it
+                    // what the models under it share ("E: drive"), and how many they are: a filled band across the
+                    // list, so it never reads as one more of the thin lines between rows
                     if row.group != "": VerticalLayout {
-                        padding-top: i == 0 ? 2px : 18px;
-                        padding-bottom: 2px;
-                        spacing: 6px;
-                        HorizontalLayout {
-                            Text {
-                                text: row.group;
-                                color: Theme.text;
-                                font-size: Theme.fs-name;
-                                font-weight: 600;
-                                horizontal-stretch: 1;
-                                accessible-role: text;
+                        padding-top: i == 0 ? 2px : 20px;
+                        padding-bottom: 8px;
+                        Rectangle {
+                            height: 32px;
+                            Rectangle {
+                                x: -8px;
+                                width: parent.width + 16px;
+                                border-radius: Theme.radius-button;
+                                background: Theme.neutral-fill;
                             }
-                            Text {
-                                text: row.group-note;
-                                color: Theme.muted;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
+                            HorizontalLayout {
+                                Text {
+                                    text: row.group;
+                                    color: Theme.text;
+                                    font-size: Theme.fs-name;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    accessible-role: text;
+                                }
+                                Text {
+                                    text: row.group-note;
+                                    color: Theme.text-2;
+                                    font-size: Theme.fs-label;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
-                        Rectangle { height: 1px; background: Theme.border; }
                     }
                     ModelRow {
                         item: row;

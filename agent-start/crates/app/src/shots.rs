@@ -206,7 +206,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         name: n.into(), size: s.into(), note: if note == "in use" { "" } else { note }.into(), selectable: sel,
         chosen: ch, usable: sel && note.is_empty() && !n.starts_with("mmproj"), current: note == "in use",
         deletable: sel && note.is_empty(), fav: false, hint: "".into(), kept: "".into(),
-        group: "".into(), group_note: "".into(),
+        group: "".into(), group_note: "".into(), ctx: "".into(), apply: "".into(),
     };
     let tab = |i: i32| {
         w.set_engines(strs(&["Strata", "llama.cpp", "Basalt"]));
@@ -282,7 +282,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_page(0);
     tab(0);
     w.set_title("Launchers".into());
-    w.set_facts("4 launchers".into());
+    w.set_facts("4 models".into());
     // two launchers of one model, told apart by their run configs' context
     let q = "qwen4-35b-a3b-ud-q4_k_xl";
     let no_delete = |r: FileRow| FileRow { deletable: false, ..r };
@@ -324,8 +324,27 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.on_pick_sort(move |i| p.set(i));
     menu_keys(win, &ui, (60.0, 118.0));
     assert_eq!(picked.get(), 2, "the open sort menu takes the keys");
-    w.set_rows(ModelRc::new(VecModel::from(off)));
+    // a row's context: the one in use with another one picked, then its menu
     w.set_sort(0);
+    w.set_rows(ModelRc::new(VecModel::from(vec![
+        FileRow { ctx: "512K".into(), apply: "Restart".into(), current: true, usable: false, deletable: false,
+                  kept: "In use now, so it can't be deleted.".into(),
+                  ..twin("In use · 34.0 GB · run-qwen4-35b.bat", "", "1M context") },
+        FileRow { ctx: "1M".into(), ..twin("59.8 GB · repetition penalty 1.07", "", "1M context") },
+        FileRow { ctx: "512K".into(), ..twin("59.8 GB · no repetition penalty", "", "512K context") },
+    ])));
+    w.set_ctxs(strs(&["32K", "64K", "128K", "256K", "512K", "1M"]));
+    w.set_ctx_at(5);
+    hover_shot(win, &ui, (150.0, 160.0), &dir.join(format!("models-context-restart-{t}.bmp")));
+    hover_shot(win, &ui, (150.0, ROW2_Y + 10.0), &dir.join(format!("models-context-{t}.bmp")));
+    // its menu open (the row's choices asked for first; the strip stays open under it), then from the keys
+    let (asked, picked) = (Rc::new(std::cell::RefCell::new(String::new())), Rc::new(std::cell::Cell::new(-1)));
+    let (a, p) = (asked.clone(), picked.clone());
+    w.on_open_context(move |id| *a.borrow_mut() = id.to_string());
+    w.on_pick_context(move |i| p.set(i));
+    context_menu(win, &ui, &dir.join(format!("models-context-menu-{t}.bmp")));
+    assert_eq!((asked.borrow().as_str(), picked.get()), ("59.8 GB · repetition penalty 1.07", 4));
+    w.set_rows(ModelRc::new(VecModel::from(off)));
     // delete on a Strata launcher: every file, and the other launcher that stops working
     let file = |n: &str, gib: u64| agent_start_core::model_files::ModelFile {
         path: format!(r"C:\Users\someone\Downloads\Strata-main\Strata-data\models\swift-IQ3_XXS\{n}"),
@@ -433,6 +452,33 @@ fn hover_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), p
     frame(win, w, h, path);
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
+    ui.hide().unwrap();
+}
+
+/// The second row pointed at, its Context menu clicked open and drawn; then Up and Enter.
+fn context_menu(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, path: &std::path::Path) {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let (w, h) = (330u32, 900u32);
+    win.set_size(slint::PhysicalSize::new(w, h));
+    ui.show().unwrap();
+    let to = |x: f32, y: f32| {
+        win.dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+        slint::platform::update_timers_and_animations();
+    };
+    to(150.0, ROW2_Y + 10.0);
+    frame(win, w, h, path);
+    to(60.0, 292.0);
+    let position = slint::LogicalPosition::new(60.0, 292.0);
+    win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    to(250.0, 600.0); // away from the row: the open menu alone keeps its strip
+    frame(win, w, h, path);
+    for k in [Key::UpArrow, Key::Return] {
+        win.dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+        win.dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+        slint::platform::update_timers_and_animations();
+    }
+    win.dispatch_event(WindowEvent::PointerExited);
     ui.hide().unwrap();
 }
 

@@ -28,10 +28,23 @@ pub const ENGINES: [(&str, &str); 3] = [("strata", "Strata"), ("llama_cpp", "lla
 
 enum Pick {
     /// `found`: a launcher the whole-PC search found by itself (nobody picked it): vetted again before it is used
-    Strata { info: Box<LauncherInfo>, file: Option<Tuning>, controls: Option<Controls>, found: bool },
+    Strata { info: Box<LauncherInfo>, file: Option<Tuning>, controls: Option<Controls>, found: bool, twins: Twins },
     Llama { launch: LlamaLaunch },
     /// Basalt: basalt.exe and its whole argument list for this pack (the flags Settings set are kept)
     Basalt { program: String, args: Vec<String> },
+}
+
+/// The other launchers of a Strata row: those that differ only in their context are one row with it (its context
+/// choice does what each of them does).
+#[derive(Default)]
+struct Twins {
+    /// the launchers folded into this row (normcased paths)
+    folded: Vec<String>,
+    /// the one of them every choice is kept for, when it is not the row's own (the row is the launcher in use then):
+    /// a context picked here is still there once another model was used
+    main: Option<Box<(LauncherInfo, Option<Tuning>)>>,
+    /// what sets this launcher apart from another one of its model ("repetition penalty 1.07")
+    note: String,
 }
 
 struct Row {
@@ -296,9 +309,13 @@ impl PickerCtl {
         let listed: Vec<String> = self
             .rows
             .iter()
-            .filter_map(|r| match &r.pick {
-                Pick::Strata { info, .. } => Some(ntpath::normcase(&info.bat_path)),
-                Pick::Llama { .. } | Pick::Basalt { .. } => None,
+            .flat_map(|r| match &r.pick {
+                Pick::Strata { info, twins, .. } => {
+                    let mut v = twins.folded.clone();
+                    v.push(ntpath::normcase(&info.bat_path));
+                    v
+                }
+                Pick::Llama { .. } | Pick::Basalt { .. } => Vec::new(),
             })
             .collect();
         let json = self.cfg.to_serde();
@@ -312,7 +329,8 @@ impl PickerCtl {
             let label = format!("{}  ·  {}  · found in {}", info.model_name, info.file_name(),
                                 ntpath::basename(&info.strata_dir));
             self.rows.push(Row { label, current: false,
-                                 pick: Pick::Strata { info: Box::new(info), file, controls, found: true } });
+                                 pick: Pick::Strata { info: Box::new(info), file, controls, found: true,
+                                                       twins: Twins::default() } });
             added += 1;
         }
         // a found row is never chosen for the user: nothing is used until they click it (and then Use this model)
@@ -708,9 +726,15 @@ impl PickerCtl {
         let row = &self.rows[self.chosen?];
         let ctx = self.ctx.get(self.ctx_index).and_then(|(_, n)| *n);
         let (write, same): (ConfigWrite, bool) = match &row.pick {
-            Pick::Strata { info: base, file, controls, .. } => {
-                let (info, file, tuned) = (base.clone(), *file, controls.is_some());
+            Pick::Strata { info: base, file, controls, twins, .. } => {
                 let vis = self.vision_on;
+                let changed = controls.as_ref().is_some_and(|c| c.context != ctx || c.vision != vis);
+                let (info, file) = match &twins.main {
+                    Some(m) if changed => (Box::new(m.0.clone()), m.1),
+                    _ => (base.clone(), *file),
+                };
+                let tuned = controls.is_some();
+                let target = info.clone();
                 let write: ConfigWrite = Arc::new(move |c: &mut PyValue| {
                     model_menu::apply_strata(c, &info, tuned.then_some((file.as_ref(), ctx, Some(vis))))
                 });
@@ -718,8 +742,8 @@ impl PickerCtl {
                 let mut trial = self.cfg.clone();
                 write(&mut trial);
                 let (now, after) = (self.cfg.to_serde(), trial.to_serde());
-                let path = base.config_path.as_deref();
-                let same = now.as_object().is_some_and(|m| launcher_bat::same_launch(m, base))
+                let path = target.config_path.as_deref();
+                let same = now.as_object().is_some_and(|m| launcher_bat::same_launch(m, &target))
                     && strata_tuning::stored(&now, path) == strata_tuning::stored(&after, path);
                 (write, same)
             }
@@ -805,6 +829,12 @@ pub struct ShelfRow {
     pub left: bool,
     /// the drive its model files are on ("E:"; "": unknown)
     pub drive: String,
+    /// Strata: the launchers folded into this row, and what sets it apart from a launcher that is not
+    pub folded: Vec<String>,
+    pub note: String,
+    /// the contexts to choose from (None: the engine decides; empty: not chosen here), and the one it starts with
+    pub ctx: Vec<Option<i64>>,
+    pub ctx_now: Option<i64>,
 }
 
 /// config.json as it would be with `engine` in use: that engine's parked launch settings come back
@@ -867,22 +897,53 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                 None => None,
             };
             let drive = drive.map(|p| agent_start_core::model_sort::drive(&p)).unwrap_or_default();
-            Some(ShelfRow { id, name, detail, hint, current: r.current, size_of, missing, left, drive })
+            let (mut folded, mut note, mut ctx, mut ctx_now) = (Vec::new(), String::new(), Vec::new(), None);
+            let mut hint = hint;
+            match &r.pick {
+                Pick::Strata { controls, twins, .. } => {
+                    (folded, note) = (twins.folded.clone(), twins.note.clone());
+                    if let Some(c) = controls {
+                        ctx = c.context_choices.iter().map(|(_, n)| Some(*n)).collect();
+                        ctx_now = c.context;
+                        hint = c.context.map(model_menu::context_short).unwrap_or(hint);
+                    }
+                }
+                Pick::Llama { launch } => {
+                    ctx = llama_models::CONTEXT_CHOICES.iter().map(|(_, n)| *n).collect();
+                    ctx_now = llama_models::context_of(&launch.args);
+                    if !ctx.contains(&ctx_now) {
+                        ctx.push(ctx_now);
+                        ctx.sort();
+                    }
+                }
+                Pick::Basalt { .. } => {} // set in Settings, for every pack
+            }
+            Some(ShelfRow { id, name, detail, hint, current: r.current, size_of, missing, left, drive, folded, note,
+                            ctx, ctx_now })
         })
         .collect()
 }
 
 /// The config change that starts the model `id` of `engine`'s shelf, and its name: the picker's own write, after
-/// the engine switch when another engine is in use. None when the model is no longer listed or already in use.
-pub fn shelf_write(cfg: &PyValue, engine: &str, id: &str) -> Option<(ConfigWrite, String)> {
-    shelf_write_from(cfg, engine, id, &|c| list_rows(c))
+/// the engine switch when another engine is in use. `ctx`: the context picked for it (None: as it is set). None when
+/// the model is no longer listed, has no such context, or is already in use just so.
+pub fn shelf_write(cfg: &PyValue, engine: &str, id: &str, ctx: Option<Option<i64>>) -> Option<(ConfigWrite, String)> {
+    shelf_write_from(cfg, engine, id, ctx, &|c| list_rows(c))
 }
 
-fn shelf_write_from(cfg: &PyValue, engine: &str, id: &str, rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>))
-    -> Option<(ConfigWrite, String)> {
+fn shelf_write_from(cfg: &PyValue, engine: &str, id: &str, ctx: Option<Option<i64>>,
+                    rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>)) -> Option<(ConfigWrite, String)> {
     let mut p = PickerCtl::from_cfg(cfg_for(cfg, engine), rows_of);
-    let i = p.rows.iter().position(|r| shelf_id(&r.pick).is_some_and(|(x, ..)| x == id) && !files_gone(r))?;
+    let is = |r: &Row| {
+        shelf_id(&r.pick).is_some_and(|(x, ..)| x == id)
+            || matches!(&r.pick, Pick::Strata { twins, .. } if twins.folded.iter().any(|f| f == id))
+    };
+    let i = p.rows.iter().position(|r| is(r) && !files_gone(r))?;
     p.choose(i);
+    if let Some(want) = ctx {
+        let fit = p.fit_entry; // an entry without tokens of its own
+        p.ctx_index = p.ctx.iter().enumerate().position(|(i, (_, n))| Some(i) != fit && *n == want)?;
+    }
     if backend_of(&cfg.to_serde()) == engine {
         return p.write();
     }
@@ -1049,16 +1110,71 @@ fn all_rows(cfg: &PyValue) -> (String, Vec<Row>) {
         .into_iter()
         .filter_map(|(label, path)| {
             let info = infos.iter().find(|(p, _)| *p == path)?.1.clone();
-            let file = info.config_path.as_deref().and_then(launchers::run_config_tuning);
-            let controls = model_menu::strata_controls(&json, info.config_path.as_deref(), file.as_ref());
-            let current = label.ends_with('✓');
-            Some(Row { label, current, pick: Pick::Strata { info: Box::new(info), file, controls, found: false } })
+            let run = info.config_path.as_deref().and_then(launchers::run_config);
+            Some((label, info, run))
         })
         .collect();
+    let rows = strata_rows(&json, rows);
     let folders = model_menu::strata_folders(cfg);
     let each = if folders.len() > 1 { 16 } else { 22 };
     let folders = folders.iter().map(|f| agent_start_core::ui_text::mid_path(f, each)).collect::<Vec<_>>().join(" · ");
     (if folders.is_empty() { String::new() } else { format!("Launchers in {folders}") }, rows)
+}
+
+/// Two launchers that run the same program the same way, but for the run config they name.
+fn same_program(a: &LauncherInfo, b: &LauncherInfo) -> bool {
+    let argv = |i: &LauncherInfo| -> Vec<String> {
+        let cfg = i.config_path.as_deref().map(ntpath::normcase).unwrap_or_default();
+        i.argv.iter().map(|a| if ntpath::normcase(a) == cfg { String::new() } else { a.clone() }).collect()
+    };
+    (&a.model_name, &a.cwd, &a.strata_dir, a.port, &a.host) == (&b.model_name, &b.cwd, &b.strata_dir, b.port, &b.host)
+        && argv(a) == argv(b)
+}
+
+/// Strata's rows from its launchers (label, launcher, run config). Launchers that differ only in their context are
+/// one row: the one in use, else the one with the largest context; its context choices include every one of theirs.
+fn strata_rows(json: &serde_json::Value, read: Vec<(String, LauncherInfo, Option<PyValue>)>) -> Vec<Row> {
+    let twin = |i: usize, j: usize| {
+        let (a, b) = (&read[i], &read[j]);
+        same_program(&a.1, &b.1)
+            && a.2.as_ref().zip(b.2.as_ref()).is_some_and(|(x, y)| strata_tuning::same_but_context(x, y))
+    };
+    let tuning: Vec<Option<Tuning>> = read.iter().map(|r| strata_tuning::tuning_of(r.2.as_ref())).collect();
+    let context = |i: usize| tuning[i].and_then(|t| t.context);
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in 0..read.len() {
+        match groups.iter_mut().find(|g| twin(g[0], i)) {
+            Some(g) => g.push(i),
+            None => groups.push(vec![i]),
+        }
+    }
+    groups
+        .iter()
+        .map(|g| {
+            let main = g.iter().copied().reduce(|a, b| if context(b) > context(a) { b } else { a }).unwrap_or(g[0]);
+            let row = g.iter().copied().find(|i| read[*i].0.ends_with('✓')).unwrap_or(main);
+            let (label, info, run) = &read[row];
+            let file = tuning[row];
+            let mut controls = model_menu::strata_controls(json, info.config_path.as_deref(), file.as_ref());
+            if let Some(c) = &mut controls {
+                for n in g.iter().filter_map(|i| context(*i)) {
+                    if !c.context_choices.iter().any(|(_, x)| *x == n) {
+                        c.context_choices.push((strata_tuning::context_label(Some(n)), n));
+                    }
+                }
+                c.context_choices.sort_by_key(|c| c.1);
+            }
+            let other = groups.iter().find(|o| *o != g && read[o[0]].1.model_name == info.model_name);
+            let note = run.as_ref().zip(other.and_then(|o| read[o[0]].2.as_ref()));
+            let twins = Twins {
+                folded: g.iter().filter(|i| **i != row).map(|i| ntpath::normcase(&read[*i].1.bat_path)).collect(),
+                main: (main != row).then(|| Box::new((read[main].1.clone(), tuning[main]))),
+                note: note.map(|(a, b)| strata_tuning::apart(a, b)).unwrap_or_default(),
+            };
+            Row { label: label.clone(), current: label.ends_with('✓'),
+                  pick: Pick::Strata { info: Box::new(info.clone()), file, controls, found: false, twins } }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1171,7 +1287,7 @@ mod tests {
         };
         let (a, b) = (r"d:\m\a.basalt", r"d:\m\b.basalt");
         // another pack
-        let (write, name) = shelf_write_from(&llama, "basalt", b, &packs).expect("a change");
+        let (write, name) = shelf_write_from(&llama, "basalt", b, None, &packs).expect("a change");
         assert_eq!(name, "B");
         let mut c = llama.clone();
         write(&mut c);
@@ -1179,18 +1295,18 @@ mod tests {
         assert_eq!(bl::pack_of(&bl::configured_args(&c)).as_deref(), Some(r"D:\m\B.basalt"));
         assert_eq!(bl::configured_args(&c)[2..], basalt[2..], "the flags Settings set are kept");
         // the pack it was parked with: the engine switch alone
-        let (write, _) = shelf_write_from(&llama, "basalt", a, &packs).expect("the engine changes");
+        let (write, _) = shelf_write_from(&llama, "basalt", a, None, &packs).expect("the engine changes");
         let mut c = llama.clone();
         write(&mut c);
         assert_eq!(bl::configured_args(&c), basalt);
-        assert!(shelf_write_from(&llama, "basalt", "gone", &packs).is_none());
+        assert!(shelf_write_from(&llama, "basalt", "gone", None, &packs).is_none());
         // in use already: nothing to write; another pack of the same engine is the picker's own write
-        assert!(shelf_write_from(&start, "basalt", a, &packs).is_none());
-        assert!(shelf_write_from(&start, "basalt", b, &packs).is_some());
+        assert!(shelf_write_from(&start, "basalt", a, None, &packs).is_none());
+        assert!(shelf_write_from(&start, "basalt", b, None, &packs).is_some());
         // two packs of one name, the one in use listed first: the one clicked is the one written
         let twins = |c: &PyValue| (String::new(), basalt_rows(c, &[r"E:\new\A.basalt".to_string()]));
         for cfg in [&start, &llama] {
-            let (write, _) = shelf_write_from(cfg, "basalt", r"e:\new\a.basalt", &twins).expect("the other A");
+            let (write, _) = shelf_write_from(cfg, "basalt", r"e:\new\a.basalt", None, &twins).expect("the other A");
             let mut c = cfg.clone();
             write(&mut c);
             assert_eq!(bl::pack_of(&bl::configured_args(&c)).as_deref(), Some(r"E:\new\A.basalt"));
@@ -1465,6 +1581,70 @@ mod tests {
         }
     }
 
+    /// Launchers as all_rows reads them: (file name, its context, more of its run config).
+    fn launchers_of(cfg: &PyValue, list: &[(&str, i64, &str)]) -> Vec<Row> {
+        let json = cfg.to_serde();
+        let cur = launcher_bat::configured_bat(json.as_object().unwrap()).map(|c| ntpath::normcase(&c));
+        let read = list.iter().map(|(bat, ctx, more)| {
+            let mut info = found_info(r"C:\S", bat);
+            let run = format!(r"C:\S\{bat}.json");
+            info.argv.extend(["--config".to_string(), run.clone()]);
+            (info.config_path, info.model_name) = (Some(run), "qwen-q4".into());
+            let tick = if cur.as_deref() == Some(ntpath::normcase(&info.bat_path).as_str()) { "  ✓" } else { "" };
+            let run = loads(&format!(r#"{{"args": ["--pack", "P", "--max-context", "{ctx}"], "log": "{bat}"{more}}}"#));
+            (format!("qwen-q4  ·  {bat}{tick}"), info, run.ok())
+        }).collect();
+        strata_rows(&json, read)
+    }
+
+    #[test]
+    fn launchers_that_differ_only_in_context_are_one_row() {
+        const K: i64 = 1024;
+        let list = [("run-a-512k.bat", 512 * K, ""), ("run-a.bat", 1024 * K, "")];
+        let rows_of = |c: &PyValue| ("t".to_string(), launchers_of(c, &list));
+        let cfg = loads(r#"{"backend": "strata"}"#).unwrap();
+        let (big, small) = (r"c:\s\run-a.bat", r"c:\s\run-a-512k.bat");
+        // nothing in use: the launcher with the larger context, offering both
+        let s = shelf_rows(&rows_of(&cfg).1);
+        assert_eq!((s.len(), s[0].id.as_str(), s[0].folded.as_slice()), (1, big, [small.to_string()].as_slice()));
+        assert_eq!((s[0].ctx_now, s[0].hint.as_str()), (Some(1024 * K), "1M context"));
+        assert!([512 * K, 1024 * K].iter().all(|n| s[0].ctx.contains(&Some(*n))));
+        // Use, with the other launcher's context: kept for this one
+        let (write, _) = shelf_write_from(&cfg, "strata", big, Some(Some(512 * K)), &rows_of).expect("a change");
+        let mut now = cfg.clone();
+        write(&mut now);
+        let s = shelf_rows(&rows_of(&now).1);
+        assert!(s[0].current && s[0].id == big && s[0].ctx_now == Some(512 * K), "{s:?}");
+        assert!(shelf_write_from(&now, "strata", big, Some(Some(512 * K)), &rows_of).is_none(), "in use just so");
+        assert!(shelf_write_from(&now, "strata", big, Some(Some(7)), &rows_of).is_none(), "no such context");
+        // the other launcher in use (set before): its row, its context, nothing to change; a context picked then is
+        // kept for the row's main launcher, so it stays once another model was used
+        let mut old = cfg.clone();
+        let only = |c: &PyValue| ("t".to_string(), launchers_of(c, &list[..1]));
+        shelf_write_from(&cfg, "strata", small, None, &only).unwrap().0(&mut old);
+        let s = shelf_rows(&rows_of(&old).1);
+        assert!(s.len() == 1 && s[0].current && s[0].id == small && s[0].ctx_now == Some(512 * K), "{s:?}");
+        assert!(shelf_write_from(&old, "strata", small, None, &rows_of).is_none(), "in use as it is");
+        assert!(shelf_write_from(&old, "strata", big, None, &rows_of).is_none(), "the same row by its other name");
+        let mut then = old.clone();
+        shelf_write_from(&old, "strata", small, Some(Some(256 * K)), &rows_of).unwrap().0(&mut then);
+        let s = shelf_rows(&rows_of(&then).1);
+        assert!(s[0].current && s[0].id == big && s[0].ctx_now == Some(256 * K), "{s:?}");
+    }
+
+    #[test]
+    fn launchers_with_another_setting_stay_apart_and_say_which() {
+        let list = [("run-b-512k.bat", 524_288, ""),
+                    ("run-b.bat", 1_048_576, r#", "sampling": {"repetition_penalty": 1.07}"#)];
+        let s = shelf_rows(&launchers_of(&loads(r#"{"backend": "strata"}"#).unwrap(), &list));
+        let seen: Vec<(&str, &str)> = s.iter().map(|r| (r.hint.as_str(), r.note.as_str())).collect();
+        assert_eq!(seen, [("512K context", "no repetition penalty"), ("1M context", "repetition penalty 1.07")]);
+        // another port is another program
+        let mut other = found_info(r"C:\S", "run-b.bat");
+        other.port += 1;
+        assert!(!same_program(&found_info(r"C:\S", "run-a.bat"), &other));
+    }
+
     fn strata_picker(vet: Result<(), String>) -> PickerCtl {
         let cfg = loads(r#"{"backend": "strata"}"#).unwrap();
         let mut p = PickerCtl::from_cfg(cfg, &|_| ("x".into(), Vec::new()));
@@ -1541,7 +1721,8 @@ mod tests {
         // a launcher from the install in use (picked by the user before) needs no second check
         let mut mine = strata_picker(Err("never asked".into()));
         mine.rows.push(Row { label: "mine".into(), current: true, pick: Pick::Strata {
-            info: Box::new(found_info(r"C:\S", "run-a.bat")), file: None, controls: None, found: false } });
+            info: Box::new(found_info(r"C:\S", "run-a.bat")), file: None, controls: None, found: false,
+            twins: Twins::default() } });
         mine.choose(0);
         assert!(!mine.needs_vet());
     }

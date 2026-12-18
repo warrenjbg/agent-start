@@ -191,6 +191,9 @@ pub struct ModelsCtl {
     state_path: PathBuf,
     favs: Vec<String>,
     sort: SortBy,
+    /// contexts picked in the list and not used yet, by row id; the row whose context menu was opened last
+    ctx_picks: HashMap<String, Option<i64>>,
+    ctx_row: String,
     /// sizes the folder views do not know, by row id, and those asked for already
     sizes: HashMap<String, Option<u64>>,
     sized: RefCell<HashSet<String>>,
@@ -266,6 +269,7 @@ impl ModelsCtl {
         let files = Arc::new(DiskPacks { cfg_path: self.cfg_path.clone() });
         (self.packs, self.pack_answers) = Self::make_flow(packs, files, &self.dirty);
         self.switch_ask = None;
+        self.ctx_picks.clear();
         self.closing = false;
         if !self.unseen {
             self.strata.clear_message();
@@ -371,13 +375,48 @@ impl ModelsCtl {
 
     /// The star of a row of the tab shown: kept in state.json at once.
     pub fn toggle_favourite(&mut self, id: &str) {
-        let key = models_page::fav_key(self.engine(), id);
-        models_page::toggle(&mut self.favs, &key);
+        let row = self.shelf().and_then(|(s, _)| s.iter().find(|s| s.id == id));
+        let keys = models_page::fav_keys(self.engine(), id, row);
+        models_page::toggle(&mut self.favs, &keys);
         let update = [(models_page::FAVOURITES_KEY, models_page::to_state(&self.favs))];
         if let Err(e) = config_store::save_state(&self.state_path, &update) {
             self.note = format!("The favourite could not be saved ({e}).");
         }
         self.dirty.set(true);
+    }
+
+    pub fn ctx_picks(&self) -> &HashMap<String, Option<i64>> {
+        &self.ctx_picks
+    }
+
+    /// The context menu of a row opens: what it lists, and the one that is picked or set now.
+    pub fn open_context(&mut self, id: &str) {
+        self.ctx_row = id.to_string();
+    }
+
+    pub fn context_menu(&self) -> (Vec<Option<i64>>, usize) {
+        let row = self.shelf().and_then(|(s, _)| s.iter().find(|s| s.id == self.ctx_row));
+        let Some(row) = row else { return (Vec::new(), 0) };
+        let now = self.ctx_picks.get(&row.id).copied().unwrap_or(row.ctx_now);
+        (row.ctx.clone(), row.ctx.iter().position(|c| *c == now).unwrap_or(0))
+    }
+
+    /// A context of that menu: kept for the row until Use (or Restart) puts it in place.
+    pub fn pick_context(&mut self, i: usize) {
+        let row = self.shelf().and_then(|(s, _)| s.iter().find(|s| s.id == self.ctx_row));
+        let Some((id, pick, now)) = row.and_then(|r| Some((r.id.clone(), *r.ctx.get(i)?, r.ctx_now))) else { return };
+        self.note.clear();
+        if pick == now {
+            self.ctx_picks.remove(&id);
+        } else {
+            self.ctx_picks.insert(id, pick);
+        }
+        self.dirty.set(true);
+    }
+
+    /// The row's context was put in place.
+    pub fn context_used(&mut self, id: &str) {
+        self.ctx_picks.remove(id);
     }
 
     /// The order of the list, for every engine.
@@ -540,6 +579,7 @@ impl ModelsCtl {
         let mut me = ModelsCtl {
             shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
             tab: 0, packs, pack_answers, state_path, favs, sort, sizes: HashMap::new(), sized: RefCell::default(),
+            ctx_picks: HashMap::new(), ctx_row: String::new(),
             strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
             unseen: false,
             switch_ask: None, note: String::new(), pack_free: None,
@@ -953,7 +993,8 @@ mod tests {
         m.show_file = Arc::new(move |p| { let _ = tx.lock().unwrap().send(p.to_path_buf()); false });
         let of = Some(SizeOf::RunConfig(run.to_string_lossy().into_owned()));
         let row = ShelfRow { id: r"c:\l\run-a.bat".into(), name: "a".into(), detail: String::new(), hint: String::new(),
-                             current: false, size_of: of.clone(), missing: true, left: true, drive: String::new() };
+                             current: false, size_of: of.clone(), missing: true, left: true, drive: String::new(),
+                             folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None };
         m.shelves.insert("strata", (vec![row], true));
         m.open_folder(r"c:\l\run-other.bat");
         m.open_folder(r"c:\l\run-a.bat");

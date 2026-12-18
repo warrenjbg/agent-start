@@ -137,23 +137,27 @@ muted "3 models · 24.9 GB · 212 GB free" ("3 launchers"); at the right a refre
 label "Refresh the list") and, llama.cpp only, a secondary "Download" button that opens the Hugging Face download as a
 sub-page. Under it a filled button "Sort by Drive" with a chevron; it opens a menu of Name, Size, Speed, Quant and
 Drive, each with what it does ("Largest first"), the picked one ticked (state.json `models_sort`, for every engine; Up
-and Down change it from the keyboard). Every order but Name divides the list under headings (14 px semibold, "2 models"
-muted at the right, a line under it): the favourites first, then "C: drive", "8-bit", "30 to 60 GB" or "50 to 100
-tok/s", the unknown ones last. The speed is the usage history's average, only when it is surely this model's; by speed
-each row says its own. Rows on dividers, no boxes, favourites first: the name; the state ("In use", "Selected", or "Last
-used" for the model of an engine that is not in use), the size, and one fact (the precision read from a .gguf's name, or
-Strata's launcher file). A Strata model's size is its pack folder and .gguf files, each once; unreadable: no size. A
-favourite has a small filled star beside its name (state.json `favourite_models`). While the pointer is over a row or it
-has the keyboard's focus (a ring; Enter uses it, O opens its folder, Delete asks, F stars it), a strip unfolds under it
-(200 ms): "Use" (never for the current model, not while the engine starts or stops), "Open folder" (File Explorer with
-the model's file selected), the star and a red delete icon, side by side as one group from the left. The model an engine
-is set to start has no delete: the strip says why and what to do. None has one while a switch is on its way. The delete
-question takes the strip's place, naming the file and size (Escape keeps). A Strata launcher's question lists every file
-with its folder and size, what it frees, and the other launchers that stop working (docs/strata_delete_rules.md); with a
-file gone its row says "Model files missing" and has no Use. Use on another engine's model switches the engine too;
-while one serves it asks in place first ("Turn off and switch"), and the new one is not started. The download page: the
-repo field and List in one row, the files as ticked rows on dividers, a thin progress bar with "1.2 of 2.5 GB · 41 MB/s
-· about 3 min left" under it, the buttons at the right with Download last.
+and Down change it from the keyboard). Every order but Name divides the list under headings: a filled band across the
+list (14 px semibold, "2 models" at the right), never a thin line, which reads as one more row divider: the favourites
+first, then "C: drive", "8-bit", "30 to 60 GB" or "50 to 100 tok/s", the unknown ones last. The speed is the usage
+history's average, only when it is surely this model's; by speed each row says its own. Rows on dividers, no boxes,
+favourites first: the name; the state ("In use", "Selected", or "Last used" for the model of an engine that is not in
+use), the size, and one fact (the precision read from a .gguf's name, or Strata's launcher file). A Strata model's size
+is its pack folder and .gguf files, each once; unreadable: no size. A favourite has a small filled star beside its name
+(state.json `favourite_models`). While the pointer is over a row or it has the keyboard's focus (a ring; Enter uses it,
+O opens its folder, Delete asks, F stars it), a strip unfolds under it (200 ms): "Use" (never for the current model, not
+while the engine starts or stops), "Open folder" (File Explorer with the model's file selected), the star and a red
+delete icon, side by side as one group from the left. The model an engine is set to start has no delete: the strip says
+why and what to do. None has one while a switch is on its way. The delete question takes the strip's place, naming the
+file and size (Escape keeps). A Strata launcher's question lists every file with its folder and size, what it frees, and
+the other launchers that stop working (docs/strata_delete_rules.md); with a file gone its row says "Model files missing"
+and has no Use. Use on another engine's model switches the engine too; while one serves it asks in place first ("Turn
+off and switch"), and the new one is not started. The download page: the repo field and List in one row, the files as
+ticked rows on dividers, a thin progress bar with "1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the buttons at
+the right with Download last. Strata launchers that differ only in their context are one row; any other difference keeps
+them apart and is named on the row ("repetition penalty 1.07"). A row that can choose its context (Strata, llama.cpp)
+has a "Context 512K" menu on the strip's second line. The pick counts with Use; on the model in use the button is
+Restart (Save while off).
 
 **History.** The range (7 days / 30 days / All) as a segmented control at the top; three totals in a row (Tokens out,
 Requests, Served); the bar chart (newest bar in the accent, the hovered day lighter and named under the chart);
