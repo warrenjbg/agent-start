@@ -98,12 +98,13 @@ impl AliasController {
     }
 }
 
-/// The module's sentence as the two short lines of a result note.
+/// The module's sentence as a result note: what happened, and why on a second line. The window wraps it, so the reason
+/// is only cut when it is as long as a program's whole error text (the Python app's one line had room for 40).
 pub fn alias_note(note: &str) -> String {
     let (head, why) = note.split_once(": ").unwrap_or((note, ""));
     let why = why.split("; check it with").next().unwrap_or("").trim();
     let head = if head.trim().is_empty() { "Hermes alias not updated" } else { head.trim() };
-    if why.is_empty() { head.to_string() } else { format!("{head}\n{}", short(why, 40)) }
+    if why.is_empty() { head.to_string() } else { format!("{head}\n{}", short(why, 160)) }
 }
 
 /// The Settings row's label (the row has room for ~40 characters).
@@ -136,7 +137,7 @@ mod tests {
         let note = "Hermes alias not updated: hermes exited with code 1 (a very long reason that goes on)";
         let fail = AliasResult { ok: false, changed: false, note: note.into() };
         assert_eq!(c.result("m1", &fail, false).as_deref(),
-                   Some("Hermes alias not updated\nhermes exited with code 1 (a very long …"));
+                   Some("Hermes alias not updated\nhermes exited with code 1 (a very long reason that goes on)"));
         assert!(c.check(&view(Some("m1")), &found).is_none(), "a failure is not retried for the same target");
         assert!(c.check(&view(Some("m2")), &found).is_some(), "a new model is");
         let done = AliasResult { ok: true, changed: true, note: "x".into() };
@@ -175,6 +176,10 @@ mod tests {
         assert_eq!(calls.get(), 1, "looked for once per app run");
         let note = alias_note("Hermes alias llama may be wrong: x; check it with: y");
         assert_eq!(note, "Hermes alias llama may be wrong\nx");
+        let why = "Hermes uses the openai-codex provider, not this PC's server";
+        assert_eq!(alias_note(&format!("Hermes' default model not changed: {why}")),
+                   format!("Hermes' default model not changed\n{why}"), "said whole");
+        assert!(alias_note(&format!("a: {}", "x".repeat(900))).chars().count() < 170, "an endless error is cut");
         assert_eq!(alias_note(""), "Hermes alias not updated");
         assert_eq!(row_label(false), "Hermes \u{201c}llama\u{201d} alias (Hermes not found)");
     }

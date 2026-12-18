@@ -1298,6 +1298,12 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_slow_why("".into());
     ui.set_slow_line("".into());
     ui.set_ram_open(false);
+    // a note with its reason: both lines wrap, nothing is cut (the app joins them with " · ")
+    let note = agent_start_core::alias_controller::alias_note(
+        "Hermes' default model not changed: Hermes uses the openai-codex provider, not this PC's server");
+    crate::show_message(&ui, &note.replace('\n', " · "));
+    shoot(win, &ui, 330, 900, &dir.join(format!("overview-hermes-note-{t}.bmp")));
+    crate::show_message(&ui, "");
     // the polls keep failing: the speeds say so
     ui.set_metrics_down(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-nometrics-{t}.bmp")));
