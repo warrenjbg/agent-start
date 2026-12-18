@@ -599,6 +599,23 @@ pub struct Behaviour {
     pub engine: String,
 }
 
+/// The metrics reader of an engine: its speeds, live state and finished requests.
+enum Poller {
+    Strata(StrataPoller),
+    Llama(LlamaCppPoller),
+}
+
+impl Poller {
+    fn for_engine(id: &str) -> Option<Poller> {
+        match id {
+            // Basalt's server answers GET /metrics and /status with Strata's documents (serve/service_status.py)
+            "strata" | "basalt" => Some(Poller::Strata(StrataPoller::default())),
+            "llama_cpp" => Some(Poller::Llama(LlamaCppPoller::default())),
+            _ => None,
+        }
+    }
+}
+
 /// One change to config.json (a model or engine choice), applied inside config_store's locked read-modify-write.
 pub type ConfigWrite = Arc<dyn Fn(&mut agent_start_core::pyjson::PyValue) + Send + Sync>;
 
@@ -1051,15 +1068,8 @@ impl EngineCtl {
     /// llama.cpp's finished requests come from the log of the run this app started (none for one it adopted).
     pub fn start_metrics_worker(&mut self) {
         let Some(m) = self.mgr.clone().filter(|_| self.pc.workers()) else { return };
-        enum Poller {
-            Strata(StrataPoller),
-            Llama(LlamaCppPoller),
-        }
-        let mut poller = match m.engine().id() {
-            "strata" => Poller::Strata(StrataPoller::default()),
-            "llama_cpp" => Poller::Llama(LlamaCppPoller::default()),
-            _ => return, // an engine without a poller: no polls (a busy game stop is retried from the status ticks)
-        };
+        // an engine without a poller: no polls (a busy game stop is retried from the status ticks)
+        let Some(mut poller) = Poller::for_engine(m.engine().id()) else { return };
         self.polled = true;
         let (tx, epoch, verified) = (self.tx.clone(), self.epoch.clone(), self.verified.clone());
         let (generation, mine) = (self.generation.clone(), self.generation.load(Ordering::SeqCst));

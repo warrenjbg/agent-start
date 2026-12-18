@@ -24,7 +24,7 @@ use agent_start_system::sweep::CloseResult;
 use agent_start_system::toasts::OnAction;
 use serde_json::{Value, json};
 
-use super::{Busy, ConfigWrite, EngineCtl, Ev, INSTALLING_NOTE, Pc, StopAct, Supervisor, Ui};
+use super::{Busy, ConfigWrite, EngineCtl, Ev, INSTALLING_NOTE, Pc, Poller, StopAct, Supervisor, Ui};
 use agent_start_core::metrics_store::RequestEnd;
 use crate::watchers::{WatchEv, WatchProbe, Watchers};
 
@@ -2115,4 +2115,12 @@ fn a_watcher_start_during_the_rebuild_gets_no_turn_on_over_it() {
     assert_eq!(c.note.as_deref(), Some("b is saved · applies at the next start"));
     assert_eq!(saved_model(&h), MODEL_B);
     assert!(c.reload_when_idle, "rebuilt once it is off");
+}
+
+#[test]
+fn each_engine_with_a_metrics_document_gets_its_reader() {
+    assert!(matches!(Poller::for_engine("strata"), Some(Poller::Strata(_))));
+    assert!(matches!(Poller::for_engine("basalt"), Some(Poller::Strata(_))), "Basalt serves Strata's /metrics");
+    assert!(matches!(Poller::for_engine("llama_cpp"), Some(Poller::Llama(_))));
+    assert!(Poller::for_engine("other").is_none());
 }

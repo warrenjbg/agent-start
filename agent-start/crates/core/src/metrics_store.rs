@@ -626,6 +626,30 @@ mod tests {
         r
     }
 
+    /// Basalt's GET /metrics, with the fields its server writes (serve/service_status.py metrics(), run_state(); a
+    /// finished request from serve/service_finish.py): Strata's parser reads its speeds, model and context.
+    #[test]
+    fn basalt_metrics_read_as_strata() {
+        let d = json!({"engine": {"model": "NemoChonk-Nano-95B-A7B", "max_context": 32768, "version": "x"},
+            "live": {"state": "generating", "prompt_tokens": 31, "generated": 120, "elapsed_s": 3.4, "tok_s": 34.9,
+                     "phase": null, "prefill_tok_s_mean": 47.7, "load": null, "queued": 0,
+                     "slots": {"total": 1, "active": 1, "queue_depth": 0}, "queue": [], "kv": null, "preempted": null},
+            "requests": [{"id": "req-2", "time": 1766064548.0, "duration_s": 7.5, "finish": "stop",
+                          "prompt_tokens": 3100, "reused": 0, "output_tokens": 239, "prompt_ms": 650.0,
+                          "decode_tok_s": 34.9}],
+            "best": {}, "started": 1766064530, "totals": {"since": 1766064530, "requests": 2},
+            "hardware": {}, "history": {}});
+        let s = strata_sample(&d).unwrap();
+        assert_eq!(s.model.as_deref(), Some("NemoChonk-Nano-95B-A7B"));
+        assert_eq!(s.requests.len(), 1);
+        assert_eq!(s.requests[0].decode_tps, Some(34.9));
+        assert_eq!(s.requests[0].prompt_tps, None, "no prompt_total / prompt_read: no prompt-reading speed");
+        let live = s.live.unwrap();
+        assert_eq!((live.state.as_deref(), live.decode_tps), (Some("generating"), Some(34.9)));
+        assert_eq!(s.context_window, Some(32768));
+        assert_eq!(s.vram_mb, None, "no GPU memory figures: none shown rather than a guess");
+    }
+
     #[test]
     fn mapping() {
         let d = json!({"engine": {"model": "m", "max_context": 1048576}, "time": 1234.5,
