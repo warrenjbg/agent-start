@@ -1,11 +1,13 @@
 //! The Models page's rows, decided here without a window: one engine's models (the tab), each with its state, size
 //! and what it can do. The models come from the picker's own list (picker_ctl::shelf) and, for llama.cpp and Basalt,
 //! from the folder view (core::folder_flow), which alone decides what may be deleted. Favourites are kept in
-//! state.json ([`FAVOURITES_KEY`]) by engine and file, and are listed first.
+//! state.json ([`FAVOURITES_KEY`]) by engine and file, and are listed first; the rest is in the order picked
+//! ([`SORT_KEY`], core::model_sort), which the second line then shows.
 
 use std::collections::HashMap;
 
 use agent_start_core::folder_flow::{FolderRow, fmt_size};
+use agent_start_core::model_sort::{self, SortBy};
 use agent_start_core::ntpath;
 use agent_start_core::pyjson::PyValue;
 
@@ -13,6 +15,16 @@ use crate::picker_ctl::ShelfRow;
 
 /// state.json: the favourite models, as "<engine>|<normcased path>" (the Rust app's own key).
 pub const FAVOURITES_KEY: &str = "favourite_models";
+
+/// state.json: the order of the list (the Rust app's own key).
+pub const SORT_KEY: &str = "models_sort";
+
+pub fn sort_of(state: &PyValue) -> SortBy {
+    match state.get(SORT_KEY) {
+        Some(PyValue::Str(s)) => SortBy::from_key(s),
+        _ => SortBy::default(),
+    }
+}
 
 pub fn fav_key(engine: &str, path: &str) -> String {
     format!("{engine}|{}", ntpath::normcase(path))
@@ -56,6 +68,9 @@ pub struct PageIn<'a> {
     /// sizes read on a worker, by row id (None: could not be read)
     pub sizes: &'a HashMap<String, Option<u64>>,
     pub favs: &'a [String],
+    pub sort: SortBy,
+    /// the usage history's speeds: (the name the engine gave its model, tokens per second)
+    pub speeds: &'a [(String, f64)],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,8 +91,32 @@ pub struct PageRow {
 
 pub fn rows(p: &PageIn) -> Vec<PageRow> {
     let shelf_of = |id: &str| p.shelf.iter().find(|s| s.id == id);
+    let names: Vec<String> = match p.engine {
+        "strata" => p.shelf.iter().map(|s| s.name.clone()).collect(),
+        _ => p.files.iter().map(|f| f.name.clone()).collect(),
+    };
     let make = |id: String, name: String, size: Option<u64>, fact: &str, shelf: Option<&ShelfRow>,
                 file: Option<&FolderRow>| {
+        // a launcher's model may be named without its precision: its file says it
+        let quant = model_sort::quant(&name).or_else(|| shelf.and_then(|s| model_sort::quant(&s.detail)));
+        let own = file.map_or(name.as_str(), |f| f.name.as_str());
+        let facts = model_sort::Facts {
+            name: name.clone(),
+            fav: p.favs.contains(&fav_key(p.engine, &id)),
+            size,
+            speed: model_sort::speed_of(own, &names, p.speeds),
+            bits: quant.as_ref().map(|q| q.0),
+            drive: file.map_or_else(|| shelf.map(|s| s.drive.clone()).unwrap_or_default(),
+                                    |f| model_sort::drive(&f.file.path)),
+        };
+        // the second line's fact is what the list is sorted by
+        let fact = match p.sort {
+            SortBy::Name | SortBy::Size => fact.to_string(),
+            SortBy::Speed => facts.speed.map_or("no speed yet".into(), |v| format!("{v:.0} tok/s")),
+            SortBy::Quant => quant.map_or("precision unknown".into(), |(bits, word)| format!("{bits}-bit ({word})")),
+            SortBy::Drive if facts.drive.is_empty() => "drive unknown".into(),
+            SortBy::Drive => format!("{} drive", facts.drive),
+        };
         let chosen = shelf.is_some_and(|s| s.current);
         let busy = file.is_some_and(|f| !f.selectable);
         let state = match (chosen, p.active) {
@@ -97,9 +136,9 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             String::new()
         };
         let missing = if shelf.is_some_and(|s| s.missing) { "Model files missing" } else { "" };
-        let parts = [state, missing, &size, fact];
+        let parts = [state, missing, &size, &fact];
         let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        PageRow {
+        let row = PageRow {
             name,
             second,
             hint: shelf.map(|s| s.hint.clone()).unwrap_or_default(),
@@ -112,11 +151,12 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
                 None => p.engine == "strata" && shelf.is_some_and(|s| s.left),
             },
             kept,
-            fav: p.favs.contains(&fav_key(p.engine, &id)),
+            fav: facts.fav,
             id,
-        }
+        };
+        (facts, row)
     };
-    let mut out: Vec<PageRow> = Vec::new();
+    let mut out: Vec<(model_sort::Facts, PageRow)> = Vec::new();
     let ids: Vec<String> = p.files.iter().map(|f| ntpath::normcase(&f.file.path)).collect();
     // what the folder does not hold: every Strata launcher; the model in use when it lives elsewhere
     for s in p.shelf.iter().filter(|s| !ids.contains(&s.id) && (p.engine == "strata" || s.current)) {
@@ -131,8 +171,8 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         };
         out.push(make(id, name, Some(f.file.size), &fact, shelf, Some(f)));
     }
-    out.sort_by_key(|r| !r.fav); // stable: the rest keeps its order
-    out
+    out.sort_by(|a, b| model_sort::compare(p.sort, &a.0, &b.0));
+    out.into_iter().map(|(_, r)| r).collect()
 }
 
 #[cfg(test)]
@@ -157,12 +197,13 @@ mod tests {
 
     fn shelf(path: &str, name: &str, current: bool) -> ShelfRow {
         ShelfRow { id: ntpath::normcase(path), name: name.into(), detail: String::new(),
-                   hint: String::new(), current, size_of: None, missing: false, left: true }
+                   hint: String::new(), current, size_of: None, missing: false, left: true, drive: "E:".into() }
     }
 
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],
                 sizes: &'a HashMap<String, Option<u64>>, favs: &'a [String]) -> PageIn<'a> {
-        PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs }
+        PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs,
+                 sort: SortBy::Name, speeds: &[] }
     }
 
     #[test]
@@ -193,8 +234,28 @@ mod tests {
     }
 
     #[test]
+    fn the_second_line_shows_what_the_list_is_sorted_by() {
+        let mut sh = [shelf(r"c:\l\run-a-q4_k_m.bat", "a", false), shelf(r"c:\l\run-b-q8_0.bat", "b", false)];
+        for s in &mut sh {
+            s.detail = ntpath::basename(&s.id);
+        }
+        sh[1].drive = "C:".into();
+        let sizes = HashMap::from([(sh[0].id.clone(), Some(40 * GIB)), (sh[1].id.clone(), Some(20 * GIB))]);
+        let speeds = [("B".to_string(), 91.6)];
+        let seen = |sort| -> Vec<String> {
+            let p = PageIn { sort, speeds: &speeds, ..page("strata", true, &sh, &[], &sizes, &[]) };
+            rows(&p).into_iter().map(|r| format!("{} {}", r.name, r.second)).collect()
+        };
+        assert_eq!(seen(SortBy::Name), ["a 40.0 GB · run-a-q4_k_m.bat", "b 20.0 GB · run-b-q8_0.bat"]);
+        assert_eq!(seen(SortBy::Size), seen(SortBy::Name));
+        assert_eq!(seen(SortBy::Speed), ["b 20.0 GB · 92 tok/s", "a 40.0 GB · no speed yet"]);
+        assert_eq!(seen(SortBy::Quant), ["b 20.0 GB · 8-bit (Q8_0)", "a 40.0 GB · 4-bit (Q4_K_M)"]);
+        assert_eq!(seen(SortBy::Drive), ["b 20.0 GB · C: drive", "a 40.0 GB · E: drive"]);
+    }
+
+    #[test]
     fn strata_launchers_show_their_size_and_the_selected_one_is_never_deletable() {
-        let mut sh = [shelf(r"C:\L\run-a.bat", "Qwen", true), shelf(r"C:\L\run-b.bat", "GLM", false)];
+        let mut sh = [shelf(r"C:\L\run-a.bat", "Qwen", true), shelf(r"C:\L\run-b.bat", "Swift", false)];
         sh[0].detail = "run-a.bat".into();
         let sizes = HashMap::from([(sh[0].id.clone(), Some(34 * GIB)), (sh[1].id.clone(), None)]);
         let r = rows(&page("strata", true, &sh, &[], &sizes, &[]));
@@ -224,9 +285,9 @@ mod tests {
         let favs = [fav_key("llama_cpp", r"C:\M\B.gguf"), fav_key("basalt", a)];
         let r = rows(&page("llama_cpp", true, &sh, &fs, &sizes, &favs));
         let names: Vec<&str> = r.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["b.gguf", "c", "a-Q4_K_M.gguf", "mmproj-a.gguf"], "the other engine's star does not count");
-        assert!(r[0].fav && r[1].current && !r[1].deletable, "a file outside the folder is never deletable");
-        assert_eq!(r[2].second, "5.0 GB · 4-bit (Q4_K_M)");
+        assert_eq!(names, ["b.gguf", "a-Q4_K_M.gguf", "c", "mmproj-a.gguf"], "the other engine's star does not count");
+        assert!(r[0].fav && r[2].current && !r[2].deletable, "a file outside the folder is never deletable");
+        assert_eq!(r[1].second, "5.0 GB · 4-bit (Q4_K_M)");
         assert!(!r[3].usable && r[3].deletable, "a vision add-on is not started by itself");
         // the .gguf llama.cpp is set to start, with another engine in use
         let sh = [shelf(a, "a", true)];

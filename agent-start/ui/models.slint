@@ -45,6 +45,9 @@ export global ModelsData {
     in-out property <string> message;
     in-out property <int> message-tone;     // 0 info, 1 warn, 2 error
     callback pick-tab(int);
+    in-out property <[string]> sorts;       // the orders of the list ("Name", "Size", …) and the one picked
+    in-out property <int> sort;
+    callback pick-sort(int);
     callback use(string);
     callback delete(string);
     callback star(string);
@@ -84,6 +87,7 @@ component IconButton inherits Rectangle {
     in property <string> icon;
     in property <color> tint: Theme.text-2;
     in property <string> label;
+    in property <bool> filled;      // beside filled buttons: the same fill
     // a tooltip under the button while the pointer is over it (empty: none); drawn above everything
     in property <string> tip;
     callback clicked();
@@ -112,11 +116,16 @@ component IconButton inherits Rectangle {
     width: Theme.hit;
     height: Theme.hit;
     border-radius: 6px;
-    background: ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
+    background: root.filled ? Theme.neutral-fill : ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fast; easing: Motion.ease; }
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
+    if root.filled: Rectangle {
+        border-radius: root.border-radius;
+        background: ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.fast; easing: Motion.ease; }
+    }
     Text {
         text: root.icon;
         font-family: Theme.icon-font;
@@ -242,6 +251,14 @@ component ModelRow inherits FocusScope {
                             font-size: Theme.fs-label;
                             vertical-alignment: center;
                         }
+                        // a favourite's mark; its button is in the strip
+                        if root.item.fav: Text {
+                            text: Theme.i-starred;
+                            font-family: Theme.icon-font;
+                            font-size: 10px;
+                            color: Theme.text-2;
+                            vertical-alignment: center;
+                        }
                         Rectangle { horizontal-stretch: 0.001; }
                     }
                     if root.item.size != "": Text {
@@ -255,7 +272,7 @@ component ModelRow inherits FocusScope {
                     alignment: center;
                     Badge { label: root.item.note; }
                 }
-                // the current model: a check beside the star's place
+                // the current model: a check
                 if root.actions && root.item.current: Text {
                     width: Theme.hit;
                     text: Theme.i-check;
@@ -264,17 +281,6 @@ component ModelRow inherits FocusScope {
                     color: Theme.accent;
                     horizontal-alignment: center;
                     vertical-alignment: center;
-                }
-                // the star: always there on a favourite, else while the strip is open; its place is kept free
-                if root.actions: VerticalLayout {
-                    alignment: center;
-                    width: Theme.hit;
-                    if root.item.fav || root.show: IconButton {
-                        icon: root.item.fav ? Theme.i-starred : Theme.i-star;
-                        tint: root.item.fav ? Theme.text : Theme.text-2;
-                        label: (root.item.fav ? "Remove from favourites: " : "Add to favourites: ") + root.item.name;
-                        clicked => { root.star(); }
-                    }
                 }
             }
             // the strip: folded away until the row is pointed at or a question is about it. Its parts keep their own
@@ -307,14 +313,22 @@ component ModelRow inherits FocusScope {
                             label: "Open folder";
                             clicked => { root.open-folder(); }
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                        // under the star
+                        IconButton {
+                            filled: true;
+                            icon: root.item.fav ? Theme.i-starred : Theme.i-star;
+                            tint: root.item.fav ? Theme.text : Theme.text-2;
+                            label: (root.item.fav ? "Remove from favourites: " : "Add to favourites: ")
+                                + root.item.name;
+                            clicked => { root.star(); }
+                        }
                         if root.item.deletable: IconButton {
+                            filled: true;
                             icon: "\u{E74D}";
                             tint: Theme.danger;
                             label: "Delete " + root.item.name;
                             clicked => { root.delete(); }
                         }
+                        Rectangle { horizontal-stretch: 1; }
                     }
                     if root.item.kept != "": Text {
                         width: parent.width;
@@ -418,6 +432,40 @@ export component ModelsView inherits Rectangle {
                         clicked => { ModelsData.page = 1; }
                     }
                 }
+            }
+            // the order: one quiet line of words, the picked one strong
+            if ModelsData.rows.length > 1: HorizontalLayout {
+                spacing: 4px;
+                height: 24px;
+                Text {
+                    text: "Sort by";
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    vertical-alignment: center;
+                }
+                for name[i] in ModelsData.sorts: Rectangle {
+                    property <bool> on: ModelsData.sort == i;
+                    width: word.preferred-width + 12px;
+                    border-radius: 6px;
+                    background: st.pressed ? Theme.press : st.has-hover ? Theme.hover : transparent;
+                    animate background { duration: Theme.fast; easing: Motion.ease; }
+                    accessible-role: button;
+                    accessible-label: "Sort by " + name;
+                    accessible-checkable: true;
+                    accessible-checked: self.on;
+                    accessible-action-default => { ModelsData.pick-sort(i); }
+                    word := Text {
+                        text: name;
+                        color: parent.on ? Theme.text : Theme.muted;
+                        font-size: Theme.fs-label;
+                        font-weight: parent.on ? 600 : 400;
+                    }
+                    st := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ModelsData.pick-sort(i); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
             if ModelsData.rows.length == 0: Text {
                 text: ModelsData.hint;

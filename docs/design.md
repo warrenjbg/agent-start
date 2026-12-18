@@ -135,20 +135,23 @@ first page.
 and looking at another does not switch to it. Header: the folder's name (14 px semibold; Strata: "Launchers"), then
 muted "3 models · 24.9 GB · 212 GB free" ("3 launchers"); at the right a refresh icon button (tooltip and accessible
 label "Refresh the list") and, llama.cpp only, a secondary "Download" button that opens the Hugging Face download as a
-sub-page. Rows on dividers, no boxes, favourites first: the name; the state ("In use", "Selected", or "Last used" for
-the model of an engine that is not in use), the size, and one fact (the precision read from a .gguf's name, or Strata's
-launcher file). A Strata model's size is its pack folder and .gguf files, each once; unreadable: no size. Each row keeps
-a place at its right edge for the star (filled on a favourite and always shown; state.json `favourite_models`). While
-the pointer is over a row or it has the keyboard's focus (a ring; Enter uses it, O opens its folder, Delete asks, F
-stars it), a strip unfolds under it (200 ms): "Use" (never for the current model, not while the engine starts or stops),
-"Open folder" (File Explorer with the model's file selected) and a red delete icon. The model an engine is set to start
-has no delete: the strip says why and what to do. None has one while a switch is on its way. The delete question takes
-the strip's place, naming the file and size (Escape keeps). A Strata launcher's question lists every file with its
-folder and size, what it frees, and the other launchers that stop working (docs/strata_delete_rules.md); with a file
-gone its row says "Model files missing" and has no Use. Use on another engine's model switches the engine too; while one
-serves it asks in place first ("Turn off and switch"), and the new one is not started. The download page: the repo field
-and List in one row, the files as ticked rows on dividers, a thin progress bar with "1.2 of 2.5 GB · 41 MB/s · about 3
-min left" under it, the buttons at the right with Download last.
+sub-page. Under it, one quiet line "Sort by Name Size Speed Quant Drive", the picked word strong (state.json
+`models_sort`, for every engine): largest, fastest and most precise first, a model without the value last; by speed,
+quant or drive the row's fact is that value. The speed is the usage history's average, "no speed yet" when none is
+surely this model's. Rows on dividers, no boxes, favourites first: the name; the state ("In use", "Selected", or "Last
+used" for the model of an engine that is not in use), the size, and one fact (the precision read from a .gguf's name, or
+Strata's launcher file). A Strata model's size is its pack folder and .gguf files, each once; unreadable: no size. A
+favourite has a small filled star beside its name (state.json `favourite_models`). While the pointer is over a row or it
+has the keyboard's focus (a ring; Enter uses it, O opens its folder, Delete asks, F stars it), a strip unfolds under it
+(200 ms): "Use" (never for the current model, not while the engine starts or stops), "Open folder" (File Explorer with
+the model's file selected), the star and a red delete icon, side by side as one group from the left. The model an engine
+is set to start has no delete: the strip says why and what to do. None has one while a switch is on its way. The delete
+question takes the strip's place, naming the file and size (Escape keeps). A Strata launcher's question lists every file
+with its folder and size, what it frees, and the other launchers that stop working (docs/strata_delete_rules.md); with a
+file gone its row says "Model files missing" and has no Use. Use on another engine's model switches the engine too;
+while one serves it asks in place first ("Turn off and switch"), and the new one is not started. The download page: the
+repo field and List in one row, the files as ticked rows on dividers, a thin progress bar with "1.2 of 2.5 GB · 41 MB/s
+· about 3 min left" under it, the buttons at the right with Download last.
 
 **History.** The range (7 days / 30 days / All) as a segmented control at the top; three totals in a row (Tokens out,
 Requests, Served); the bar chart (newest bar in the accent, the hovered day lighter and named under the chart);

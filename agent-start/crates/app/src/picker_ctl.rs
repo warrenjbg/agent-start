@@ -803,6 +803,8 @@ pub struct ShelfRow {
     /// Strata: a model file its run config names is not there / at least one is
     pub missing: bool,
     pub left: bool,
+    /// the drive its model files are on ("E:"; "": unknown)
+    pub drive: String,
 }
 
 /// config.json as it would be with `engine` in use: that engine's parked launch settings come back
@@ -859,7 +861,13 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                 _ => None,
             };
             let (missing, left) = there.unwrap_or_default();
-            Some(ShelfRow { id, name, detail, hint, current: r.current, size_of, missing, left })
+            let drive = match &size_of {
+                Some(SizeOf::RunConfig(c)) => launchers::strata_model_files(c).and_then(|f| f.into_iter().next()),
+                Some(SizeOf::File(p)) => Some(p.clone()),
+                None => None,
+            };
+            let drive = drive.map(|p| agent_start_core::model_sort::drive(&p)).unwrap_or_default();
+            Some(ShelfRow { id, name, detail, hint, current: r.current, size_of, missing, left, drive })
         })
         .collect()
 }

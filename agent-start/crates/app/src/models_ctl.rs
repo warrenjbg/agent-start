@@ -21,6 +21,7 @@ use agent_start_core::folder_flow::{Answer, FolderFiles, FolderFlow, Job, Tone, 
 use agent_start_core::hf_download::{HfError, HfFile, Hub, Kind, RepoListing};
 use agent_start_core::pyjson::PyValue;
 use agent_start_core::model_files::{self, Family, Kind as FileKind, ModelFile, ModelFileError};
+use agent_start_core::model_sort::SortBy;
 use agent_start_core::ntpath;
 use agent_start_system::hf_download::{self as hf, DownloadOpts};
 use agent_start_system::model_files::{WinModelFs, basalt_servers, llama_servers};
@@ -189,6 +190,7 @@ pub struct ModelsCtl {
     cfg_path: PathBuf,
     state_path: PathBuf,
     favs: Vec<String>,
+    sort: SortBy,
     /// sizes the folder views do not know, by row id, and those asked for already
     sizes: HashMap<String, Option<u64>>,
     sized: RefCell<HashSet<String>>,
@@ -378,6 +380,24 @@ impl ModelsCtl {
         self.dirty.set(true);
     }
 
+    /// The order of the list, for every engine.
+    pub fn sort(&self) -> SortBy {
+        self.sort
+    }
+
+    /// Another order picked: kept in state.json at once.
+    pub fn set_sort(&mut self, by: SortBy) {
+        if by == self.sort {
+            return;
+        }
+        self.sort = by;
+        self.note.clear();
+        if let Err(e) = config_store::save_state(&self.state_path, &[(models_page::SORT_KEY, PyValue::Str(by.key()))]) {
+            self.note = format!("The order could not be saved ({e}).");
+        }
+        self.dirty.set(true);
+    }
+
     pub fn tab(&self) -> usize {
         self.tab
     }
@@ -514,11 +534,12 @@ impl ModelsCtl {
         let state_path = home.join("state.json");
         let (packs, pack_answers) =
             Self::make_flow(packs, Arc::new(DiskPacks { cfg_path: cfg_path.clone() }), &dirty);
-        let favs = models_page::favourites_of(&config_store::load_state(&state_path));
+        let state = config_store::load_state(&state_path);
+        let (favs, sort) = (models_page::favourites_of(&state), models_page::sort_of(&state));
         let (hf_tx, hf_rx) = channel();
         let mut me = ModelsCtl {
             shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
-            tab: 0, packs, pack_answers, state_path, favs, sizes: HashMap::new(), sized: RefCell::default(),
+            tab: 0, packs, pack_answers, state_path, favs, sort, sizes: HashMap::new(), sized: RefCell::default(),
             strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
             unseen: false,
             switch_ask: None, note: String::new(), pack_free: None,
@@ -903,6 +924,19 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
+    #[test]
+    fn the_order_is_kept() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-sort-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        assert_eq!(m.sort(), SortBy::Name);
+        m.toggle_favourite("a");
+        m.set_sort(SortBy::Drive);
+        let again = ModelsCtl::new("", "", &tmp);
+        assert_eq!((again.sort(), again.favourites().len()), (SortBy::Drive, 1), "beside the favourites");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
     /// Open folder: the model's own file, not the launcher's, and only for a model in the list.
     #[test]
     fn open_folder_shows_the_models_file() {
@@ -919,7 +953,7 @@ mod tests {
         m.show_file = Arc::new(move |p| { let _ = tx.lock().unwrap().send(p.to_path_buf()); false });
         let of = Some(SizeOf::RunConfig(run.to_string_lossy().into_owned()));
         let row = ShelfRow { id: r"c:\l\run-a.bat".into(), name: "a".into(), detail: String::new(), hint: String::new(),
-                             current: false, size_of: of.clone(), missing: true, left: true };
+                             current: false, size_of: of.clone(), missing: true, left: true, drive: String::new() };
         m.shelves.insert("strata", (vec![row], true));
         m.open_folder(r"c:\l\run-other.bat");
         m.open_folder(r"c:\l\run-a.bat");

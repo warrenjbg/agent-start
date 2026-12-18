@@ -209,6 +209,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     };
     let tab = |i: i32| {
         w.set_engines(strs(&["Strata", "llama.cpp", "Basalt"]));
+        w.set_sorts(strs(&["Name", "Size", "Speed", "Quant", "Drive"]));
         w.set_tab(i);
         w.set_downloads(i == 1);
     };
@@ -298,10 +299,20 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_serving(false);
     let mut off: Vec<FileRow> = w.get_rows().iter().collect();
     off[0].size = "Selected · 34.0 GB · run-qwen4-35b-512k.bat".into();
-    w.set_rows(ModelRc::new(VecModel::from(off)));
+    w.set_rows(ModelRc::new(VecModel::from(off.clone())));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-off-{t}.bmp")));
     w.set_serving(true);
     hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-strata-hover-{t}.bmp")));
+    // sorted by speed
+    w.set_sort(2);
+    w.set_rows(ModelRc::new(VecModel::from(vec![
+        twin("34.0 GB · 179 tok/s", "", "256K context"),
+        FileRow { fav: true, ..row("GLM-4.5-Air", "61.2 GB · 21 tok/s", "", true, true) },
+        twin("In use · 34.0 GB · no speed yet", "in use", "512K context"),
+    ])));
+    hover_shot(win, &ui, (150.0, ROW2_Y - 50.0), &dir.join(format!("models-sorted-{t}.bmp")));
+    w.set_rows(ModelRc::new(VecModel::from(off)));
+    w.set_sort(0);
     // delete on a Strata launcher: every file, and the other launcher that stops working
     let file = |n: &str, gib: u64| agent_start_core::model_files::ModelFile {
         path: format!(r"C:\Users\someone\Downloads\Strata-main\Strata-data\models\swift-IQ3_XXS\{n}"),
@@ -358,7 +369,7 @@ const MEMORY_LEGEND_Y: f32 = 196.0;
 const MODEL_LEGEND_X: f32 = 150.0;
 
 /// Where the Models pictures point (logical px): the second row of the list, the refresh button.
-const ROW2_Y: f32 = 162.0;
+const ROW2_Y: f32 = 196.0;
 const REFRESH_X: f32 = 216.0;
 
 /// The Models strip slides open under the pointer, stays open when the list is read again, and folds away after it.

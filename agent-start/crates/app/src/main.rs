@@ -34,6 +34,7 @@ use engine_ctl::{EngineCtl, Ui};
 use agent_start_core::breakdowns::{self, VramInputs};
 use agent_start_core::ram_breakdown::RamScan;
 use agent_start_core::metrics_store::activity_texts;
+use agent_start_core::model_sort::SortBy;
 use agent_start_core::text_util::{ContextLevel, context_level, gb, short};
 use agent_start_core::vram_sampler::{self, VramSampler};
 use agent_start_system::{Memory, Nvml, ProcessTable, WinMemory, WinProcessTable};
@@ -449,20 +450,7 @@ fn gguf_fact(name: &str) -> Option<String> {
     if up.contains("MMPROJ") {
         return Some("pictures add-on".into());
     }
-    let stem = up.strip_suffix(".GGUF").unwrap_or(&up);
-    stem.split(['-', '.']).rev().find_map(|tok| {
-        let bits = match tok {
-            "F32" => Some(32),
-            "F16" | "BF16" => Some(16),
-            t if t.starts_with("IQ") || t.starts_with('Q') => {
-                let digits = t.trim_start_matches('I').trim_start_matches('Q');
-                digits.chars().next().filter(char::is_ascii_digit).and_then(|d| d.to_digit(10))
-                    .filter(|_| digits.len() == 1 || digits[1..].starts_with('_'))
-            }
-            _ => None,
-        }?;
-        Some(format!("{bits}-bit ({tok})"))
-    })
+    agent_start_core::model_sort::quant(name).map(|(bits, word)| format!("{bits}-bit ({word})"))
 }
 
 /// A model may be switched to now (as the tray's submenu: not while the engine starts or stops, apps are being
@@ -537,6 +525,10 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     let (shelf, ready) = read.map_or((&[][..], true), |(s, ready)| (s.as_slice(), *ready));
     c.want_sizes(shelf);
     let v = c.view();
+    let today = agent_start_system::usage_file::today();
+    let speeds: Vec<(String, f64)> = ctl.usage.as_ref().map_or_else(Vec::new, |u| {
+        u.hist.totals(None, &today).models.into_iter().filter_map(|(m, r)| Some((m, r.decode_tps()?))).collect()
+    });
     let rows = models_page::rows(&models_page::PageIn {
         engine,
         active: agent_start_core::engines::backend_of(ctl.cfg()) == engine,
@@ -548,7 +540,14 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         can_delete: read.is_some() && c.can_ask_delete() && !ctl.switch_waiting(),
         sizes: c.sizes(),
         favs: c.favourites(),
+        sort: c.sort(),
+        speeds: &speeds,
     });
+    if w.get_sorts().row_count() != SortBy::ALL.len() {
+        let names: Vec<SharedString> = SortBy::ALL.iter().map(|s| s.label().into()).collect();
+        w.set_sorts(ModelRc::new(VecModel::from(names)));
+    }
+    w.set_sort(SortBy::ALL.iter().position(|s| *s == c.sort()).unwrap_or(0) as i32);
     let n = rows.len();
     let plural = if n == 1 { "" } else { "s" };
     if let Some(f) = c.files() {
@@ -690,6 +689,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     }
     on!(on_pick_tab, |m, i: i32| m.set_tab(i.max(0) as usize));
     on!(on_delete, |m, id: SharedString| m.ask_delete(&id));
+    on!(on_pick_sort, |m, i: i32| m.set_sort(SortBy::ALL.get(i as usize).copied().unwrap_or_default()));
     on!(on_open_folder, |m, id: SharedString| m.open_folder(&id));
     on!(on_star, |m, id: SharedString| m.toggle_favourite(&id));
     on!(on_keep, |m| m.keep());
