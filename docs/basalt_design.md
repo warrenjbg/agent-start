@@ -155,7 +155,25 @@ Config: `%APPDATA%\AgentStartRs\config.json` got a parked `engine_profiles["basa
 port 8080; backup `config.json.bak-before-basalt`). The Python 1.x config is untouched. A future official Basalt
 install changes only `launch_cmd[0]`, the pack path and `launch_cwd`.
 
-Not verified (needs a live run with the owner's OK): Basalt's real process tree on Windows (whether the `.venv`
-python is a trampoline that starts another python outside the install root; the kill-on-close job should still end
-it), real `/health` and `/unload` replies, load time against the 1200 s wait, and how the memory watch reads RAM
-while experts are mapped.
+## 5. Live test (2026-12-18, owner's OK; Strata not running; Basalt started by hand, never through the app)
+
+- **The configured flags do not load on this PC.** `serve PACK ... --max-context 32768 --conversation-cache-mib 768`
+  (spec at the pack's MTP default) ended with "insufficient RAM for mapped experts (45466 MiB)" while 47.9 GB was
+  free. The owner's own working run adds `--spec 0 --vram-reserve-mib 512`; without the MTP drafts the mapped
+  experts need ~43.5 GB. An earlier owner run failed on VRAM ("insufficient free VRAM for BF16 trunk, cache and
+  reserve").
+- **A failed load:** /health 503 starting -> 200 `loading:true` -> 200 `loaded:false, loading:false` -> the server
+  stops by itself and `basalt.exe` exits with **code 0**. The probe keeps waiting until the exit, then the start
+  fails; code 0 is never restarted automatically. (`run-nano.bat`'s `if errorlevel 1 pause` does not fire.)
+- **A good load (warm file cache): 21 s.** 503 starting (1 s) -> 200 `loading:true`, `percent` 1.. -> 200
+  `loaded:true, max_context:32768`. Free RAM fell from 47.9 to 5.1 GB.
+- **Process tree:** `basalt.exe serve` (root, 221 MB) -> conhost, `.venv\Scripts\python.exe` (6 MB, a uv trampoline)
+  -> `%APPDATA%\uv\python\cpython-3.14...\python.exe` (92 MB, **outside the install root; it owns port 8090**) ->
+  `bin\basalt.exe --serve --model ...` (43.6 GB, argv[1] is `--serve`, so it is never taken for a root).
+  The app's stop ends the root, the trampoline and the inner `basalt.exe`, and leaves the uv python to the job.
+- **Unload:** during a running request 409 `{"status": "busy"}`; idle 200 `{"status": "unloaded"}` in ~5 s; the
+  inner `basalt.exe` exits and free RAM returns to 47.9 GB; /health then says `loaded:false, loading:false`.
+- **Stop:** ending only the root by pid ended every process of the tree within 5 s, the uv python included (the
+  kill-on-close job works); port 8090 stopped answering.
+- Still unverified: a cold-cache load time (the file was in the OS cache), and how the memory watch behaves with
+  ~5 GB free while Basalt serves (its floor is about 6% of RAM).
