@@ -512,6 +512,17 @@ pub fn delete(
     delete_family(Family::Gguf, file, folder, serving, &BTreeSet::new(), fs)
 }
 
+/// Every check of [`delete`] and nothing else: would it remove `file` now? Nothing is changed; the delete checks all
+/// of it again.
+pub fn check(
+    file: &ModelFile,
+    folder: &str,
+    serving: &BTreeSet<String>,
+    fs: &dyn ModelFs,
+) -> Result<(), ModelFileError> {
+    check_family(Family::Gguf, file, folder, serving, &BTreeSet::new(), fs).map(|_| ())
+}
+
 /// [`delete`] for a Basalt pack: the same checks, with `serving` from [`pack_serving`], and never a pack in
 /// `selected` (the paths the settings start Basalt with).
 pub fn delete_pack(
@@ -524,14 +535,15 @@ pub fn delete_pack(
     delete_family(Family::BasaltPack, file, folder, serving, selected, fs)
 }
 
-fn delete_family(
+/// Checks 1 to 6 of the module doc: the file as it is on disk when every one passed.
+fn check_family(
     family: Family,
     file: &ModelFile,
     folder: &str,
     serving: &BTreeSet<String>,
     selected: &BTreeSet<String>,
     fs: &dyn ModelFs,
-) -> Result<u64, ModelFileError> {
+) -> Result<Stat, ModelFileError> {
     let name = label(file);
     let path = file.path.as_str();
 
@@ -591,6 +603,19 @@ fn delete_family(
     if is_served(path, &serving_keys(selected, fs), fs) {
         return Err(refuse(Kind::Selected, &name, ""));
     }
+    Ok(st)
+}
+
+fn delete_family(
+    family: Family,
+    file: &ModelFile,
+    folder: &str,
+    serving: &BTreeSet<String>,
+    selected: &BTreeSet<String>,
+    fs: &dyn ModelFs,
+) -> Result<u64, ModelFileError> {
+    let st = check_family(family, file, folder, serving, selected, fs)?;
+    let (name, path) = (label(file), file.path.as_str());
 
     // 7. the one removal
     let checked = Checked { path: path.to_string(), size: st.size, mtime_ns: st.mtime_ns, _only_delete: () };
@@ -611,4 +636,4 @@ fn delete_family(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

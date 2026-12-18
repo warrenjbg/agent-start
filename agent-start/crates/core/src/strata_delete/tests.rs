@@ -1,0 +1,222 @@
+use std::cell::Cell;
+
+use super::*;
+use crate::model_files::tests::FakeFs;
+use crate::model_files::{FILE_ATTRIBUTE_READONLY, RemoveError};
+use crate::pyjson::from_serde;
+
+const BAT: &str = r"D:\Strata\run-a.bat";
+const TRUNK: &str = r"D:\M\q4\trunk.gguf";
+const PART2: &str = r"D:\M\q4\Q-00002-of-00002.gguf";
+
+fn id(p: &str) -> String {
+    ntpath::normcase(p)
+}
+
+fn launcher(path: &str, files: &[&str]) -> Launcher {
+    let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+    Launcher { path: path.into(), uses: files.clone(), files }
+}
+
+/// Launcher a's two files, one other launcher with a model of its own; nothing runs, nothing is selected.
+fn pc() -> (FakeFs, Facts) {
+    let fs = FakeFs::new();
+    for d in [r"D:\M", r"D:\M\q4", r"D:\M\other", r"D:\Strata"] {
+        fs.dir(d);
+    }
+    fs.file(TRUNK, 3 << 30);
+    fs.file(PART2, 1 << 30);
+    fs.file(r"D:\M\q4\Q-00001-of-00002.gguf", 5); // beside them, named by nobody
+    fs.file(r"D:\M\other\o.gguf", 7);
+    let facts = Facts {
+        launchers: vec![launcher(BAT, &[TRUNK, PART2]), launcher(r"D:\Strata\run-o.bat", &[r"D:\M\other\o.gguf"])],
+        llama_folder: r"C:\Models".into(),
+        ..Facts::default()
+    };
+    (fs, facts)
+}
+
+/// The plan is refused with `why` in the sentence, and a delete already confirmed is refused too: nothing goes.
+fn refused(fs: &FakeFs, facts: &Facts, why: &str) {
+    let e = plan(facts, &id(BAT), fs).unwrap_err();
+    assert!(e.contains(why), "{e}");
+    let (fs0, facts0) = pc();
+    let asked = plan(&facts0, &id(BAT), &fs0).unwrap();
+    let o = run(&asked, &|| Ok(facts.clone()), fs);
+    assert!(o.gone.is_empty() && o.stopped.is_some() && o.stayed.len() == 2, "{o:?}");
+    assert!(fs.removed.borrow().is_empty(), "nothing was deleted");
+}
+
+#[test]
+fn exactly_the_files_the_launcher_names_go() {
+    let (fs, facts) = pc();
+    let p = plan(&facts, &id(BAT), &fs).unwrap();
+    assert_eq!(p.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), [TRUNK, PART2]);
+    assert!(p.also.is_empty());
+    assert!(fs.removed.borrow().is_empty(), "asking deletes nothing");
+    let q = question(&p);
+    for part in ["Delete 2 files for good? This frees 4.0 GB and cannot be undone.", r"In D:\M\q4:", "• trunk.gguf (3.0 GB)",
+                 "• Q-00002-of-00002.gguf (1.0 GB)", "run-a.bat stays", "are not checked"] {
+        assert!(q.contains(part), "{part}: {q}");
+    }
+    assert!(!q.contains("Also used"));
+    let o = run(&p, &|| Ok(facts.clone()), &fs);
+    assert_eq!(*fs.removed.borrow(), [TRUNK, PART2]);
+    assert_eq!(outcome_line(&o), "Deleted trunk.gguf and Q-00002-of-00002.gguf. 4.0 GB freed.");
+    assert!(fs.exists(r"D:\M\q4\Q-00001-of-00002.gguf") && fs.exists(r"D:\M\other\o.gguf"));
+    assert!(plan(&facts, &id(BAT), &fs).unwrap_err().contains("no model files left"));
+}
+
+#[test]
+fn other_launchers_of_the_files_are_named() {
+    let (fs, mut facts) = pc();
+    facts.launchers.push(launcher(r"D:\Strata\run-a-512k.bat", &[r"d:\m\Q4\TRUNK.gguf"])); // another spelling
+    // named only outside its arguments
+    let mut env = launcher(r"D:\Strata\run-env.bat", &[]);
+    env.uses = vec![PART2.into()];
+    facts.launchers.push(env);
+    fs.link(r"D:\L", r"D:\M", true);
+    facts.launchers.push(launcher(r"D:\Strata\run-link.bat", &[r"D:\L\q4\trunk.gguf"])); // through a junction
+    let p = plan(&facts, &id(BAT), &fs).unwrap();
+    assert_eq!(p.also, ["run-a-512k.bat", "run-env.bat", "run-link.bat"]);
+    assert!(question(&p).contains("Also used by run-a-512k.bat and run-env.bat and run-link.bat, which will stop"));
+}
+
+#[test]
+fn nothing_goes_while_strata_runs_or_something_is_unreadable() {
+    let (fs, mut facts) = pc();
+    facts.running = true;
+    refused(&fs, &facts, "Strata is running");
+    let (fs, mut facts) = pc();
+    facts.unreadable = Some("run-x.bat could not be read".into());
+    refused(&fs, &facts, "run-x.bat could not be read. It might use");
+}
+
+#[test]
+fn a_file_an_engine_is_set_to_start_stays() {
+    let (fs, mut facts) = pc();
+    facts.selected = vec![r"d:\M\q4\q-00002-OF-00002.gguf".into()]; // the second file, another spelling
+    refused(&fs, &facts, "set to start");
+}
+
+#[test]
+fn a_file_of_the_llama_folder_a_link_or_one_in_use_stays() {
+    let (fs, mut facts) = pc();
+    facts.llama_folder = r"D:\m\q4\".into();
+    refused(&fs, &facts, "llama.cpp tab");
+    let (fs, mut facts) = pc();
+    facts.serving.insert(id(PART2));
+    refused(&fs, &facts, "Q-00002-of-00002.gguf");
+    let (fs, facts) = pc();
+    fs.link(PART2, r"D:\M\other\o.gguf", false);
+    refused(&fs, &facts, "Q-00002-of-00002.gguf");
+    let (fs, facts) = pc();
+    fs.read_only(PART2);
+    refused(&fs, &facts, "read-only");
+    assert_eq!(FILE_ATTRIBUTE_READONLY, 1);
+    let (fs, facts) = pc();
+    *fs.stat_err.borrow_mut() = Some((PART2.into(), StatError::Other("x".into())));
+    refused(&fs, &facts, "could not be read");
+}
+
+#[test]
+fn what_changed_after_the_question_is_not_deleted() {
+    let (fs, facts) = pc();
+    let asked = plan(&facts, &id(BAT), &fs).unwrap();
+    fs.file(PART2, 2 << 30); // another file there now
+    let o = run(&asked, &|| Ok(facts.clone()), &fs);
+    assert!(o.stopped.unwrap().contains("changed since") && fs.removed.borrow().is_empty());
+    // another launcher uses them now: the question did not say so
+    let (fs, facts) = pc();
+    let asked = plan(&facts, &id(BAT), &fs).unwrap();
+    let mut more = facts.clone();
+    more.launchers.push(launcher(r"D:\Strata\run-new.bat", &[TRUNK]));
+    let o = run(&asked, &|| Ok(more.clone()), &fs);
+    assert!(o.stopped.unwrap().contains("changed since") && fs.removed.borrow().is_empty());
+    // the settings cannot be read
+    let o = run(&asked, &|| Err("no settings".into()), &fs);
+    assert!(o.stopped.as_deref() == Some("no settings") && fs.removed.borrow().is_empty());
+}
+
+#[test]
+fn it_stops_at_the_first_file_that_may_not_go() {
+    // Strata starts after the first file went
+    let (fs, facts) = pc();
+    let asked = plan(&facts, &id(BAT), &fs).unwrap();
+    let reads = Cell::new(0);
+    let o = run(&asked, &|| {
+        reads.set(reads.get() + 1);
+        Ok(Facts { running: reads.get() > 1, ..facts.clone() })
+    }, &fs);
+    assert_eq!(*fs.removed.borrow(), [TRUNK]);
+    assert_eq!((o.gone.as_slice(), o.stayed.as_slice()),
+               (&["trunk.gguf".to_string()][..], &["Q-00002-of-00002.gguf".to_string()][..]));
+    let line = outcome_line(&o);
+    assert!(line.starts_with("Deleted trunk.gguf. 3.0 GB freed. Still there: Q-00002-of-00002.gguf. Strata"), "{line}");
+    // the rest may go later
+    let rest = plan(&facts, &id(BAT), &fs).unwrap();
+    assert_eq!(rest.files.len(), 1);
+    assert!(question(&rest).contains("Delete 1 file for good? This frees 1.0 GB"));
+    // Windows refuses: both stay, and the second is not tried
+    let (fs, facts) = pc();
+    *fs.remove_err.borrow_mut() = Some(RemoveError::InUse);
+    let o = run(&asked, &|| Ok(facts.clone()), &fs);
+    assert!(o.gone.is_empty() && o.stayed.len() == 2 && fs.exists(TRUNK) && fs.exists(PART2));
+}
+
+#[test]
+fn files_of_a_run_config() {
+    let of = |v: serde_json::Value| files_of(&from_serde(&v));
+    let (files, uses) = of(serde_json::json!({
+        "args": ["--pack", r"D:\p", "--native", r"D:\m\S-00001-of-00002.gguf", "--ple-gguf", r"D:/m/S-00001-of-00002.gguf"],
+        "env": {"X": r"D:\m\draft.gguf;D:\m\b.gguf"}, "model_name": "just-a-name.gguf"}))
+    .unwrap();
+    assert_eq!(files[0], r"D:\m\S-00001-of-00002.gguf");
+    assert_eq!(files[1], r"D:\m\S-00002-of-00002.gguf");
+    assert!(uses.contains(&r"D:\m\draft.gguf".to_string()) && uses.contains(&r"D:\m\b.gguf".to_string()));
+    assert!(!files.iter().any(|f| f.contains("draft")), "only its arguments' files are its to delete");
+    assert!(of(serde_json::json!({"args": ["--native", "m.gguf"]})).is_err(), "a relative name");
+    assert!(of(serde_json::json!({"args": ["--native=m.gguf"]})).is_err());
+    assert!(of(serde_json::json!({"model": "x"})).is_err(), "no arguments to read");
+    assert_eq!(of(serde_json::json!({"args": ["--pack", r"D:\p"]})), Ok((vec![], vec![])));
+}
+
+#[test]
+fn a_strata_server_is_seen_and_a_basalt_one_is_not_taken_for_it() {
+    let py = |cmd: &[&str]| ServerProc {
+        name: "python.exe".into(),
+        cmdline: Some(cmd.iter().map(|s| s.to_string()).collect()),
+        ..ServerProc::default()
+    };
+    assert!(strata_may_run(&[py(&["python.exe", r"C:\S\serve\server.py", "--engine", "strata"])]));
+    assert!(strata_may_run(&[py(&["python.exe", "-u", "server.py"])]));
+    assert!(strata_may_run(&[ServerProc { name: "pythonw.exe".into(), ..ServerProc::default() }]), "unreadable");
+    assert!(!strata_may_run(&[py(&["python.exe", "-m", "serve.server", "--model", "x.basalt"])]), "Basalt's");
+    assert!(!strata_may_run(&[py(&["python.exe", r"C:\tools\other.py"])]));
+    assert!(!strata_may_run(&[ServerProc { name: "notepad.exe".into(), ..ServerProc::default() }]));
+}
+
+/// Two models that keep one file under two names (a hard link): deleting one name takes nothing from the other.
+#[test]
+fn a_hard_link_is_neither_shared_nor_freed() {
+    let (fs, mut facts) = pc();
+    let twin = r"D:\M\other\twin.gguf";
+    fs.hard_link(twin, PART2);
+    assert_eq!(fs.file_id(twin), fs.file_id(PART2));
+    facts.launchers.push(launcher(r"D:\Strata\run-twin.bat", &[twin]));
+    facts.selected = vec![twin.into()]; // even the one set to start keeps working
+    let p = plan(&facts, &id(BAT), &fs).unwrap();
+    assert!(p.also.is_empty(), "{:?}", p.also);
+    let q = question(&p);
+    assert!(q.contains("This frees 3.0 GB and") && q.contains("(1.0 GB, also kept under another name: frees"), "{q}");
+    let o = run(&p, &|| Ok(facts.clone()), &fs);
+    assert_eq!((o.gone.len(), o.freed), (2, 3 << 30));
+    assert!(fs.exists(twin));
+    // the same file under another name of its drive is one file
+    let (fs, mut facts) = pc();
+    fs.file(r"C:\Other\x.gguf", 1);
+    let same_file = fs.file_id(PART2).unwrap();
+    fs.id_override.borrow_mut().insert(r"C:\Other\x.gguf".into(), same_file);
+    facts.selected = vec![r"C:\Other\x.gguf".into()];
+    refused(&fs, &facts, "set to start");
+}

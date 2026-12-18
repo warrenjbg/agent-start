@@ -15,12 +15,12 @@ enum Node {
 
 /// Paths are stored as given (for their case) under normcase keys.
 #[derive(Default)]
-struct FakeFs {
+pub(crate) struct FakeFs {
     nodes: RefCell<BTreeMap<String, (String, Node)>>,
-    removed: RefCell<Vec<String>>,
-    remove_err: RefCell<Option<RemoveError>>,
-    stat_err: RefCell<Option<(String, StatError)>>,
-    id_override: RefCell<BTreeMap<String, (u64, u64)>>,
+    pub(crate) removed: RefCell<Vec<String>>,
+    pub(crate) remove_err: RefCell<Option<RemoveError>>,
+    pub(crate) stat_err: RefCell<Option<(String, StatError)>>,
+    pub(crate) id_override: RefCell<BTreeMap<String, (u64, u64)>>,
 }
 
 fn key(p: &str) -> String {
@@ -28,17 +28,17 @@ fn key(p: &str) -> String {
 }
 
 impl FakeFs {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let fs = FakeFs::default();
         for d in [r"C:\", r"C:\Models", r"C:\Models\sub", r"C:\Other", r"D:\", r"D:\Models"] {
             fs.dir(d);
         }
         fs
     }
-    fn dir(&self, p: &str) {
+    pub(crate) fn dir(&self, p: &str) {
         self.nodes.borrow_mut().insert(key(p), (p.to_string(), Node::Dir));
     }
-    fn file(&self, p: &str, size: u64) -> ModelFile {
+    pub(crate) fn file(&self, p: &str, size: u64) -> ModelFile {
         self.put(p, Node::File { size, mtime: 1_700_000_000_000_000_000 + size as i128, attrs: 0, nlink: 1 });
         let mtime_ns = 1_700_000_000_000_000_000 + size as i128;
         ModelFile { path: p.into(), name: ntpath::basename(p), size, mtime_ns }
@@ -46,10 +46,28 @@ impl FakeFs {
     fn put(&self, p: &str, n: Node) {
         self.nodes.borrow_mut().insert(key(p), (p.to_string(), n));
     }
-    fn link(&self, p: &str, target: &str, junction: bool) {
+    pub(crate) fn link(&self, p: &str, target: &str, junction: bool) {
         self.put(p, Node::Link { target: target.into(), junction });
     }
-    fn exists(&self, p: &str) -> bool {
+    /// `p` becomes another name of the file `of` (both with two hard links).
+    pub(crate) fn hard_link(&self, p: &str, of: &str) {
+        let node = self.nodes.borrow().get(&key(of)).map(|(_, n)| n.clone());
+        if let Some(Node::File { size, mtime, attrs, .. }) = node {
+            for (i, name) in [of, p].into_iter().enumerate() {
+                self.put(name, Node::File { size, mtime, attrs, nlink: 2 });
+                let id = self.file_id(of).unwrap_or_default();
+                if i == 1 {
+                    self.id_override.borrow_mut().insert(name.to_string(), id);
+                }
+            }
+        }
+    }
+    pub(crate) fn read_only(&self, p: &str) {
+        if let Some((_, Node::File { attrs, .. })) = self.nodes.borrow_mut().get_mut(&key(p)) {
+            *attrs |= FILE_ATTRIBUTE_READONLY;
+        }
+    }
+    pub(crate) fn exists(&self, p: &str) -> bool {
         self.nodes.borrow().contains_key(&key(p))
     }
     /// One step of realpath: resolve each component, following links (at most 16 deep).

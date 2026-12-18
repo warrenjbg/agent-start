@@ -42,6 +42,7 @@ pub mod ram_plan;
 pub mod reply_notice;
 pub mod resume_watch;
 pub mod server_manager;
+pub mod strata_delete;
 pub mod strata_trust;
 pub mod strata_tuning;
 pub mod sweep;

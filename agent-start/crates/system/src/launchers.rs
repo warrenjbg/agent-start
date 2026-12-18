@@ -93,15 +93,31 @@ impl BatFs for RealFs {
 /// StrataEngine.read_launcher: parse one launcher file (read, never run); Err is a message for the user. The
 /// ANSI fallback for a .bat that is not UTF-8 is cp1252 (Python's "mbcs" on a western Windows).
 pub fn read_launcher(path: &str) -> Result<LauncherInfo, String> {
+    let info = parse_launcher(path)?;
+    match launcher_bat::missing_files(&info, false, &RealFs) {
+        Some(missing) => Err(missing),
+        None => Ok(info),
+    }
+}
+
+/// [`read_launcher`] without asking whether what the launcher names is there.
+pub(crate) fn parse_launcher(path: &str) -> Result<LauncherInfo, String> {
     let fs = RealFs;
     launcher_bat::check_bat_path(path, false, &fs).map_err(|e| e.0)?;
     let raw = fs.read_file(path, launcher_bat::MAX_BAT_BYTES + 1).ok_or_else(|| format!("Can't read {path}"))?;
     let text = launcher_bat::bat_text_from_bytes(&raw, path, launcher_bat::decode_cp1252).map_err(|e| e.0)?;
-    let info = launcher_bat::parse_bat_text(&text, path, false, &fs).map_err(|e| e.0)?;
-    match launcher_bat::missing_files(&info, false, &fs) {
-        Some(missing) => Err(missing),
-        None => Ok(info),
+    launcher_bat::parse_bat_text(&text, path, false, &fs).map_err(|e| e.0)
+}
+
+/// Are the .gguf files a run config names there: (one is missing, one is there)? None: the config names none or
+/// cannot be read.
+pub fn strata_model_there(config_path: &str) -> Option<(bool, bool)> {
+    if std::fs::metadata(config_path).ok()?.len() > launcher_bat::MAX_CONFIG_BYTES {
+        return None;
     }
+    let files = strata_tuning::model_parts(&strata_tuning::parse_run_config(&std::fs::read(config_path).ok()?)?).1;
+    let there = files.iter().filter(|f| Path::new(f).exists()).count();
+    (!files.is_empty()).then_some((there < files.len(), there > 0))
 }
 
 fn file_names(folder: &str) -> Vec<String> {
@@ -293,6 +309,14 @@ mod tests {
         assert_eq!(cfg(gone), None, "a part is gone: no size");
         assert_eq!(cfg(serde_json::json!(["--max-context", "8"])), None);
         assert_eq!(strata_model_size(&p("no.json")), None);
+        let there = |args: serde_json::Value| {
+            cfg(args);
+            strata_model_there(&p("run.json"))
+        };
+        assert_eq!(there(serde_json::json!(["--native", p("m.gguf")])), Some((false, true)));
+        assert_eq!(there(serde_json::json!(["--native", p("m.gguf"), "--ple-gguf", p("x.gguf")])), Some((true, true)));
+        assert_eq!(there(serde_json::json!(["--native", p("x.gguf")])), Some((true, false)));
+        assert_eq!((there(serde_json::json!(["--pack", p("pack")])), strata_model_there(&p("no.json"))), (None, None));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
