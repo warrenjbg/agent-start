@@ -45,6 +45,7 @@ fn golden_sequence() {
                         prompt_tps: None,
                         prompt_tokens: r["prompt_tokens"].as_i64(),
                         generated_tokens: r["generated_tokens"].as_i64(),
+                        first_token_s: None,
                     })
                     .collect();
                 let sample = MetricsSample { model: model(&s[1]), requests: reqs, ..Default::default() };

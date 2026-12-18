@@ -106,8 +106,8 @@ Top to bottom:
    "Nearly full" line.
 4. **Context**: segments prompt (accent) and replies (`second`) where the engine reports the split;
    one "used" segment where it doesn't. Legend "Prompt 78.9k · Replies 17.5k".
-5. **Speeds**: two inline rows, "Generating" and "Reading prompt", 7-bar recent history (newest in
-   accent), number "41 tok/s".
+5. **Speeds**: three inline rows, "Generating", "Reading prompt" and "First token", 7-bar recent history (newest in
+   accent), number "41 tok/s"; First token is a wait ("0.84 s"), so a taller bar is a slower answer.
 
 The pinned stats come first, in the user's order, always open. Under them one quiet header row, a muted chevron
 centred on it (no words; spoken as "Show 3 more stats" / "Hide stats"), opens and closes the group of unpinned

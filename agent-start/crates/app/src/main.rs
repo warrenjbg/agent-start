@@ -359,6 +359,15 @@ fn model_title(label: &str) -> String {
     label.split(" · ").next().unwrap_or(label).trim().to_string()
 }
 
+/// The seconds to the first token as bars (a longer wait is a taller bar) and the last one as text.
+fn first_token_bars(series: &[f64]) -> (Vec<f32>, String) {
+    let tail = &series[series.len().saturating_sub(BARS)..];
+    let top = tail.iter().copied().fold(0.01, f64::max);
+    let mut bars = vec![0.0f32; BARS - tail.len()];
+    bars.extend(tail.iter().map(|v| (v / top).clamp(0.0, 1.0) as f32));
+    (bars, tail.last().map_or_else(|| "–".to_string(), |s| agent_start_core::metrics_store::fmt_wait(*s)))
+}
+
 /// BARS bars (0..1 of the largest, newest last, empty bars first) and the value text.
 fn speed_bars(series: &[f64], live: Option<f64>) -> (Vec<f32>, String) {
     let tail = &series[series.len().saturating_sub(BARS)..];
@@ -2966,6 +2975,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let (bars, value) = speed_bars(&c.metrics.prompt_series(), if live { c.metrics.live_prompt } else { None });
             ui.set_prompt(ModelRc::new(VecModel::from(bars)));
             ui.set_prompt_value(value.into());
+            let (bars, value) = first_token_bars(&c.metrics.first_token_series());
+            ui.set_first_token(ModelRc::new(VecModel::from(bars)));
+            ui.set_first_token_value(value.into());
         }
     };
     tick();

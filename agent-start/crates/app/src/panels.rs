@@ -9,14 +9,14 @@
 
 use agent_start_core::pyjson::PyValue;
 
-/// app_consts.PANELS: the names the Python app knows.
-pub const PANELS: [&str; 5] = ["memory", "context", "vram", "decode", "prompt"];
+/// app_consts.PANELS, the names the Python app knows, then the Rust app's own (which the Python app ignores).
+pub const PANELS: [&str; 6] = ["memory", "context", "vram", "decode", "prompt", "first_token"];
 /// main.DEFAULT_PINNED: the v1.x collapsed look.
 pub const DEFAULT_PINNED: [&str; 1] = ["memory"];
 /// The design's order (docs/design.md, Overview): what a file without `stat_order` shows.
-pub const DEFAULT_ORDER: [&str; 5] = ["memory", "vram", "context", "decode", "prompt"];
-/// The unpinned group's header row's slot in the window's list (the stats are 0..=4, their index in DEFAULT_ORDER).
-pub const MORE: i32 = 5;
+pub const DEFAULT_ORDER: [&str; 6] = ["memory", "vram", "context", "decode", "prompt", "first_token"];
+/// The unpinned group's header row's slot in the window's list (the stats are 0..=5, their index in DEFAULT_ORDER).
+pub const MORE: i32 = 6;
 
 /// main.py: `[p for p in PANELS if p in pins] if isinstance(pins, list) else list(DEFAULT_PINNED)`.
 pub fn pinned_of(state: &PyValue) -> Vec<String> {
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn a_file_with_per_stat_folds_still_loads() {
         let s = loads(r#"{"pinned": ["memory"], "stats_open": ["vram", "decode"], "stats_expanded": false}"#).unwrap();
-        assert_eq!(slots(&order_of(&s), &pinned_of(&s)), vec![0, MORE, 1, 2, 3, 4]);
+        assert_eq!(slots(&order_of(&s), &pinned_of(&s)), vec![0, MORE, 1, 2, 3, 4, 5]);
         assert!(!expanded_of(&s), "the group as saved; stats_open is not read");
     }
 
@@ -144,15 +144,21 @@ mod tests {
         assert_eq!(order_of(&loads("{}").unwrap()), all, "no key: the design's order");
         assert_eq!(order_of(&loads(r#"{"stat_order": "vram"}"#).unwrap()), all, "not a list: the design's order");
         let s = loads(r#"{"stat_order": ["prompt", "gpu-temp", 7, "vram", "prompt"]}"#).unwrap();
-        assert_eq!(order_of(&s), v(&["prompt", "vram", "memory", "context", "decode"]), "missing ones at the end");
+        assert_eq!(order_of(&s), v(&["prompt", "vram", "memory", "context", "decode", "first_token"]),
+                   "missing ones at the end");
+        // a file from before First token: the user's order stands, the new stat comes last, unpinned
+        let old = r#"{"stat_order": ["prompt", "decode", "context", "vram", "memory"], "pinned": ["prompt"]}"#;
+        let s = loads(old).unwrap();
+        assert_eq!(slots(&order_of(&s), &pinned_of(&s)), vec![4, MORE, 3, 2, 1, 0, 5]);
     }
 
     #[test]
     fn old_files_keep_todays_look() {
         let s = loads(r#"{"pinned": ["memory", "decode"]}"#).unwrap();
         // memory, decode pinned in the design's order; the rest in the group
-        assert_eq!(slots(&order_of(&s), &pinned_of(&s)), vec![0, 3, MORE, 1, 2, 4]);
-        assert_eq!(slots(&order_of(&loads("{}").unwrap()), &pinned_of(&loads("{}").unwrap())), vec![0, MORE, 1, 2, 3, 4]);
+        assert_eq!(slots(&order_of(&s), &pinned_of(&s)), vec![0, 3, MORE, 1, 2, 4, 5]);
+        let none = loads("{}").unwrap();
+        assert_eq!(slots(&order_of(&none), &pinned_of(&none)), vec![0, MORE, 1, 2, 3, 4, 5]);
     }
 
     #[test]

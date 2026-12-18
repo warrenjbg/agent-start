@@ -299,6 +299,7 @@ impl LogRequests {
                     prompt_tps: clean_prompt(p_n, p_ms),
                     prompt_tokens: p_n,
                     generated_tokens: Some(m.n),
+                    first_token_s: p_ms.filter(|ms| *ms >= 0.0).map(|ms| ms / 1000.0),
                 };
                 self.done_keys.insert(key);
                 self.done.push_back(req.clone());
@@ -555,6 +556,7 @@ mod tests {
         let r0 = got.iter().find(|r| r.generated_tokens == Some(256)).unwrap();
         assert_eq!(r0.prompt_tokens, Some(1532));
         assert!((r0.prompt_tps.unwrap() - 1532.0 / 0.81233).abs() < 0.01);
+        assert!((r0.first_token_s.unwrap() - 0.81233).abs() < 1e-9);
         assert!((r0.decode_tps.unwrap() - 60.81).abs() < 0.01, "{r0:?}");
         let r1 = got.iter().find(|r| r.generated_tokens == Some(9)).unwrap();
         assert!(r1.prompt_tokens == Some(12) && r1.prompt_tps.is_none() && r1.decode_tps.is_none(), "{r1:?}");

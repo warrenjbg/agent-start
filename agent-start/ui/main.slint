@@ -770,11 +770,14 @@ export component AppWindow inherits Window {
     in property <string> decode-value;
     in property <[float]> prompt;
     in property <string> prompt-value;
+    in property <[float]> first-token;
+    in property <string> first-token-value;
 
-    // ---- the stats' slots (panels.rs): 0 Memory, 1 Video memory, 2 Context, 3 Generating, 4 Reading prompt and
-    // 5 the unpinned group's header (a chevron), in the user's order (state.json stat_order). The stats above the
-    // header are pinned (state.json "pinned") and always open; the ones under it show while the group is open
-    in property <[int]> stat-slots: [0, 5, 1, 2, 3, 4];
+    // ---- the stats' slots (panels.rs): 0 Memory, 1 Video memory, 2 Context, 3 Generating, 4 Reading prompt,
+    // 5 First token and 6 the unpinned group's header (a chevron), in the user's order (state.json stat_order). The
+    // stats above the header are pinned (state.json "pinned") and always open; the ones under it show while the group
+    // is open
+    in property <[int]> stat-slots: [0, 6, 1, 2, 3, 4, 5];
     in property <int> stat-more-at: 1;
     in-out property <bool> expanded;     // the group open (state.json "stats_expanded")
     callback toggle-pin(string);
@@ -813,33 +816,36 @@ export component AppWindow inherits Window {
         if !up && root.next-any(p) >= 0 { root.move-stat(p, root.next-any(p) + 1, true); }
     }
     pure function key-of(kind: int) -> string {
-        return kind == 0 ? "memory" : kind == 1 ? "vram" : kind == 2 ? "context" : kind == 3 ? "decode" : "prompt";
+        return kind == 0 ? "memory" : kind == 1 ? "vram" : kind == 2 ? "context" : kind == 3 ? "decode"
+            : kind == 4 ? "prompt" : "first_token";
     }
 
-    // which slots are drawn, from the order and the group (5 stats and the header: no loops needed)
+    // which slots are drawn, from the order and the group (6 stats and the header: no loops needed)
     pure function kind-at(j: int) -> int {
         return j >= 0 && j < root.stat-slots.length ? root.stat-slots[j] : -1;
     }
     // the pinned stats and the header are one group, the unpinned ones another
     pure function group(j: int) -> int { return j <= root.stat-more-at ? 0 : 1; }
     pure function speed-at(j: int, p: int) -> bool {
-        return j >= 0 && root.group(j) == root.group(p) && (root.kind-at(j) == 3 || root.kind-at(j) == 4);
+        return j >= 0 && root.group(j) == root.group(p) && root.kind-at(j) >= 3 && root.kind-at(j) <= 5;
     }
     // Memory sits in the closed group: its fit line shows under the engine block instead
     property <bool> memory-folded: !root.expanded && (root.folded-kind(0) || root.folded-kind(1)
-        || root.folded-kind(2) || root.folded-kind(3) || root.folded-kind(4) || root.folded-kind(5));
+        || root.folded-kind(2) || root.folded-kind(3) || root.folded-kind(4) || root.folded-kind(5)
+        || root.folded-kind(6));
     pure function folded-kind(j: int) -> bool {
         return root.stat-slots.length > j && root.stat-slots[j] == 0 && j > root.stat-more-at;
     }
     pure function slot-shown(p: int) -> bool {
         if p < 0 || p >= root.stat-slots.length { return false; }
         // the header: while some stat is unpinned, or a drag may unpin one
-        if root.kind-at(p) == 5 { return root.unpinned-count > 0 || root.drag-from >= 0; }
+        if root.kind-at(p) == 6 { return root.unpinned-count > 0 || root.drag-from >= 0; }
         if p > root.stat-more-at && !root.expanded { return false; }
         if root.kind-at(p) < 3 || !root.serving { return true; }
         // the polls fail: one notice in the first speed's slot
         return !root.metrics-down || (!root.speed-at(p - 1, p) && !root.speed-at(p - 2, p)
-            && !root.speed-at(p - 3, p) && !root.speed-at(p - 4, p) && !root.speed-at(p - 5, p));
+            && !root.speed-at(p - 3, p) && !root.speed-at(p - 4, p) && !root.speed-at(p - 5, p)
+            && !root.speed-at(p - 6, p));
     }
     pure function shown-in-group(j: int, p: int) -> bool {
         return j >= 0 && j < root.stat-slots.length && root.group(j) == root.group(p) && root.slot-shown(j);
@@ -852,6 +858,7 @@ export component AppWindow inherits Window {
         if root.shown-in-group(p - 3, p) { return root.kind-at(p - 3); }
         if root.shown-in-group(p - 4, p) { return root.kind-at(p - 4); }
         if root.shown-in-group(p - 5, p) { return root.kind-at(p - 5); }
+        if root.shown-in-group(p - 6, p) { return root.kind-at(p - 6); }
         return -1;
     }
     pure function next-shown-kind(p: int) -> int {
@@ -860,6 +867,7 @@ export component AppWindow inherits Window {
         if root.shown-in-group(p + 3, p) { return root.kind-at(p + 3); }
         if root.shown-in-group(p + 4, p) { return root.kind-at(p + 4); }
         if root.shown-in-group(p + 5, p) { return root.kind-at(p + 5); }
+        if root.shown-in-group(p + 6, p) { return root.kind-at(p + 6); }
         return -1;
     }
     // the nearest shown slot before / after p in the whole list (-1 none)
@@ -869,6 +877,7 @@ export component AppWindow inherits Window {
         if root.slot-shown(p - 3) { return p - 3; }
         if root.slot-shown(p - 4) { return p - 4; }
         if root.slot-shown(p - 5) { return p - 5; }
+        if root.slot-shown(p - 6) { return p - 6; }
         return -1;
     }
     pure function next-any(p: int) -> int {
@@ -877,6 +886,7 @@ export component AppWindow inherits Window {
         if root.slot-shown(p + 3) { return p + 3; }
         if root.slot-shown(p + 4) { return p + 4; }
         if root.slot-shown(p + 5) { return p + 5; }
+        if root.slot-shown(p + 6) { return p + 6; }
         return -1;
     }
 
@@ -1294,19 +1304,19 @@ export component AppWindow inherits Window {
                 height: col.preferred-height;
                 property <bool> shown: root.slot-shown(p);
                 property <bool> pinned: p < root.stat-more-at;
-                property <bool> header: kind == 5;
+                property <bool> header: kind == 6;
                 // the pin: shown while the pointer is over the stat, it has the keyboard's focus, or it is dragged
                 property <bool> pin-shown: hover-ta.has-hover || slot.has-focus || root.drag-from == p;
                 property <string> key: root.key-of(kind);
                 // a speed row next to another speed row: no line and no padding between them, as one section
-                property <bool> speed: kind == 3 || kind == 4;
+                property <bool> speed: kind >= 3 && kind <= 5;
                 property <int> before: root.prev-shown-kind(p);
-                property <bool> tight-top: speed && (before == 3 || before == 4);
-                property <bool> tight-bottom: speed && (root.next-shown-kind(p) == 3 || root.next-shown-kind(p) == 4);
+                property <bool> tight-top: speed && before >= 3 && before <= 5;
+                property <bool> tight-bottom: speed && root.next-shown-kind(p) >= 3 && root.next-shown-kind(p) <= 5;
                 property <bool> line: (before != -1 && !tight-top) || (before == -1 && root.sweep-open);
                 property <bool> movable: !slot.header;
                 property <string> what: kind == 0 ? "Memory" : kind == 1 ? "Video memory" : kind == 2 ? "Context"
-                    : kind == 3 ? "Generating" : "Reading prompt";
+                    : kind == 3 ? "Generating" : kind == 4 ? "Reading prompt" : "First token";
                 // while a drag runs: the pointer over this slot, in its lower half (the gap after it)
                 property <length> top: self.absolute-position.y;
                 property <bool> hot: root.drag-from >= 0 && shown && root.drag-y >= top
@@ -1436,9 +1446,11 @@ export component AppWindow inherits Window {
                                         // off or loading: the label and a muted "—", no history yet
                                         if !root.serving || !root.metrics-down: SpeedRow {
                                             label: slot.what;
-                                            bars: !root.serving ? root.no-bars : kind == 3 ? root.decode : root.prompt;
+                                            bars: !root.serving ? root.no-bars : kind == 3 ? root.decode
+                                                : kind == 4 ? root.prompt : root.first-token;
                                             number: !root.serving ? ""
-                                                : kind == 3 ? root.decode-value : root.prompt-value;
+                                                : kind == 3 ? root.decode-value
+                                                : kind == 4 ? root.prompt-value : root.first-token-value;
                                             pinned: slot.pinned; pin-shown: slot.pin-shown;
                                             toggle-pin => { root.toggle-pin(slot.key); }
                                         }

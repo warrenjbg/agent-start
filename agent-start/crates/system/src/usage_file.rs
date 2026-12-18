@@ -260,6 +260,7 @@ mod tests {
             prompt_tps: None,
             prompt_tokens: Some(10),
             generated_tokens: Some(100),
+            first_token_s: None,
         };
         let s = MetricsSample { model: Some("m".into()), requests: vec![req], ..Default::default() };
         assert_eq!(u.hist.record(Some(&s), now, false, &today(), &day_of), 1);

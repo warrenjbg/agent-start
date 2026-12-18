@@ -28,6 +28,9 @@ pub struct RequestSample {
     pub prompt_tps: Option<f64>,
     pub prompt_tokens: Option<i64>,
     pub generated_tokens: Option<i64>,
+    /// seconds until the answer's first token, as the engine measured it (None: it does not say). Strata counts the
+    /// wait for other requests too; Basalt and llama.cpp count from when the request starts
+    pub first_token_s: Option<f64>,
 }
 
 /// What the model is doing at the moment of one poll (engines.base.LiveSample).
@@ -231,6 +234,7 @@ pub fn strata_sample(doc: &Value) -> Option<MetricsSample> {
             prompt_tps: prompt_rate(req),
             prompt_tokens: prompt_read(req),
             generated_tokens: count(&[req.get("engine_generated"), req.get("output_tokens")]),
+            first_token_s: num(req.get("first_engine_token_s")).filter(|s| *s >= 0.0),
         });
     }
     let hw = doc.get("hardware").filter(|h| h.is_object());
@@ -280,8 +284,8 @@ pub struct Activity {
 #[derive(Debug, Clone, Default)]
 pub struct MetricsStore {
     max_requests: usize,
-    /// ((time or -inf, key), decode, prompt), oldest -> newest
-    reqs: Vec<(f64, String, Option<f64>, Option<f64>)>,
+    /// ((time or -inf, key), decode, prompt, seconds to the first token), oldest -> newest
+    reqs: Vec<(f64, String, Option<f64>, Option<f64>, Option<f64>)>,
     pub live_state: Option<String>,
     pub live: Option<LiveSample>,
     pub live_decode: Option<f64>,
@@ -341,7 +345,7 @@ impl MetricsStore {
                 continue;
             }
             let t = r.time.filter(|t| t.is_finite()).unwrap_or(f64::NEG_INFINITY);
-            self.reqs.push((t, r.key.clone(), r.decode_tps, r.prompt_tps));
+            self.reqs.push((t, r.key.clone(), r.decode_tps, r.prompt_tps, r.first_token_s));
             new.push(r.key.clone());
         }
         if !new.is_empty() {
@@ -477,6 +481,25 @@ impl MetricsStore {
     pub fn prompt_series(&self) -> Vec<f64> {
         self.reqs.iter().filter_map(|r| r.3).collect()
     }
+
+    /// Seconds to the first token per finished request, oldest -> newest.
+    pub fn first_token_series(&self) -> Vec<f64> {
+        self.reqs.iter().filter_map(|r| r.4).collect()
+    }
+}
+
+/// "0.42 s", "3.1 s", "48 s", "2m 05s": a time to the first token.
+pub fn fmt_wait(s: f64) -> String {
+    if s < 0.995 {
+        format!("{s:.2} s")
+    } else if s < 9.95 {
+        format!("{s:.1} s")
+    } else if s < 59.5 {
+        format!("{s:.0} s")
+    } else {
+        let n = s.round() as u64;
+        format!("{}m {:02}s", n / 60, n % 60)
+    }
 }
 
 /// Python's `f"{x:,.0f}"`.
@@ -566,7 +589,7 @@ impl StrataPoller {
         }
         let mut data = r.json;
         if self.basalt {
-            name_prompt_total(&mut data);
+            name_as_strata(&mut data);
         }
         let n = data.get("totals").and_then(|t| t.get("requests"));
         let n = n.filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64);
@@ -594,12 +617,16 @@ impl StrataPoller {
 }
 
 /// Basalt's finished requests carry the whole prompt, the reused part included, as `prompt_tokens`
-/// (serve/service_finish.py): Strata's `prompt_total`, which the prompt-reading speed needs. One that is there stays.
-fn name_prompt_total(doc: &mut Value) {
+/// (serve/service_finish.py): Strata's `prompt_total`, which the prompt-reading speed needs; their `ttft_s` is Strata's
+/// `first_engine_token_s`. One that is there stays.
+fn name_as_strata(doc: &mut Value) {
     let reqs = doc.get_mut("requests").and_then(Value::as_array_mut);
     for req in reqs.into_iter().flatten().filter_map(Value::as_object_mut) {
         if let Some(n) = req.get("prompt_tokens").cloned() {
             req.entry("prompt_total").or_insert(n);
+        }
+        if let Some(s) = req.get("ttft_s").cloned() {
+            req.entry("first_engine_token_s").or_insert(s);
         }
     }
 }
@@ -659,6 +686,7 @@ mod tests {
                      "slots": {"total": 1, "active": 1, "queue_depth": 0}, "queue": [], "kv": null, "preempted": null},
             "requests": [{"id": "req-2", "time": 1766064548.0, "duration_s": 7.5, "finish": "stop",
                           "prompt_tokens": 3100, "reused": 1100, "output_tokens": 239, "prompt_ms": 500.0,
+                          "ttft_s": 0.62,
                           "decode_tok_s": 34.9}],
             "best": {}, "started": 1766064530, "totals": {"since": 1766064530, "requests": 2},
             "hardware": {}, "history": {}});
@@ -670,6 +698,7 @@ mod tests {
         assert_eq!(s.requests[0].decode_tps, Some(34.9));
         assert_eq!(s.requests[0].prompt_tps, Some(4000.0), "2000 tokens read (1100 of 3100 reused) in 0.5 s");
         assert_eq!(s.requests[0].prompt_tokens, Some(2000));
+        assert_eq!(s.requests[0].first_token_s, Some(0.62));
         let strata = StrataPoller::default().poll(&http, true).unwrap();
         assert_eq!(strata.requests[0].prompt_tps, None, "Strata's reader takes its own field names only");
         let live = s.live.unwrap();
@@ -726,6 +755,22 @@ mod tests {
         let lv = s.live.unwrap();
         assert_eq!((lv.queued, lv.decode_tps, lv.decode_tps_mean), (2, None, Some(88.0)));
         assert_eq!(strata_sample(&json!([1])), None);
+    }
+
+    #[test]
+    fn seconds_to_the_first_token() {
+        let doc = json!({"engine": {"model": "m"}, "requests": [
+            req(5, json!({"first_engine_token_s": 3.25})),
+            req(4, json!({"first_engine_token_s": null})), // cancelled before its first token
+            req(3, json!({})),                             // an older engine: unknown, not guessed from prompt_ms
+            req(2, json!({"first_engine_token_s": -1.0})),
+            req(1, json!({"first_engine_token_s": 0.4}))]});
+        let mut store = MetricsStore::new(30);
+        store.ingest(strata_sample(&doc).as_ref(), None);
+        assert_eq!(store.first_token_series(), [0.4, 3.25], "oldest first, the unknown ones left out");
+        assert_eq!(store.decode_series().len(), 5);
+        let text: Vec<String> = [0.0, 0.42, 0.996, 3.14, 9.96, 48.2, 59.6, 125.0].map(fmt_wait).into();
+        assert_eq!(text, ["0.00 s", "0.42 s", "1.0 s", "3.1 s", "10 s", "48 s", "1m 00s", "2m 05s"]);
     }
 
     #[test]

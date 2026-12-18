@@ -709,6 +709,8 @@ fn overview_figures(ui: &AppWindow) {
     ui.set_decode_value("41 tok/s".into());
     ui.set_prompt(floats(&[0.4, 0.75, 1.0, 0.6, 0.82, 0.5, 0.7]));
     ui.set_prompt_value("880 tok/s".into());
+    ui.set_first_token(floats(&[0.3, 0.22, 1.0, 0.35, 0.28, 0.6, 0.26]));
+    ui.set_first_token_value("0.84 s".into());
     ui.set_ctx_number("96K of 128K".into());
     engine_context(ui, true, "");
     ui.set_ctx_shown(true);
@@ -876,7 +878,7 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
         let now: Vec<i32> = ui.get_stat_slots().iter().collect();
         crate::show_stat_slots(&ui, &crate::panels::move_slot(&now, from as usize, to as usize).0);
     });
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 5, 2, 3, 4]);
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 6, 2, 3, 4, 5]);
     let (w, h) = (330u32, 900u32);
     win.set_size(slint::PhysicalSize::new(w, h));
     ui.show().unwrap();
@@ -891,7 +893,7 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     };
     click(40.0, VRAM_LABEL_Y);
     assert!(ui.get_vram_open(), "a still press on the label is the label's click");
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 5, 2, 3, 4], "a click moves nothing");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 1, 6, 2, 3, 4, 5], "a click moves nothing");
     click(40.0, VRAM_LABEL_Y);
     assert!(!ui.get_vram_open());
     // pressed on the label (anywhere on the stat would do) and moved down to the lower half of Generating
@@ -905,7 +907,7 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     win.dispatch_event(WindowEvent::PointerReleased { position: at(60.0, DROP_Y), button: PointerEventButton::Left });
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "vram dropped after Generating: across the header, unpinned");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 6, 2, 3, 1, 4, 5], "vram dropped after Generating: across the header, unpinned");
     assert!(!ui.get_vram_open(), "the drag was no click");
     frame(win, w, h, &dir.join(format!("stats-reordered-{t}.bmp")));
     // from the keys: Tab reaches Memory (a ring around it); Down moves it past the group's header (unpinned), and the
@@ -917,10 +919,10 @@ fn stats_drag(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: boo
     };
     key(slint::platform::Key::Tab);
     key(slint::platform::Key::DownArrow);
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![5, 0, 2, 3, 1, 4], "Down crossed the header");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![6, 0, 2, 3, 1, 4, 5], "Down crossed the header");
     frame(win, w, h, &dir.join(format!("stats-keys-{t}.bmp")));
     key(slint::platform::Key::UpArrow);
-    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 5, 2, 3, 1, 4], "Up pinned it again");
+    assert_eq!(ui.get_stat_slots().iter().collect::<Vec<_>>(), vec![0, 6, 2, 3, 1, 4, 5], "Up pinned it again");
     ui.hide().unwrap();
 }
 
@@ -946,17 +948,18 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     scheme(&ui, light);
     overview_figures(&ui);
     serving(&ui);
-    for k in ["memory", "vram", "context", "decode", "prompt"] {
+    for k in ["memory", "vram", "context", "decode", "prompt", "first_token"] {
         set_pin(&ui, k, true);
     }
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-serving-{t}.bmp")));
     // the pins show only on the stat under the pointer (or with the focus): Video memory hovered, the others not
     hover_shot(win, &ui, (120.0, VRAM_LABEL_Y + 20.0), &dir.join(format!("overview-pin-hover-{t}.bmp")));
-    // the default pins (memory only): the others in the group, closed ("4 more"), then open
+    // the default pins (memory only): the others in the group, closed ("5 more"), then open
     set_pin(&ui, "vram", false);
     set_pin(&ui, "context", false);
     set_pin(&ui, "decode", false);
     set_pin(&ui, "prompt", false);
+    set_pin(&ui, "first_token", false);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-default-{t}.bmp")));
     ui.set_expanded(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-fold-{t}.bmp")));
