@@ -2120,7 +2120,10 @@ fn a_watcher_start_during_the_rebuild_gets_no_turn_on_over_it() {
 #[test]
 fn each_engine_with_a_metrics_document_gets_its_reader() {
     assert!(matches!(Poller::for_engine("strata"), Some(Poller::Strata(_))));
-    assert!(matches!(Poller::for_engine("basalt"), Some(Poller::Strata(_))), "Basalt serves Strata's /metrics");
+    let Some(Poller::Strata(basalt)) = Poller::for_engine("basalt") else { panic!("Basalt serves Strata's /metrics") };
+    assert!(format!("{basalt:?}").contains("no_status: true"), "Basalt's reader never asks /status: {basalt:?}");
+    let Some(Poller::Strata(strata)) = Poller::for_engine("strata") else { panic!() };
+    assert!(format!("{strata:?}").contains("no_status: false"), "Strata's still does");
     assert!(matches!(Poller::for_engine("llama_cpp"), Some(Poller::Llama(_))));
     assert!(Poller::for_engine("other").is_none());
 }

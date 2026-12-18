@@ -542,9 +542,17 @@ pub fn activity_texts(act: &Activity, model: &str) -> (String, String, Option<f6
 #[derive(Debug, Default)]
 pub struct StrataPoller {
     done_n: Option<i64>,
+    /// never ask GET /status how a request ended (Basalt: its idle /status has dropped the phase, which would read
+    /// as "no tool call" over the ending the live polls saw)
+    no_status: bool,
 }
 
 impl StrataPoller {
+    /// The reader for Basalt's server: Strata's /metrics document, the request's ending from the live polls only.
+    pub fn basalt() -> Self {
+        StrataPoller { done_n: None, no_status: true }
+    }
+
     pub fn reset(&mut self) {
         self.done_n = None;
     }
@@ -563,7 +571,7 @@ impl StrataPoller {
         let idle = live.and_then(|l| l.get("state")).and_then(Value::as_str) == Some("idle");
         let mut end = None;
         if let (Some(n), Some(prev)) = (n, self.done_n) {
-            if n > prev && !parallel && idle {
+            if n > prev && !parallel && idle && !self.no_status {
                 let st = http("GET", "/status", 1.5);
                 if st.code == Some(200) && st.json.is_object() && !st.json.get("busy").is_some_and(truthy) {
                     end = Some(strata_request_end(st.json.get("phase"), st.json.get("tool")));
@@ -648,6 +656,37 @@ mod tests {
         assert_eq!((live.state.as_deref(), live.decode_tps), (Some("generating"), Some(34.9)));
         assert_eq!(s.context_window, Some(32768));
         assert_eq!(s.vram_mb, None, "no GPU memory figures: none shown rather than a guess");
+    }
+
+    /// After a request that ended in a tool call, Basalt's idle /status has no phase: its reader never asks it, so
+    /// no "no tool call" ending overrides what the live polls saw. Strata's reader still asks.
+    #[test]
+    fn basalt_reader_never_asks_status_for_the_ending() {
+        use std::cell::RefCell;
+        let polls = |p: &mut StrataPoller| {
+            let n = RefCell::new(0_i64);
+            let asked = RefCell::new(Vec::new());
+            let http = |m: &str, path: &str, _t: f64| {
+                asked.borrow_mut().push(format!("{m} {path}"));
+                let body = if path.starts_with("/status") {
+                    json!({"busy": false, "phase": null})
+                } else {
+                    json!({"engine": {"model": "m"}, "totals": {"requests": *n.borrow()},
+                           "live": {"state": "idle", "queued": 0}, "requests": []})
+                };
+                crate::engines::HttpReply { code: Some(200), json: body, headers: Default::default() }
+            };
+            let first = p.poll(&http, true).unwrap();
+            *n.borrow_mut() = 1; // a request finished
+            let second = p.poll(&http, false).unwrap();
+            (first.last_end, second.last_end, asked.into_inner())
+        };
+        let (_, end, asked) = polls(&mut StrataPoller::basalt());
+        assert_eq!(end, None, "the live polls' ending stands");
+        assert!(!asked.iter().any(|a| a.starts_with("GET /status")), "{asked:?}");
+        let (_, end, asked) = polls(&mut StrataPoller::default());
+        assert_eq!(end, Some(RequestEnd::default()), "Strata unchanged: /status says how it ended");
+        assert!(asked.iter().any(|a| a == "GET /status"));
     }
 
     #[test]

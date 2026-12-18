@@ -608,8 +608,10 @@ enum Poller {
 impl Poller {
     fn for_engine(id: &str) -> Option<Poller> {
         match id {
-            // Basalt's server answers GET /metrics and /status with Strata's documents (serve/service_status.py)
-            "strata" | "basalt" => Some(Poller::Strata(StrataPoller::default())),
+            "strata" => Some(Poller::Strata(StrataPoller::default())),
+            // Basalt's server answers GET /metrics with Strata's document (serve/service_status.py); its idle /status
+            // drops the phase, so the request's ending comes from the live polls only
+            "basalt" => Some(Poller::Strata(StrataPoller::basalt())),
             "llama_cpp" => Some(Poller::Llama(LlamaCppPoller::default())),
             _ => None,
         }
