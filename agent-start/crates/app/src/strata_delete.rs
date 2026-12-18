@@ -21,7 +21,8 @@ pub struct DiskStrata {
     pub cfg_path: PathBuf,
 }
 
-/// What this PC and the settings at `cfg_path` (with the state.json beside them) say now (llama.cpp's tab asks too, before its own delete).
+/// What this PC and the settings at `cfg_path` (with the state.json beside them) say now
+/// (llama.cpp's tab asks too, before its own delete).
 pub fn facts_now(cfg_path: &Path) -> Result<Facts, String> {
     let cfg = config_store::load_config(cfg_path)
         .map_err(|_| "The settings could not be read, so nothing was deleted.".to_string())?;

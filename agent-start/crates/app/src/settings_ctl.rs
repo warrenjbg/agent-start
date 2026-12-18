@@ -26,10 +26,15 @@ pub const MODELS_FOLDER_KEY: &str = "models_folder";
 /// The folder the model picker and the Models window list: the one chosen in Settings while it exists, else the
 /// folder of the model in use, else Downloads\llama-models (models_ctl::download_dir).
 pub fn models_folder(cfg: &serde_json::Value) -> String {
+    models_folder_in(&home(), cfg)
+}
+
+/// The app's data folder.
+fn home() -> std::path::PathBuf {
     // AGENTS.md rule 3: a test never reaches the real data folder (data_dir's own guard is not in this crate's tests)
     #[cfg(test)]
-    assert!(std::env::var_os("AGENT_START_HOME").is_some(), "a test asked the real data folder for the models folder");
-    models_folder_in(&agent_start_system::engine_sys::data_dir(), cfg)
+    assert!(std::env::var_os("AGENT_START_HOME").is_some_and(|h| !h.is_empty()), "a test asked the real data folder");
+    agent_start_system::engine_sys::data_dir()
 }
 
 /// [`models_folder`] with the app's data folder at `home`.
@@ -53,7 +58,7 @@ pub fn folder_key(engine_id: &str) -> &'static str {
 /// pack in use (none: "").
 pub fn basalt_folder(cfg: &serde_json::Value) -> String {
     let state = agent_start_core::config_store::load_state(
-        &agent_start_system::engine_sys::data_dir().join("state.json"),
+        &home().join("state.json"),
     );
     basalt_folder_of(&agent_start_core::pyjson::from_serde(cfg), &state, &|p| std::path::Path::new(p).is_dir())
 }
