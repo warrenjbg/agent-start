@@ -11,6 +11,7 @@
 
 #[cfg(test)]
 mod golden_tests;
+pub mod basalt;
 pub mod llama_cpp;
 pub mod llama_fit;
 pub mod llama_poller;
@@ -23,6 +24,7 @@ use serde_json::Value;
 use crate::ntpath;
 use crate::pyutil::py_repr_value;
 
+pub use basalt::BasaltEngine;
 pub use llama_cpp::LlamaCppEngine;
 pub use strata::StrataEngine;
 
@@ -391,6 +393,7 @@ pub fn backend_of(cfg: &Value) -> String {
 pub fn get_engine(cfg: &Value) -> Box<dyn Engine> {
     match backend_of(cfg).as_str() {
         "llama_cpp" => Box::new(LlamaCppEngine),
+        "basalt" => Box::new(BasaltEngine),
         _ => Box::new(StrataEngine),
     }
 }

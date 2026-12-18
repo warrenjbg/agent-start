@@ -3,6 +3,7 @@
 
 pub mod alias_controller;
 pub mod app_names;
+pub mod basalt_launch;
 pub mod breakdowns;
 pub mod cmdline;
 pub mod config_store;
