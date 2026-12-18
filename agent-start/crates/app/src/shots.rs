@@ -202,10 +202,17 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     ui.set_view(1);
     let w = ui.global::<ModelsData>();
     let row = |n: &str, s: &str, note: &str, sel: bool, ch: bool| FileRow {
+        id: n.into(),
         name: n.into(), size: s.into(), note: if note == "in use" { "" } else { note }.into(), selectable: sel,
         chosen: ch, usable: sel && note.is_empty() && !n.starts_with("mmproj"), current: note == "in use",
-        hint: "".into(),
+        deletable: sel && note.is_empty(), fav: false, hint: "".into(),
     };
+    let tab = |i: i32| {
+        w.set_engines(strs(&["Strata", "llama.cpp", "Basalt"]));
+        w.set_tab(i);
+        w.set_downloads(i == 1);
+    };
+    tab(1);
     // the current model's second line as main.rs writes it (serving: "In use · …"; off: "Selected · …")
     w.set_serving(true);
     w.set_title("llama-models".into());
@@ -217,8 +224,6 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         row("gemma-3-12b-it-Q4_K_M.gguf", "6.8 GB · 4-bit (Q4_K_M)", "", true, true),
         row("mmproj-gemma-3-12b-f16.gguf", "851 MB · pictures add-on", "", true, false),
     ])));
-    w.set_can_delete(true);
-    w.set_can_use(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-{t}.bmp")));
     // off: the current model "Selected"
     {
@@ -233,8 +238,9 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     }
     // the pointer over the second row: its delete and Use show; then over refresh: its tooltip
     hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-hover-{t}.bmp")));
-    hover_shot(win, &ui, (REFRESH_X, 30.0), &dir.join(format!("models-refresh-tip-{t}.bmp")));
+    hover_shot(win, &ui, (REFRESH_X, 74.0), &dir.join(format!("models-refresh-tip-{t}.bmp")));
     // the delete question, in place
+    w.set_asking("gemma-3-12b-it-Q4_K_M.gguf".into());
     w.set_question("Delete gemma-3-12b-it-Q4_K_M.gguf (6.8 GB) for good? It does not go to the Recycle Bin.".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-delete-{t}.bmp")));
     w.set_question("".into());
@@ -271,35 +277,60 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_can_discard(false);
     // Strata's launchers
     w.set_page(0);
-    w.set_strata(true);
-    w.set_title("Strata".into());
-    w.set_facts("3 launchers".into());
+    tab(0);
+    w.set_title("Launchers".into());
+    w.set_facts("4 launchers".into());
     // two launchers of one model, told apart by their run configs' context
     let q = "qwen4-35b-a3b-ud-q4_k_xl";
-    let twin = |s: &str, note: &str, hint: &str| FileRow { hint: hint.into(), ..row(q, s, note, true, false) };
+    let no_delete = |r: FileRow| FileRow { deletable: false, ..r };
+    let twin = |s: &str, note: &str, hint: &str| {
+        no_delete(FileRow { id: s.into(), hint: hint.into(), ..row(q, s, note, true, false) })
+    };
     w.set_rows(ModelRc::new(VecModel::from(vec![
-        twin("In use · run-qwen4-35b-512k.bat", "in use", "512K context"),
-        twin("run-qwen4-35b.bat", "", "256K context"),
-        row("GLM-4.5-Air", "run-glm.bat", "", true, true),
-        row("gpt-oss-120b", "run-oss.bat", "", true, false),
+        twin("In use · 34.0 GB · run-qwen4-35b-512k.bat", "in use", "512K context"),
+        twin("34.0 GB · run-qwen4-35b.bat", "", "256K context"),
+        no_delete(row("GLM-4.5-Air", "61.2 GB · run-glm.bat", "", true, true)),
+        no_delete(row("gpt-oss-120b", "run-oss.bat", "", true, false)),
     ])));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-{t}.bmp")));
     // off: the current launcher "Selected"
     w.set_serving(false);
     let mut off: Vec<FileRow> = w.get_rows().iter().collect();
-    off[0].size = "Selected · run-qwen4-35b-512k.bat".into();
+    off[0].size = "Selected · 34.0 GB · run-qwen4-35b-512k.bat".into();
     w.set_rows(ModelRc::new(VecModel::from(off)));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-off-{t}.bmp")));
     w.set_serving(true);
     hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-strata-hover-{t}.bmp")));
+    // Basalt's packs: a favourite first, the one in use; then looked at while another engine runs, the switch asked
+    tab(2);
+    w.set_title("nano".into());
+    w.set_facts("3 models · 138.4 GB · 30 GB free".into());
+    let nano = "NemoChonk-Nano-95B-A7B-MXFP4-MTP-VISION-V2";
+    let packs = |state: &str, current: bool| {
+        vec![
+            FileRow { fav: true, ..row("Basalt-Small-30B", "18.2 GB", "", true, false) },
+            no_delete(FileRow { current, usable: !current,
+                                ..row(nano, &format!("{state} · 58.8 GB"), "", true, false) }),
+            row("Basalt-Large-120B", "61.4 GB", "", true, false),
+        ]
+    };
+    w.set_rows(ModelRc::new(VecModel::from(packs("In use", true))));
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-basalt-{t}.bmp")));
+    hover_shot(win, &ui, (150.0, ROW2_Y - 50.0), &dir.join(format!("models-basalt-hover-{t}.bmp")));
+    w.set_rows(ModelRc::new(VecModel::from(packs("Last used", false))));
+    w.set_asking(nano.into());
+    w.set_question(format!("Strata is running. Turn it off and switch to {nano}? Its apps come back; Basalt is not \
+                            started.").into());
+    w.set_confirm_label("Turn off and switch".into());
+    w.set_confirm_deletes(false);
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-switch-{t}.bmp")));
+    w.set_question("".into());
     // empty
-    w.set_strata(false);
+    tab(1);
     w.set_title("llama-models".into());
     w.set_facts("0 models · 0.0 GB · 212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
     w.set_hint("No .gguf files in this folder yet · Download one".into());
-    w.set_can_delete(false);
-    w.set_can_use(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("models-empty-{t}.bmp")));
 }
 
@@ -308,7 +339,7 @@ const MEMORY_LEGEND_Y: f32 = 196.0;
 const MODEL_LEGEND_X: f32 = 150.0;
 
 /// Where the Models pictures point (logical px): the second row of the list, the refresh button.
-const ROW2_Y: f32 = 118.0;
+const ROW2_Y: f32 = 162.0;
 const REFRESH_X: f32 = 216.0;
 
 /// The window with the pointer resting at `at` (hover only, nothing pressed), drawn, then the pointer gone.

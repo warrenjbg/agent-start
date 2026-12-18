@@ -1342,6 +1342,13 @@ impl EngineCtl {
         }
     }
 
+    /// The Models page's Use on another engine's model: [`Self::switch_engine`] with a change that also picks the
+    /// model, checked first (as `apply_config` does) so a model that cannot start never turns the running one off.
+    pub fn switch_engine_model(&mut self, write: ConfigWrite, engine: &str, model: &str) -> Result<(), String> {
+        self.trial(&write).map_err(|e| format!("Can't switch to {model}: {e}"))?;
+        self.switch_engine(write, &format!("{model} ({engine})"))
+    }
+
     /// The Behaviour choices as they are now (for the Settings window).
     pub fn behaviour(&self) -> Behaviour {
         Behaviour {

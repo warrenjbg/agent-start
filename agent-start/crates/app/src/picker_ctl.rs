@@ -779,12 +779,105 @@ pub fn tray_list(cfg_path: &std::path::Path) -> (Vec<(String, String)>, Option<S
     tray_items(&list_rows(&cfg).1)
 }
 
-/// tray_list, and beside each item what tells launchers of one model apart (model_menu::twin_hints).
-pub fn tray_list_hints(cfg_path: &std::path::Path) -> (Vec<(String, String)>, Option<String>, Vec<String>) {
-    let cfg = config_store::load_config(cfg_path).unwrap_or_else(|_| config_store::defaults());
-    let rows = list_rows(&cfg).1;
-    let (items, cur) = tray_items(&rows);
-    (items, cur, row_hints(&rows))
+/// Where a row's size comes from when the folder view does not know it (read on a worker).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SizeOf {
+    /// a Strata run config: the pack and .gguf files it names
+    RunConfig(String),
+    File(String),
+}
+
+/// One model an engine can start, for the Models page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShelfRow {
+    /// the model file's (Strata: the launcher's) path, normcased
+    pub id: String,
+    /// the row's key for [`shelf_write`]
+    pub key: String,
+    pub name: String,
+    /// Strata: the launcher's file name
+    pub detail: String,
+    pub hint: String,
+    /// the model this engine is set to (in use, or parked while another engine is)
+    pub current: bool,
+    pub size_of: Option<SizeOf>,
+}
+
+/// config.json as it would be with `engine` in use: that engine's parked launch settings come back
+/// (engine_profiles::switch_own). Unchanged when it is the one in use.
+pub fn cfg_for(cfg: &PyValue, engine: &str) -> PyValue {
+    let old = backend_of(&cfg.to_serde());
+    if old == engine {
+        return cfg.clone();
+    }
+    engine_profiles::switch_own(cfg, &old, engine, Some(&config_store::defaults()))
+}
+
+/// The models `engine` can start, whichever engine is in use, and whether that engine is set up at all.
+pub fn shelf(cfg: &PyValue, engine: &str) -> (Vec<ShelfRow>, bool) {
+    let there = cfg_for(cfg, engine);
+    let ready = match engine {
+        "basalt" => bl::configured_program(&there).is_some(),
+        "llama_cpp" => llama_models::configured_program(&there).is_some(),
+        _ => !model_menu::strata_folders(&there).is_empty(),
+    };
+    (shelf_rows(&list_rows(&there).1), ready)
+}
+
+fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
+    use agent_start_core::ntpath::normcase;
+    // as the folder view names its files: every link resolved
+    let real = |p: &str| agent_start_system::model_files::realpath(p).unwrap_or_else(|| p.to_string());
+    let hints = row_hints(rows);
+    rows.iter()
+        .zip(hints)
+        .filter_map(|(r, hint)| {
+            let key = tray_key(&r.label);
+            let name = key.split_once(" · ").map_or(key.as_str(), |p| p.0).trim().to_string();
+            let (id, detail, size_of) = match &r.pick {
+                Pick::Strata { info, .. } => {
+                    (normcase(&info.bat_path), info.bat_name(), info.config_path.clone().map(SizeOf::RunConfig))
+                }
+                Pick::Llama { launch } => {
+                    let p = real(&llama_models::last_model(&launch.args)?);
+                    (normcase(&p), String::new(), Some(SizeOf::File(p)))
+                }
+                Pick::Basalt { args, .. } => {
+                    let p = real(&bl::pack_of(args)?);
+                    (normcase(&p), String::new(), Some(SizeOf::File(p)))
+                }
+            };
+            Some(ShelfRow { id, key, name, detail, hint, current: r.current, size_of })
+        })
+        .collect()
+}
+
+/// The config change that starts the model `key` of `engine`'s shelf, and its name: the picker's own write, after
+/// the engine switch when another engine is in use. None when the model is no longer listed or already in use.
+pub fn shelf_write(cfg: &PyValue, engine: &str, key: &str) -> Option<(ConfigWrite, String)> {
+    shelf_write_from(cfg, engine, key, &|c| list_rows(c))
+}
+
+fn shelf_write_from(cfg: &PyValue, engine: &str, key: &str, rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>))
+    -> Option<(ConfigWrite, String)> {
+    if backend_of(&cfg.to_serde()) == engine {
+        return tray_write_from(PickerCtl::from_cfg(cfg.clone(), rows_of), key);
+    }
+    let mut p = PickerCtl::from_cfg(cfg_for(cfg, engine), rows_of);
+    let i = p.rows.iter().position(|r| tray_key(&r.label) == key)?;
+    p.choose(i);
+    let name = key.split_once(" · ").map_or(key, |k| k.0).trim().to_string();
+    let model = p.write().map(|(w, _)| w); // None: the model that engine was parked with
+    let engine = engine.to_string();
+    Some((
+        Arc::new(move |c: &mut PyValue| {
+            *c = cfg_for(c, &engine);
+            if let Some(w) = &model {
+                w(c);
+            }
+        }),
+        name,
+    ))
 }
 
 /// For each row: Strata's twins (one model, two launchers) told apart by their run config's context or file name;
@@ -1023,6 +1116,39 @@ mod tests {
         let parked = out.get("engine_profiles").and_then(|t| t.get("strata")).unwrap();
         assert_eq!(parked.get("launch_cmd"), strata.get("launch_cmd"));
         assert_eq!(parked.get("ready_timeout_s"), Some(&PyValue::Int("180".into())));
+    }
+
+    /// Use on another engine's tab: the engine comes back from where it was parked and starts the model picked; the
+    /// engine that was in use is parked whole.
+    #[test]
+    fn a_model_of_another_engine_is_written_with_its_engine() {
+        let basalt = bl::first_setup(r"D:\m\A.basalt", bl::DEFAULT_PORT);
+        let start = basalt_cfg(&basalt);
+        let llama = cfg_for(&start, "llama_cpp");
+        assert_eq!(backend_of(&llama.to_serde()), "llama_cpp");
+        assert_eq!(cfg_for(&llama, "llama_cpp"), llama, "the engine in use: unchanged");
+        let packs = |c: &PyValue| {
+            (String::new(), basalt_rows(c, &[r"D:\m\A.basalt".to_string(), r"D:\m\B.basalt".to_string()]))
+        };
+        // another pack
+        let (write, name) = shelf_write_from(&llama, "basalt", "B", &packs).expect("a change");
+        assert_eq!(name, "B");
+        let mut c = llama.clone();
+        write(&mut c);
+        assert_eq!(backend_of(&c.to_serde()), "basalt");
+        assert_eq!(bl::pack_of(&bl::configured_args(&c)).as_deref(), Some(r"D:\m\B.basalt"));
+        assert_eq!(bl::configured_args(&c)[2..], basalt[2..], "the flags Settings set are kept");
+        // the pack it was parked with: the engine switch alone
+        let (write, _) = shelf_write_from(&llama, "basalt", "A", &packs).expect("the engine changes");
+        let mut c = llama.clone();
+        write(&mut c);
+        assert_eq!(bl::configured_args(&c), basalt);
+        assert!(shelf_write_from(&llama, "basalt", "gone", &packs).is_none());
+        // in use already: nothing to write; another pack of the same engine is the picker's own write
+        assert!(shelf_write_from(&start, "basalt", "A", &packs).is_none());
+        assert!(shelf_write_from(&start, "basalt", "B", &packs).is_some());
+        let rows = shelf_rows(&packs(&start).1);
+        assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.current)).collect::<Vec<_>>(), [("A", true), ("B", false)]);
     }
 
     #[test]

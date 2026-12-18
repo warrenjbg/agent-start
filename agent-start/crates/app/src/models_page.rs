@@ -1,0 +1,211 @@
+//! The Models page's rows, decided here without a window: one engine's models (the tab), each with its state, size
+//! and what it can do. The models come from the picker's own list (picker_ctl::shelf) and, for llama.cpp and Basalt,
+//! from the folder view (core::folder_flow), which alone decides what may be deleted. Favourites are kept in
+//! state.json ([`FAVOURITES_KEY`]) by engine and file, and are listed first.
+
+use std::collections::HashMap;
+
+use agent_start_core::folder_flow::{FolderRow, fmt_size};
+use agent_start_core::ntpath;
+use agent_start_core::pyjson::PyValue;
+
+use crate::picker_ctl::ShelfRow;
+
+/// state.json: the favourite models, as "<engine>|<normcased path>" (the Rust app's own key).
+pub const FAVOURITES_KEY: &str = "favourite_models";
+
+pub fn fav_key(engine: &str, path: &str) -> String {
+    format!("{engine}|{}", ntpath::normcase(path))
+}
+
+pub fn favourites_of(state: &PyValue) -> Vec<String> {
+    match state.get(FAVOURITES_KEY) {
+        Some(PyValue::List(l)) => {
+            l.iter().filter_map(|v| if let PyValue::Str(s) = v { Some(s.clone()) } else { None }).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub fn to_state(favs: &[String]) -> PyValue {
+    PyValue::List(favs.iter().cloned().map(PyValue::Str).collect())
+}
+
+/// The star clicked: the model becomes a favourite, or stops being one.
+pub fn toggle(favs: &mut Vec<String>, key: &str) {
+    match favs.iter().position(|f| f == key) {
+        Some(i) => {
+            favs.remove(i);
+        }
+        None => favs.push(key.to_string()),
+    }
+}
+
+/// What the rows are made from.
+pub struct PageIn<'a> {
+    pub engine: &'a str,
+    /// the settings start this engine now (else it is parked: its model is only the one it last used)
+    pub active: bool,
+    pub serving: bool,
+    /// a model may be switched to now (not while the engine starts or stops)
+    pub enabled: bool,
+    pub shelf: &'a [ShelfRow],
+    pub files: &'a [FolderRow],
+    /// the folder view takes a delete question now
+    pub can_delete: bool,
+    /// sizes read on a worker, by row id (None: could not be read)
+    pub sizes: &'a HashMap<String, Option<u64>>,
+    pub favs: &'a [String],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageRow {
+    /// the model's normcased path (a launcher's, for Strata)
+    pub id: String,
+    pub name: String,
+    /// "In use · 17.3 GB · 4-bit (Q4_K_M)"
+    pub second: String,
+    pub hint: String,
+    pub current: bool,
+    pub usable: bool,
+    pub deletable: bool,
+    pub fav: bool,
+}
+
+pub fn rows(p: &PageIn) -> Vec<PageRow> {
+    let shelf_of = |id: &str| p.shelf.iter().find(|s| s.id == id);
+    let make = |id: String, name: String, size: Option<u64>, fact: &str, shelf: Option<&ShelfRow>,
+                file: Option<&FolderRow>| {
+        let chosen = shelf.is_some_and(|s| s.current);
+        let busy = file.is_some_and(|f| !f.selectable);
+        let state = match (chosen, p.active) {
+            (true, true) if p.serving => "In use",
+            (true, true) => "Selected",
+            _ if busy => "In use",
+            (true, false) => "Last used",
+            _ => "",
+        };
+        let size = size.map(fmt_size).unwrap_or_default();
+        let second = [state, &size, fact].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        PageRow {
+            name,
+            second,
+            hint: shelf.map(|s| s.hint.clone()).unwrap_or_default(),
+            current: chosen && p.active,
+            usable: p.enabled && shelf.is_some() && !(chosen && p.active),
+            // a pack Basalt is set to start stays, parked or not (model_files::delete_pack refuses it too)
+            deletable: p.can_delete && file.is_some_and(|f| f.selectable) && !(chosen && p.engine == "basalt"),
+            fav: p.favs.contains(&fav_key(p.engine, &id)),
+            id,
+        }
+    };
+    let mut out: Vec<PageRow> = Vec::new();
+    let ids: Vec<String> = p.files.iter().map(|f| ntpath::normcase(&f.file.path)).collect();
+    // what the folder does not hold: every Strata launcher; the model in use when it lives elsewhere
+    for s in p.shelf.iter().filter(|s| !ids.contains(&s.id) && (p.engine == "strata" || s.current)) {
+        out.push(make(s.id.clone(), s.name.clone(), p.sizes.get(&s.id).copied().flatten(), &s.detail, Some(s), None));
+    }
+    for (f, id) in p.files.iter().zip(ids) {
+        let shelf = shelf_of(&id);
+        let (name, fact) = if p.engine == "basalt" {
+            (agent_start_core::basalt_launch::pack_label(&f.name), String::new())
+        } else {
+            (f.name.clone(), crate::gguf_fact(&f.name).unwrap_or_default())
+        };
+        out.push(make(id, name, Some(f.file.size), &fact, shelf, Some(f)));
+    }
+    out.sort_by_key(|r| !r.fav); // stable: the rest keeps its order
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_start_core::model_files::ModelFile;
+    use agent_start_core::pyjson::loads;
+
+    const GIB: u64 = 1 << 30;
+
+    fn file(id: u64, path: &str, gib: u64, selectable: bool) -> FolderRow {
+        let name = ntpath::basename(path);
+        FolderRow {
+            id,
+            file: ModelFile { path: path.into(), name: name.clone(), size: gib * GIB, mtime_ns: 1 },
+            name,
+            note: String::new(),
+            size_text: String::new(),
+            selectable,
+        }
+    }
+
+    fn shelf(path: &str, name: &str, current: bool) -> ShelfRow {
+        ShelfRow { id: ntpath::normcase(path), key: name.into(), name: name.into(), detail: String::new(),
+                   hint: String::new(), current, size_of: None }
+    }
+
+    fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],
+                sizes: &'a HashMap<String, Option<u64>>, favs: &'a [String]) -> PageIn<'a> {
+        PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs }
+    }
+
+    #[test]
+    fn basalt_packs_have_sizes_and_the_selected_one_is_never_deletable() {
+        let (a, b) = (r"D:\m\A.basalt", r"D:\m\B.basalt");
+        let sh = [shelf(a, "A", true), shelf(b, "B", false)];
+        let fs = [file(1, a, 58, true), file(2, b, 40, true)];
+        let none = HashMap::new();
+        let r = rows(&page("basalt", true, &sh, &fs, &none, &[]));
+        assert_eq!((r[0].name.as_str(), r[0].second.as_str()), ("A", "In use · 58.0 GB"));
+        assert!(r[0].current && !r[0].usable && !r[0].deletable);
+        assert!(!r[1].current && r[1].usable && r[1].deletable && r[1].second == "40.0 GB");
+        // parked behind another engine: last used, can be switched to, still not deletable
+        let r = rows(&page("basalt", false, &sh, &fs, &none, &[]));
+        assert_eq!(r[0].second, "Last used · 58.0 GB");
+        assert!(!r[0].current && r[0].usable && !r[0].deletable);
+        // a pack some running Basalt has open
+        let fs = [file(1, a, 58, true), file(2, b, 40, false)];
+        let r = rows(&page("basalt", true, &sh, &fs, &none, &[]));
+        assert!(!r[1].deletable && r[1].second.starts_with("In use"));
+        // nothing while a question or a delete is open, or the engine starts
+        let mut p = page("basalt", true, &sh, &fs, &none, &[]);
+        (p.can_delete, p.enabled) = (false, false);
+        assert!(rows(&p).iter().all(|r| !r.deletable && !r.usable));
+    }
+
+    #[test]
+    fn strata_launchers_show_their_size_and_are_never_deletable() {
+        let mut sh = [shelf(r"C:\L\run-a.bat", "Qwen", true), shelf(r"C:\L\run-b.bat", "GLM", false)];
+        sh[0].detail = "run-a.bat".into();
+        let sizes = HashMap::from([(sh[0].id.clone(), Some(34 * GIB)), (sh[1].id.clone(), None)]);
+        let r = rows(&page("strata", true, &sh, &[], &sizes, &[]));
+        assert_eq!(r[0].second, "In use · 34.0 GB · run-a.bat");
+        assert_eq!(r[1].second, "", "a size that cannot be read is not guessed");
+        assert!(r.iter().all(|r| !r.deletable));
+    }
+
+    #[test]
+    fn llama_files_favourites_first_and_a_model_kept_elsewhere() {
+        let (a, b, v) = (r"C:\m\a-Q4_K_M.gguf", r"C:\m\b.gguf", r"C:\m\mmproj-a.gguf");
+        let sh = [shelf(r"D:\else\c.gguf", "c", true), shelf(a, "a", false), shelf(b, "b", false)];
+        let fs = [file(1, a, 5, true), file(2, b, 6, true), file(3, v, 1, true)];
+        let sizes = HashMap::new();
+        let favs = [fav_key("llama_cpp", r"C:\M\B.gguf"), fav_key("basalt", a)];
+        let r = rows(&page("llama_cpp", true, &sh, &fs, &sizes, &favs));
+        let names: Vec<&str> = r.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["b.gguf", "c", "a-Q4_K_M.gguf", "mmproj-a.gguf"], "the other engine's star does not count");
+        assert!(r[0].fav && r[1].current && !r[1].deletable, "a file outside the folder is never deletable");
+        assert_eq!(r[2].second, "5.0 GB · 4-bit (Q4_K_M)");
+        assert!(!r[3].usable && r[3].deletable, "a vision add-on is not started by itself");
+    }
+
+    #[test]
+    fn favourites_are_kept_in_state() {
+        let mut f = favourites_of(&loads(r#"{"favourite_models": ["basalt|d:\\m\\a.basalt", 3]}"#).unwrap());
+        assert_eq!(f, [r"basalt|d:\m\a.basalt"]);
+        toggle(&mut f, "strata|x");
+        toggle(&mut f, r"basalt|d:\m\a.basalt");
+        assert_eq!(f, ["strata|x"]);
+        assert_eq!(to_state(&f), PyValue::List(vec![PyValue::Str("strata|x".into())]));
+        assert!(favourites_of(&loads(r#"{"favourite_models": "x"}"#).unwrap()).is_empty());
+    }
+}

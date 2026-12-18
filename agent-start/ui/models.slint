@@ -1,44 +1,51 @@
-// Models: the models the engine can start - llama.cpp's .gguf files in the models folder, or Strata's launchers -
-// one row each on dividers (the name, then its size and one useful fact, quieter). A row's Use (the same path as the
-// tray's "Switch model") and, for a .gguf file, delete appear while the pointer is over it or it has the keyboard's
-// focus; delete asks in place naming the file and its size. "Download" opens a sub-page for a .gguf from a public
-// Hugging Face repo. All behaviour lives in Rust (core::folder_flow, model_files, hf_download; app::models_ctl,
-// picker_ctl); this file only draws and forwards. Its figures and callbacks are the ModelsData global.
+// Models: the models each engine can start, one engine at a time (the tabs on top): llama.cpp's .gguf files, Basalt's
+// packs, Strata's launchers. One row each on dividers (the name, then its size and one useful fact, quieter),
+// favourites first. A row's star, Use (the picker's switch; a model of another engine brings its engine) and, for a
+// file, delete appear while the pointer is over it or it has the keyboard's focus; delete asks in place naming the
+// file and its size, and so does a switch that turns a running engine off. "Download" opens a sub-page for a .gguf
+// from a public Hugging Face repo. All behaviour lives in Rust (core::folder_flow, model_files, hf_download;
+// app::models_ctl, models_page, picker_ctl); this file only draws and forwards, through the ModelsData global.
 import { Theme, Motion } from "theme.slint";
-import { Button, Divider, Link, Badge, Tick, Bar } from "widgets.slint";
+import { Button, Divider, Link, Badge, Tick, Bar, Segment, SegmentBar } from "widgets.slint";
 import { LineEdit, ScrollView } from "std-widgets.slint";
 
 export struct FileRow {
+    id: string,         // the list: what a click is about (the model's path)
     name: string,
     size: string,       // the quieter second line: size and one fact
     note: string,       // a small badge ("in use", "current"); empty: none
     selectable: bool,
-    chosen: bool,       // the list: the row a delete question is about; the download: a ticked file
+    chosen: bool,       // the download: a ticked file
     usable: bool,       // the list: Use can switch to it now (not the current model, not while starting / stopping)
     current: bool,      // the model configured (or loaded now): the raised row with the accent bar and a check
+    deletable: bool,    // the list: the folder view takes a delete question about it now
+    fav: bool,          // the list: a favourite (listed first, its star always shown)
     hint: string,       // muted beside the name: what tells two launchers of one model apart ("512K context")
 }
 
 export global ModelsData {
     in-out property <int> page;             // 0 the list, 1 download from Hugging Face
-    in-out property <bool> strata;          // the list is Strata's launchers (no files, no delete, no download)
+    in-out property <[string]> engines;     // the tabs
+    in-out property <int> tab;              // the engine whose models are shown (not always the one in use)
+    in-out property <bool> downloads;       // the tab's models can be downloaded (llama.cpp)
     in-out property <bool> serving;         // the engine serves: the current row is "In use", else "Selected"
-    in-out property <string> strata-key;   // the launcher selected (its key in the tray's list)
-    in-out property <string> title;         // the folder's name ("llama-models") or "Strata"
+    in-out property <string> title;         // the folder's name ("llama-models") or "Launchers"
     in-out property <string> facts;         // "3 models · 24.9 GB · 212 GB free" / "3 launchers"
     in-out property <string> folder;        // the models folder, cut in the middle to keep its end
     in-out property <string> free;
     // the list
     in-out property <[FileRow]> rows;
     in-out property <string> hint;
-    in-out property <bool> can-delete;
-    in-out property <bool> can-use;
-    in-out property <string> question;      // non-empty: the delete question is up
+    in-out property <string> asking;        // the row a question is about
+    in-out property <string> question;      // non-empty: the question is up (a delete, or a switch of engines)
+    in-out property <string> confirm-label: "Delete for good";
+    in-out property <bool> confirm-deletes: true; // a red button
     in-out property <string> message;
     in-out property <int> message-tone;     // 0 info, 1 warn, 2 error
-    callback choose(int);
-    callback use-chosen();
-    callback ask();
+    callback pick-tab(int);
+    callback use(string);
+    callback delete(string);
+    callback star(string);
     callback keep();
     callback confirm();
     callback refresh();
@@ -127,26 +134,30 @@ component ModelRow inherits FocusScope {
     in property <bool> first;
     in property <bool> after-current; // the row above is the current one (its fill ends where the divider would be)
     in property <bool> actions;       // the list (Use / delete); false: the download's files (a tick)
-    in property <bool> deletable;
     callback choose();
     callback use();
     callback delete();
-    property <bool> asking: root.actions && root.item.chosen && ModelsData.question != "";
+    callback star();
+    property <bool> asking: root.actions && root.item.id == ModelsData.asking && ModelsData.question != "";
     property <bool> show: root.actions && !root.asking && (rt.has-hover || root.has-focus);
     height: lay.preferred-height;
     focus-on-click: false;
-    focus-on-tab-navigation: root.item.selectable;
+    focus-on-tab-navigation: root.actions || root.item.selectable;
     accessible-role: list-item;
     accessible-label: root.item.name + (root.item.hint != "" ? ", " + root.item.hint : "")
         + (root.item.current ? (ModelsData.serving ? ", in use" : ", selected") : "")
+        + (root.item.fav ? ", favourite" : "")
         + (root.item.note != "" ? ", " + root.item.note : "");
     accessible-description: root.item.size;
     accessible-item-selected: root.item.chosen;
-    accessible-action-default => { root.choose(); }
+    accessible-action-default => {
+        if !root.actions { root.choose(); } else if root.item.usable { root.use(); }
+    }
     key-pressed(e) => {
         if !root.actions && (e.text == Key.Return || e.text == " ") { root.choose(); return accept; }
         if root.actions && e.text == Key.Return && root.item.usable { root.use(); return accept; }
-        if root.actions && e.text == Key.Delete && root.deletable { root.delete(); return accept; }
+        if root.actions && e.text == Key.Delete && root.item.deletable { root.delete(); return accept; }
+        if root.actions && (e.text == "f" || e.text == "F") { root.star(); return accept; }
         return reject;
     }
     if !root.first && !root.item.current && !root.after-current: Rectangle {
@@ -179,7 +190,7 @@ component ModelRow inherits FocusScope {
     }
     // the row's buttons sit inside its touch area: it keeps its hover while the pointer is over them
     rt := TouchArea {
-        enabled: root.item.selectable;
+        enabled: root.actions || root.item.selectable;
         mouse-cursor: root.item.selectable && !root.actions ? pointer : default;
         clicked => { if !root.actions { root.choose(); } }
         lay := VerticalLayout {
@@ -243,7 +254,7 @@ component ModelRow inherits FocusScope {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                if root.show && root.deletable: VerticalLayout {
+                if root.show && root.item.deletable: VerticalLayout {
                     alignment: center;
                     IconButton {
                         icon: "\u{E74D}";
@@ -261,8 +272,20 @@ component ModelRow inherits FocusScope {
                         clicked => { root.use(); }
                     }
                 }
+                // the star: always there on a favourite, else with the row's other buttons. Its place at the right
+                // edge is kept free, so no other button ever appears under a pointer on its way to it
+                if root.actions: VerticalLayout {
+                    alignment: center;
+                    width: Theme.hit;
+                    if root.item.fav || root.show: IconButton {
+                        icon: root.item.fav ? Theme.i-starred : Theme.i-star;
+                        tint: root.item.fav ? Theme.text : Theme.text-2;
+                        label: (root.item.fav ? "Remove from favourites: " : "Add to favourites: ") + root.item.name;
+                        clicked => { root.star(); }
+                    }
+                }
             }
-            // the delete question, in place: the file and its size
+            // the question, in place: the file and its size, or what a switch turns off
             if root.asking: VerticalLayout {
                 spacing: 8px;
                 Text {
@@ -275,9 +298,9 @@ component ModelRow inherits FocusScope {
                     spacing: 8px;
                     alignment: start;
                     Button {
-                        kind: 3;
+                        kind: ModelsData.confirm-deletes ? 3 : 1;
                         h: 30px;
-                        label: "Delete for good";
+                        label: ModelsData.confirm-label;
                         clicked => { ModelsData.confirm(); }
                     }
                     Button {
@@ -299,6 +322,15 @@ export component ModelsView inherits Rectangle {
             padding-top: 12px;
             spacing: 10px;
             alignment: start;
+            // the engines; looking at one does not switch to it
+            SegmentBar {
+                for name[i] in ModelsData.engines: Segment {
+                    horizontal-stretch: 1;
+                    label: name;
+                    on: ModelsData.tab == i;
+                    clicked => { ModelsData.pick-tab(i); }
+                }
+            }
             // the folder's name, then its facts; Download and refresh at the right
             HorizontalLayout {
                 spacing: 6px;
@@ -329,7 +361,7 @@ export component ModelsView inherits Rectangle {
                         clicked => { ModelsData.refresh(); }
                     }
                 }
-                if !ModelsData.strata: VerticalLayout {
+                if ModelsData.downloads: VerticalLayout {
                     alignment: center;
                     Button {
                         kind: 1;
@@ -352,10 +384,9 @@ export component ModelsView inherits Rectangle {
                     first: i == 0;
                     after-current: i > 0 && ModelsData.rows[i - 1].current;
                     actions: true;
-                    deletable: !ModelsData.strata && ModelsData.can-delete && row.selectable;
-                    choose => { ModelsData.choose(i); }
-                    use => { ModelsData.choose(i); ModelsData.use-chosen(); }
-                    delete => { ModelsData.choose(i); ModelsData.ask(); }
+                    use => { ModelsData.use(row.id); }
+                    delete => { ModelsData.delete(row.id); }
+                    star => { ModelsData.star(row.id); }
                 }
             }
             if ModelsData.message != "": Tone {

@@ -207,6 +207,41 @@ pub fn context_label(tokens: Option<i64>) -> String {
     }
 }
 
+/// The model files a run config names: its `--pack` folder(s) and every .gguf in its args, each once, absolute paths
+/// only. What several launchers share is named by each of them.
+pub fn model_parts(run_cfg: &PyValue) -> (Vec<String>, Vec<String>) {
+    let args: Vec<String> = match run_cfg.get("args") {
+        Some(PyValue::List(a)) => a.iter().map(py_str).collect(),
+        _ => Vec::new(),
+    };
+    let (mut packs, mut files): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut flag = String::new();
+    for a in &args {
+        let (f, v) = match a.split_once('=') {
+            Some((f, v)) if a.starts_with("--") => (f.to_string(), v),
+            _ if a.starts_with("--") => {
+                flag.clone_from(a);
+                continue;
+            }
+            _ => (std::mem::take(&mut flag), a.as_str()),
+        };
+        if !ntpath::isabs(v) {
+            continue;
+        }
+        let list = if f == "--pack" {
+            &mut packs
+        } else if v.to_lowercase().ends_with(".gguf") {
+            &mut files
+        } else {
+            continue;
+        };
+        if !list.iter().any(|p| ntpath::normcase(p) == ntpath::normcase(v)) {
+            list.push(v.to_string());
+        }
+    }
+    (packs, files)
+}
+
 #[cfg(test)]
 mod tests {
     //! tests/test_strata_tuning.py t_module, and golden parity with strata_tuning.py.
@@ -265,6 +300,17 @@ mod tests {
         assert_eq!(context_label(Some(48000)), "48,000 tokens");
         assert_eq!(context_label(None), "As in the launcher");
         assert!(copy_text("C:\\x\\a.json", Some(b"not json"), &Choice::default()).unwrap_err().contains("a.json"));
+    }
+
+    #[test]
+    fn model_parts_are_the_pack_and_each_gguf_once() {
+        let r = loads(r#"{"args": ["--pack", "C:\\packs\\m", "--native", "E:\\M\\a.gguf", "--native-dense-gguf",
+            "e:\\m\\A.GGUF", "--ple-gguf=E:\\M\\b.gguf", "--expert-profile", "E:\\M\\p.bin", "--vision",
+            "--max-context", "262144", "--mtp", "C:\\mtp\\rt", "rel.gguf"]}"#).unwrap();
+        let (packs, files) = model_parts(&r);
+        assert_eq!(packs, [r"C:\packs\m"]);
+        assert_eq!(files, [r"E:\M\a.gguf", r"E:\M\b.gguf"]);
+        assert_eq!(model_parts(&loads("{}").unwrap()), (vec![], vec![]));
     }
 
     #[test]

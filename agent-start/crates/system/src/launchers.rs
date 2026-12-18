@@ -134,6 +134,48 @@ pub fn run_config_tuning(path: &str) -> Option<Tuning> {
     strata_tuning::tuning_of(strata_tuning::parse_run_config(&std::fs::read(path).ok()?).as_ref())
 }
 
+/// The size on disk of the model a Strata run config starts: its pack folder and .gguf files, each once. None when
+/// the config names none, or one of them cannot be read (no size rather than one too small).
+pub fn strata_model_size(config_path: &str) -> Option<u64> {
+    let meta = std::fs::metadata(config_path).ok()?;
+    if meta.len() > launcher_bat::MAX_CONFIG_BYTES {
+        return None;
+    }
+    let run = strata_tuning::parse_run_config(&std::fs::read(config_path).ok()?)?;
+    let (packs, files) = strata_tuning::model_parts(&run);
+    if packs.is_empty() && files.is_empty() {
+        return None;
+    }
+    let mut total = 0u64;
+    for p in packs.iter().chain(&files) {
+        total += size_of(Path::new(p))?;
+    }
+    Some(total)
+}
+
+/// A file's size, or the sum of a folder's files (links are not followed; at most 5000 entries).
+fn size_of(path: &Path) -> Option<u64> {
+    let m = std::fs::metadata(path).ok()?;
+    if m.is_file() {
+        return Some(m.len());
+    }
+    let (mut total, mut left) = (0u64, 5000usize);
+    let mut todo = vec![path.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).ok()? {
+            let e = e.ok()?;
+            left = left.checked_sub(1)?;
+            let m = e.metadata().ok()?;
+            if m.is_dir() {
+                todo.push(e.path());
+            } else if m.is_file() {
+                total += m.len();
+            }
+        }
+    }
+    Some(total)
+}
+
 const MIN_MODEL_BYTES: u64 = 100 * 1024 * 1024;
 /// FILE_ATTRIBUTE_RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS | OFFLINE: a cloud placeholder, not on this PC.
 const CLOUD_ONLY: u32 = 0x40000 | 0x400000 | 0x1000;
@@ -231,6 +273,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_strata_models_size_is_its_pack_and_ggufs_each_once() {
+        let d = tmp("strata-size");
+        std::fs::create_dir_all(d.join("pack").join("sub")).unwrap();
+        std::fs::write(d.join("pack").join("a.bin"), [0u8; 10]).unwrap();
+        std::fs::write(d.join("pack").join("sub").join("b.bin"), [0u8; 5]).unwrap();
+        std::fs::write(d.join("m.gguf"), [0u8; 100]).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        let cfg = |args: serde_json::Value| {
+            std::fs::write(d.join("run.json"), serde_json::json!({ "args": args }).to_string()).unwrap();
+            strata_model_size(&p("run.json"))
+        };
+        let both = serde_json::json!(["--pack", p("pack"), "--native", p("m.gguf"), "--ple-gguf", p("m.gguf")]);
+        assert_eq!(cfg(both), Some(115));
+        let gone = serde_json::json!(["--native", p("m.gguf"), "--ple-gguf", p("gone.gguf")]);
+        assert_eq!(cfg(gone), None, "a part is gone: no size");
+        assert_eq!(cfg(serde_json::json!(["--max-context", "8"])), None);
+        assert_eq!(strata_model_size(&p("no.json")), None);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

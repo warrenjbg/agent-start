@@ -1,25 +1,31 @@
-//! The models window's side of the app: the real [`FolderFiles`] (model_files on this PC's disk), the folder view's
-//! flow (core::folder_flow), and one Hugging Face download at a time (system::hf_download) on a worker thread.
+//! The Models page's side of the app: the real [`FolderFiles`] (model_files on this PC's disk) for llama.cpp's files
+//! and for Basalt's packs, a folder flow (core::folder_flow) for each, the favourites and sizes, and one
+//! Hugging Face download at a time (system::hf_download) on a worker thread.
 //!
 //! Every file operation goes through model_files (list, serving scan, the one delete) or hf_download (its own
 //! proven parts only). Workers send their results back over a channel; the window's timer calls [`ModelsCtl::poll`]
 //! on the UI thread, which applies them and redraws.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
+use agent_start_core::config_store;
 use agent_start_core::download_fmt::{DownloadProgress, fmt_free};
 use agent_start_core::folder_flow::{Answer, FolderFiles, FolderFlow, Job, Tone, fmt_size};
 use agent_start_core::hf_download::{HfError, HfFile, Hub, Kind, RepoListing};
-use agent_start_core::model_files::{self, ModelFile, ModelFileError};
+use agent_start_core::model_files::{self, Family, Kind as FileKind, ModelFile, ModelFileError};
 use agent_start_core::ntpath;
 use agent_start_system::hf_download::{self as hf, DownloadOpts};
-use agent_start_system::model_files::{WinModelFs, llama_servers};
+use agent_start_system::model_files::{WinModelFs, basalt_servers, llama_servers};
+
+use crate::models_page;
+use crate::picker_ctl::{ENGINES, ShelfRow, SizeOf};
 
 /// model_files on the real disk. delete is model_files::delete and nothing else.
 pub struct DiskFiles;
@@ -36,6 +42,40 @@ impl FolderFiles for DiskFiles {
     }
     fn delete(&self, file: &ModelFile, folder: &str, serving: &BTreeSet<String>) -> Result<u64, ModelFileError> {
         model_files::delete(file, folder, serving, &WinModelFs)
+    }
+}
+
+/// Basalt's packs on the real disk. delete is model_files::delete_pack and nothing else; the packs the settings
+/// start (in use or parked) are read from config.json at `cfg_path` right before it.
+pub struct DiskPacks {
+    pub cfg_path: PathBuf,
+}
+
+impl FolderFiles for DiskPacks {
+    fn list_folder(&self, dest: &str) -> Vec<ModelFile> {
+        model_files::list_family(Family::BasaltPack, dest, &WinModelFs)
+    }
+    fn serving_paths(&self) -> BTreeSet<String> {
+        model_files::pack_serving(&basalt_servers(), &WinModelFs)
+    }
+    fn is_served(&self, path: &str, keys: &BTreeSet<String>) -> bool {
+        model_files::is_served(path, keys, &WinModelFs)
+    }
+    fn in_use_note(&self) -> &'static str {
+        "· in use by Basalt"
+    }
+    fn hint_empty(&self) -> &'static str {
+        "No .basalt packs in this folder."
+    }
+    fn delete(&self, file: &ModelFile, folder: &str, serving: &BTreeSet<String>) -> Result<u64, ModelFileError> {
+        let Ok(cfg) = config_store::load_config(&self.cfg_path) else {
+            return Err(ModelFileError {
+                kind: FileKind::Failed,
+                message: format!("The settings could not be read, so {} was not deleted.", model_files::label(file)),
+            });
+        };
+        let selected = agent_start_core::basalt_launch::packs_in_settings(&cfg).into_iter().collect();
+        model_files::delete_pack(file, folder, serving, &selected, &WinModelFs)
     }
 }
 
@@ -63,8 +103,10 @@ enum HfMsg {
     Done(Result<String, HfError>),
     /// the partial download of a file was discarded (or why not)
     Discarded(Result<String, HfError>),
-    /// the models folder's free space (read on a worker; None: unknown)
-    Free(Option<u64>),
+    /// a models folder's free space (read on a worker; None: unknown): (Basalt's folder, bytes)
+    Free(bool, Option<u64>),
+    /// models' sizes by row id
+    Sizes(Vec<(String, Option<u64>)>),
 }
 
 /// What the window shows (a snapshot taken after each change).
@@ -72,12 +114,13 @@ pub struct View {
     pub folder: String,
     /// "212 GB free" beside the folder ('' when unknown)
     pub free: String,
-    pub rows: Vec<(String, String, String, bool, bool)>,
-    /// the listed files' total size, in bytes
-    pub total_bytes: u64,
     pub hint: String,
-    pub can_delete: bool,
+    /// the row a question is about (its id), the question, and the button that says yes
+    pub asking: String,
     pub question: String,
+    pub confirm: &'static str,
+    /// yes deletes for good (a red button); else it switches engines
+    pub deletes: bool,
     pub message: String,
     pub tone: i32,
     pub hf_rows: Vec<(String, String, String, bool, bool)>,
@@ -93,8 +136,23 @@ pub struct View {
 }
 
 pub struct ModelsCtl {
+    /// the engine whose models are shown (an index into picker_ctl::ENGINES)
+    tab: usize,
+    /// llama.cpp's models folder, and Basalt's
     flow: FolderFlow,
     answers: Receiver<Answer>,
+    packs: FolderFlow,
+    pack_answers: Receiver<Answer>,
+    cfg_path: PathBuf,
+    state_path: PathBuf,
+    favs: Vec<String>,
+    /// sizes the folder views do not know, by row id, and those asked for already
+    sizes: HashMap<String, Option<u64>>,
+    sized: RefCell<HashSet<String>>,
+    /// a model of another engine picked while this one runs: (its row id, the question) waits for an answer
+    switch_ask: Option<(String, String)>,
+    /// why a pick was refused
+    note: String,
     dirty: Rc<Cell<bool>>,
     hub: Hub,
     hf_tx: Sender<HfMsg>,
@@ -118,6 +176,7 @@ pub struct ModelsCtl {
     progress: DownloadProgress,
     t0: Instant,
     free: Option<u64>,
+    pack_free: Option<u64>,
 }
 
 fn tone(t: Tone) -> i32 {
@@ -130,7 +189,8 @@ fn tone(t: Tone) -> i32 {
 
 impl ModelsCtl {
     /// A fresh folder flow for `dest` and the channel its workers answer on.
-    fn make_flow(dest: &str, dirty: &Rc<Cell<bool>>) -> (FolderFlow, Receiver<Answer>) {
+    fn make_flow(dest: &str, files: Arc<dyn FolderFiles>, dirty: &Rc<Cell<bool>>)
+        -> (FolderFlow, Receiver<Answer>) {
         let (tx, answers) = channel::<Answer>();
         let spawn = move |job: Job| {
             let tx = tx.clone();
@@ -139,63 +199,204 @@ impl ModelsCtl {
             }).is_ok()
         };
         let d = dirty.clone();
-        let flow = FolderFlow::new(dest, Arc::new(DiskFiles), Box::new(spawn)).on_change(Box::new(move || d.set(true)));
+        let flow = FolderFlow::new(dest, files, Box::new(spawn)).on_change(Box::new(move || d.set(true)));
         (flow, answers)
     }
 
-    /// The window opens again after a close: a fresh folder view (the closed one ignores every later answer); the
-    /// download state (a download still running, its Cancel, its result) is kept.
-    pub fn reopen(&mut self) {
-        let dest = self.flow.dest_dir().to_string();
-        (self.flow, self.answers) = Self::make_flow(&dest, &self.dirty);
+    /// The window opens again after a close: fresh folder views (the closed ones ignore every later answer) of the
+    /// folders as they are set now; the download state (a download still running, its Cancel, its result) is kept,
+    /// and with it the folder it writes to.
+    pub fn reopen(&mut self, dest: &str, packs: &str) {
+        let dest = if self.downloading { self.flow.dest_dir().to_string() } else { dest.to_string() };
+        (self.flow, self.answers) = Self::make_flow(&dest, Arc::new(DiskFiles), &self.dirty);
+        let files = Arc::new(DiskPacks { cfg_path: self.cfg_path.clone() });
+        (self.packs, self.pack_answers) = Self::make_flow(packs, files, &self.dirty);
+        self.switch_ask = None;
+        self.refresh();
+    }
+
+    /// Both folders read again, and every size and free space with them.
+    pub fn refresh(&mut self) {
         self.flow.refresh();
+        self.packs.refresh();
+        self.sized.borrow_mut().clear();
+        self.note.clear();
         self.read_free();
     }
 
-    /// The folder's free space, read on a worker (a slow drive never holds the window); poll() takes it.
+    /// The folders' free space, read on a worker (a slow drive never holds the window); poll() takes it.
     fn read_free(&self) {
-        let (tx, dest) = (self.hf_tx.clone(), self.flow.dest_dir().to_string());
-        let _ = std::thread::Builder::new().name("models-free".into()).spawn(move || {
-            let _ = tx.send(HfMsg::Free(hf::free_space(&dest)));
+        for (packs, dest) in [(false, self.flow.dest_dir()), (true, self.packs.dest_dir())] {
+            if dest.is_empty() {
+                continue;
+            }
+            let (tx, dest) = (self.hf_tx.clone(), dest.to_string());
+            let _ = std::thread::Builder::new().name("models-free".into()).spawn(move || {
+                let _ = tx.send(HfMsg::Free(packs, hf::free_space(&dest)));
+            });
+        }
+    }
+
+    /// Read the sizes of rows no folder view knows (once each until the next refresh), on a worker.
+    pub fn want_sizes(&self, shelf: &[ShelfRow]) {
+        let mut sized = self.sized.borrow_mut();
+        let want: Vec<(String, SizeOf)> = shelf
+            .iter()
+            .filter_map(|s| s.size_of.clone().map(|o| (s.id.clone(), o)))
+            .filter(|(id, _)| !sized.contains(id))
+            .collect();
+        if want.is_empty() {
+            return;
+        }
+        sized.extend(want.iter().map(|(id, _)| id.clone()));
+        let tx = self.hf_tx.clone();
+        let _ = std::thread::Builder::new().name("models-sizes".into()).spawn(move || {
+            let read = |o: &SizeOf| match o {
+                SizeOf::RunConfig(p) => agent_start_system::launchers::strata_model_size(p),
+                SizeOf::File(p) => std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len()),
+            };
+            let _ = tx.send(HfMsg::Sizes(want.into_iter().map(|(id, o)| { let n = read(&o); (id, n) }).collect()));
         });
+    }
+
+    pub fn sizes(&self) -> &HashMap<String, Option<u64>> {
+        &self.sizes
+    }
+
+    pub fn favourites(&self) -> &[String] {
+        &self.favs
+    }
+
+    /// The star of a row of the tab shown: kept in state.json at once.
+    pub fn toggle_favourite(&mut self, id: &str) {
+        let key = models_page::fav_key(self.engine(), id);
+        models_page::toggle(&mut self.favs, &key);
+        let update = [(models_page::FAVOURITES_KEY, models_page::to_state(&self.favs))];
+        if let Err(e) = config_store::save_state(&self.state_path, &update) {
+            self.note = format!("The favourite could not be saved ({e}).");
+        }
+        self.dirty.set(true);
+    }
+
+    pub fn tab(&self) -> usize {
+        self.tab
+    }
+
+    /// The tab's engine id.
+    pub fn engine(&self) -> &'static str {
+        ENGINES[self.tab].0
+    }
+
+    /// Another engine's models are shown; a question left open is answered with Keep.
+    pub fn set_tab(&mut self, i: usize) {
+        if i < ENGINES.len() && i != self.tab {
+            self.keep();
+            self.tab = i;
+            self.note.clear();
+            self.dirty.set(true);
+        }
+    }
+
+    /// The folder view of the tab shown (Strata has launchers, not a folder of files).
+    pub fn files(&self) -> Option<&FolderFlow> {
+        match self.engine() {
+            "llama_cpp" => Some(&self.flow),
+            "basalt" => Some(&self.packs),
+            _ => None,
+        }
+    }
+
+    fn files_mut(&mut self) -> Option<&mut FolderFlow> {
+        match self.engine() {
+            "llama_cpp" => Some(&mut self.flow),
+            "basalt" => Some(&mut self.packs),
+            _ => None,
+        }
+    }
+
+    /// Delete on a row: the folder view's question about that very file.
+    pub fn ask_delete(&mut self, id: &str) {
+        self.note.clear();
+        self.switch_ask = None;
+        let Some(f) = self.files_mut() else { return };
+        let row = f.rows().iter().find(|r| ntpath::normcase(&r.file.path) == id).map(|r| r.id);
+        if row.is_some() && f.choose(row) {
+            f.ask();
+        }
+    }
+
+    /// Use on a model of another engine while this one runs: asked first.
+    pub fn ask_switch(&mut self, id: &str, question: String) {
+        self.keep();
+        self.note.clear();
+        self.switch_ask = Some((id.to_string(), question));
+        self.dirty.set(true);
+    }
+
+    /// Keep: whatever question is open goes, nothing happens.
+    pub fn keep(&mut self) {
+        self.switch_ask = None;
+        if let Some(f) = self.files_mut() {
+            f.keep();
+        }
+        self.dirty.set(true);
+    }
+
+    /// Yes: a delete starts here; a switch question hands back the row to switch to.
+    pub fn confirm(&mut self) -> Option<String> {
+        if let Some((id, _)) = self.switch_ask.take() {
+            self.dirty.set(true);
+            return Some(id);
+        }
+        if let Some(f) = self.files_mut() {
+            f.confirm();
+        }
+        None
+    }
+
+    pub fn refuse(&mut self, why: String) {
+        self.note = why;
+        self.dirty.set(true);
     }
 
     /// Something here would be cut short by the app exiting for an update: a download, a delete, or the delete
     /// question waiting for an answer.
     pub fn holds_exit(&self) -> bool {
-        self.downloading || self.flow.busy() || self.flow.asked().is_some()
+        self.downloading || [&self.flow, &self.packs].iter().any(|f| f.busy() || f.asked().is_some())
     }
 
     /// A close that waited for a delete may go ahead now.
     pub fn close_pending_done(&mut self) -> bool {
-        self.flow.closing() && !self.flow.closed() && self.flow.can_close() && self.flow.close()
+        let waited = |f: &mut FolderFlow| f.closing() && !f.closed() && f.can_close() && f.close();
+        let done = waited(&mut self.flow) | waited(&mut self.packs);
+        done && self.closed()
     }
 
-    pub fn new(dest: &str) -> Self {
+    /// `dest`: llama.cpp's models folder; `packs`: Basalt's ("" when it has none); `home`: the app's data folder.
+    pub fn new(dest: &str, packs: &str, home: &std::path::Path) -> Self {
         let dirty = Rc::new(Cell::new(true));
-        let (flow, answers) = Self::make_flow(dest, &dirty);
+        let (flow, answers) = Self::make_flow(dest, Arc::new(DiskFiles), &dirty);
+        let cfg_path = home.join("config.json");
+        let state_path = home.join("state.json");
+        let (packs, pack_answers) =
+            Self::make_flow(packs, Arc::new(DiskPacks { cfg_path: cfg_path.clone() }), &dirty);
+        let favs = models_page::favourites_of(&config_store::load_state(&state_path));
         let (hf_tx, hf_rx) = channel();
         let mut me = ModelsCtl {
+            tab: 0, packs, pack_answers, cfg_path, state_path, favs, sizes: HashMap::new(), sized: RefCell::default(),
+            switch_ask: None, note: String::new(), pack_free: None,
             flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx, listing: None, hf_picked: Vec::new(), batch: Vec::new(),
             batch_total: 0, part_bytes: 0, ua: String::new(),
             listing_busy: false, downloading: false, stop: Arc::new(AtomicBool::new(false)), dl_status: String::new(),
             dl_tone: 0, dl_frac: -1.0, progress: DownloadProgress::default(), t0: Instant::now(), free: None,
         };
-        me.flow.refresh();
-        me.read_free();
+        me.refresh();
         me
     }
 
-    pub fn flow(&mut self) -> &mut FolderFlow {
-        &mut self.flow
-    }
-
-    /// The window's row index -> the flow's row id.
-    pub fn choose(&mut self, i: usize) {
-        let id = self.flow.rows().get(i).map(|r| r.id);
-        if id.is_some() {
-            self.flow.choose(id);
-        }
+    /// Both folder views are closed (the page was left).
+    pub fn closed(&self) -> bool {
+        self.flow.closed() && self.packs.closed()
     }
 
     pub fn list_files(&mut self, repo: &str, ua: &str) {
@@ -331,6 +532,9 @@ impl ModelsCtl {
         while let Ok(a) = self.answers.try_recv() {
             self.flow.answer(a);
         }
+        while let Ok(a) = self.pack_answers.try_recv() {
+            self.packs.answer(a);
+        }
         while let Ok(m) = self.hf_rx.try_recv() {
             match m {
                 HfMsg::Listed(r) => {
@@ -359,8 +563,12 @@ impl ModelsCtl {
                         self.dl_frac = self.progress.frac().map_or(-1.0, |f| f as f32);
                     }
                 }
-                HfMsg::Free(n) => {
-                    self.free = n;
+                HfMsg::Free(packs, n) => {
+                    *(if packs { &mut self.pack_free } else { &mut self.free }) = n;
+                    self.dirty.set(true);
+                }
+                HfMsg::Sizes(s) => {
+                    self.sizes.extend(s);
                     self.dirty.set(true);
                 }
                 HfMsg::Discarded(r) => {
@@ -398,12 +606,15 @@ impl ModelsCtl {
     }
 
     pub fn view(&self) -> View {
-        let f = &self.flow;
-        let chosen = f.chosen();
-        let rows = f.rows().iter()
-            .map(|r| (r.name.clone(), r.size_text.clone(), r.note.clone(), r.selectable, Some(r.id) == chosen))
-            .collect();
-        let (message, t) = f.message();
+        let f = self.files();
+        let (message, t) = f.map_or(("", 0), |f| (f.message().0, tone(f.message().1)));
+        let (message, t) = if self.note.is_empty() { (message, t) } else { (self.note.as_str(), 2) };
+        let asked = f.and_then(|f| f.asked().filter(|_| !f.question().is_empty()).map(|a| (a, f.question())));
+        let (asking, question) = match (&self.switch_ask, asked) {
+            (Some((id, q)), _) => (id.clone(), q.clone()),
+            (None, Some((a, q))) => (ntpath::normcase(&a.path), q.to_string()),
+            _ => Default::default(),
+        };
         let hf_rows = self.listing.as_ref().map_or_else(Vec::new, |l| {
             l.files.iter().enumerate().map(|(i, h)| {
                 let note = if h.supported { String::new() } else { "· not supported".into() };
@@ -411,15 +622,15 @@ impl ModelsCtl {
             }).collect()
         });
         View {
-            folder: f.dest_dir().to_string(),
-            free: fmt_free(self.free.map(|n| n as i64)),
-            total_bytes: f.rows().iter().map(|r| r.file.size).sum(),
-            rows,
-            hint: f.hint().to_string(),
-            can_delete: f.can_delete(),
-            question: f.question().to_string(),
+            folder: f.unwrap_or(&self.flow).dest_dir().to_string(),
+            free: fmt_free(if self.engine() == "basalt" { self.pack_free } else { self.free }.map(|n| n as i64)),
+            hint: f.map(|f| f.hint().to_string()).unwrap_or_default(),
+            asking,
+            question,
+            confirm: if self.switch_ask.is_some() { "Turn off and switch" } else { "Delete for good" },
+            deletes: self.switch_ask.is_none(),
             message: message.to_string(),
-            tone: tone(t),
+            tone: t,
             hf_rows,
             can_download: !self.downloading && !self.listing_busy && !self.hf_picked.is_empty(),
             download_label: match self.hf_picked.len() {
@@ -436,7 +647,9 @@ impl ModelsCtl {
 
     /// The window closes: a running delete keeps the window (false); a download keeps running to its end.
     pub fn close(&mut self) -> bool {
-        self.flow.close()
+        self.switch_ask = None;
+        let (a, b) = (self.flow.close(), self.packs.close());
+        a && b
     }
 }
 
@@ -456,6 +669,88 @@ mod tests {
         assert!(download_dir(&none).ends_with(r"Downloads\llama-models"));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
+
+    /// A folder with two packs, and a config.json that starts A (parked behind another engine).
+    fn pack_home(tag: &str) -> (PathBuf, String, String) {
+        let tmp = std::env::temp_dir().join(format!("agentstart-packs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let real = agent_start_system::model_files::realpath(&tmp.to_string_lossy()).unwrap();
+        let (a, b) = (ntpath::join(&real, "A.basalt"), ntpath::join(&real, "B.basalt"));
+        std::fs::write(&a, b"aaaa").unwrap();
+        std::fs::write(&b, b"bbbbbb").unwrap();
+        std::fs::write(tmp.join("notes.txt"), b"x").unwrap();
+        let cfg = serde_json::json!({"backend": "llama_cpp", "launch_cmd": [], "engine_profiles": {
+            "basalt": {"launch_cmd": [r"D:\b\bin\basalt.exe", "serve", a, "--port", "8090"]}}});
+        std::fs::write(tmp.join("config.json"), cfg.to_string()).unwrap();
+        (tmp, a, b)
+    }
+
+    /// Basalt's delete on a real (temporary) folder: the pack the settings start stays, and so does every pack while
+    /// the settings cannot be read; another pack goes, alone.
+    #[test]
+    fn a_pack_is_deleted_only_when_the_settings_do_not_start_it() {
+        let (tmp, a, b) = pack_home("delete");
+        let disk = DiskPacks { cfg_path: tmp.join("config.json") };
+        let dir = tmp.to_string_lossy().into_owned();
+        let files = disk.list_folder(&dir);
+        assert_eq!(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), [a.clone(), b.clone()]);
+        let none = BTreeSet::new();
+        assert_eq!(disk.delete(&files[0], &dir, &none).unwrap_err().kind, FileKind::Selected);
+        let bad = DiskPacks { cfg_path: tmp.join("bad.json") };
+        std::fs::write(&bad.cfg_path, b"{not json").unwrap();
+        assert_eq!(bad.delete(&files[1], &dir, &none).unwrap_err().kind, FileKind::Failed);
+        assert!(std::path::Path::new(&a).is_file() && std::path::Path::new(&b).is_file(), "both still there");
+        assert_eq!(disk.delete(&files[1], &dir, &none), Ok(6));
+        assert!(std::path::Path::new(&a).is_file() && !std::path::Path::new(&b).exists(), "only B went");
+        assert!(tmp.join("notes.txt").is_file());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn tabs_questions_and_favourites() {
+        let (tmp, _, b) = pack_home("tabs");
+        let dir = tmp.to_string_lossy().into_owned();
+        let mut m = ModelsCtl::new(&dir, &dir, &tmp);
+        let t0 = Instant::now();
+        while m.flow.busy() || m.packs.busy() {
+            m.poll();
+            assert!(t0.elapsed().as_secs() < 20, "the folders are read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let basalt = ENGINES.iter().position(|(id, _)| *id == "basalt").unwrap();
+        m.set_tab(basalt);
+        assert_eq!(m.files().unwrap().rows().len(), 2);
+        // the question names the row clicked; another tab or Keep answers it with nothing
+        let id = ntpath::normcase(&b);
+        let busy = m.files().unwrap().rows().iter().any(|r| !r.selectable); // a Basalt of unknown pack runs here
+        if !busy {
+            m.ask_delete(&id);
+            let v = m.view();
+            assert!(v.asking == id && v.question.contains("B.basalt") && v.deletes, "{}", v.question);
+            assert!(m.holds_exit(), "an update waits for the answer");
+            m.set_tab(0);
+            assert!(m.view().question.is_empty() && m.files().is_none(), "Strata has no files to delete");
+            m.set_tab(basalt);
+            assert!(m.view().question.is_empty());
+        }
+        m.ask_delete("no such row");
+        assert!(m.view().question.is_empty());
+        // a switch of engines: yes hands the row back, and starts no delete
+        m.ask_switch(&id, "Turn it off?".into());
+        assert!(!m.view().deletes && m.view().confirm == "Turn off and switch");
+        assert_eq!(m.confirm(), Some(id.clone()));
+        assert_eq!(m.confirm(), None);
+        assert!(std::path::Path::new(&b).is_file());
+        // favourites are there again after a restart
+        m.toggle_favourite(&id);
+        let m2 = ModelsCtl::new(&dir, &dir, &tmp);
+        assert_eq!(m2.favourites(), [models_page::fav_key("basalt", &b)]);
+        assert!(m.close() && m.closed());
+        drop(m2);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
     #[test]
     fn several_files_are_ticked_and_downloaded_one_after_another() {
         use agent_start_core::hf_download::{FileKind, HfFile, RepoListing};
@@ -463,7 +758,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let file = |n: &str| HfFile { path: n.into(), name: n.into(), size: 10, sha256: "0".repeat(64),
                                       kind: FileKind::Model, supported: true, note: String::new() };
-        let mut m = ModelsCtl::new(&tmp.to_string_lossy());
+        let mut m = ModelsCtl::new(&tmp.to_string_lossy(), "", &tmp);
         m.listing = Some(RepoListing { repo_id: "u/r".into(), commit: "a".repeat(40),
                                        files: vec![file("a.gguf"), file("b.gguf"), file("c.gguf")] });
         m.hf_choose(0);

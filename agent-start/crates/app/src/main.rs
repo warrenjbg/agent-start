@@ -12,6 +12,7 @@ mod fit_read;
 mod hermes_poll;
 mod load_watch;
 mod models_ctl;
+mod models_page;
 mod panels;
 mod picker_ctl;
 mod settings_ctl;
@@ -435,9 +436,7 @@ fn file_rows(rows: Vec<(String, String, String, bool, bool)>) -> ModelRc<FileRow
             note: note.trim_start_matches("· ").into(),
             selectable,
             chosen,
-            usable: false,
-            current: false,
-            hint: "".into(),
+            ..FileRow::default()
         })
         .collect();
     ModelRc::new(VecModel::from(v))
@@ -465,121 +464,112 @@ fn gguf_fact(name: &str) -> Option<String> {
     })
 }
 
-/// The tray's "Switch model" entry for a .gguf file of the models folder (the picker's label starts with its name).
-fn model_key_for(file: &str, items: &[(String, String)]) -> Option<String> {
-    let stem = file.strip_suffix(".gguf").or_else(|| file.strip_suffix(".GGUF")).unwrap_or(file);
-    let prefix = format!("{stem} · ");
-    items.iter().find(|(_, key)| key.starts_with(&prefix)).map(|(_, key)| key.clone())
-}
-
 /// A model may be switched to now (as the tray's submenu: not while the engine starts or stops, apps are being
 /// chosen or an update installs).
 fn switch_enabled(c: &EngineCtl) -> bool {
     matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !c.update_installing.get()
 }
 
-/// The Models view lists Strata's launchers (not .gguf files): the engine config.json names now. Basalt uses the
-/// same list view: its rows are the picker's packs (tray_list), switched with Use exactly as a launcher is.
-fn models_strata(ctl: &EngineCtl) -> bool {
-    agent_start_core::engines::backend_of(ctl.cfg()) != "llama_cpp"
-}
-
-/// The selected row's model key in the tray's list, when Use may switch to it: checked exactly as the tray's
-/// submenu checks a pick (offered now, not current, not while the engine starts or stops, apps are chosen or an
-/// update installs). A Strata launcher is selected by its key, so a changed list cannot shift the selection.
-fn models_use_key(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) -> Option<String> {
-    let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
-    let (items, cur) = picker_ctl::tray_list(&cfg_path);
-    let key = if models_strata(ctl) {
-        Some(ui.global::<ModelsData>().get_strata_key().to_string()).filter(|k| !k.is_empty())
+/// A pick on the Models page: the row's model, with its engine when another one is in use. While that other engine
+/// serves it is asked first (`sure`: answered); the switch itself is engine_ctl's own (a safe stop, then the change).
+fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl>>, id: &str, sure: bool) {
+    if !switch_enabled(&ctl.borrow()) {
+        return;
+    }
+    let engine = c.borrow().engine();
+    let cfg = agent_start_system::engine_sys::data_dir().join("config.json");
+    let cfg = match agent_start_core::config_store::load_config(&cfg) {
+        Ok(cfg) => cfg,
+        Err(e) => return c.borrow_mut().refuse(format!("Settings unreadable: {e:?}")),
+    };
+    // the list as it is now: a row that is gone, or in use already, is ignored
+    let (shelf, _) = picker_ctl::shelf(&cfg, engine);
+    let Some(row) = shelf.iter().find(|s| s.id == id) else { return };
+    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, &row.key) else { return };
+    let res = if agent_start_core::engines::backend_of(&cfg.to_serde()) == engine {
+        ctl.borrow_mut().apply_config(write, label)
     } else {
-        let v = c.view();
-        let name = v.rows.iter().find(|r| r.4).map(|r| r.0.clone())?;
-        model_key_for(&name, &items)
-    }?;
-    tray_models::TrayModels::new(items, cur, switch_enabled(ctl)).pick(Some(&key)).ok()
+        let name = picker_ctl::ENGINES.iter().find(|(e, _)| *e == engine).map_or(engine, |(_, n)| *n);
+        if ctl.borrow().ui == Ui::Serving && !sure {
+            let q = format!("{} is running. Turn it off and switch to {label}? Its apps come back; {name} is not \
+                             started.", ctl.borrow().name);
+            return c.borrow_mut().ask_switch(id, q);
+        }
+        ctl.borrow_mut().switch_engine_model(write, name, &label)
+    };
+    if let Err(e) = res {
+        c.borrow_mut().refuse(e);
+    }
 }
 
 fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     let w = ui.global::<ModelsData>();
-    let strata = models_strata(ctl);
-    w.set_strata(strata);
-    let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
-    let (items, cur, hints) = picker_ctl::tray_list_hints(&cfg_path);
+    let engine = c.engine();
+    if w.get_engines().row_count() != picker_ctl::ENGINES.len() {
+        let engines: Vec<SharedString> = picker_ctl::ENGINES.iter().map(|(_, n)| SharedString::from(*n)).collect();
+        w.set_engines(ModelRc::new(VecModel::from(engines)));
+    }
+    w.set_tab(c.tab() as i32);
+    w.set_downloads(engine == "llama_cpp");
     let serving = ctl.ui == Ui::Serving;
-    // the current model's second line starts with its state
-    let state = if serving { "In use" } else { "Selected" };
     w.set_serving(serving);
+    let cfg = agent_start_core::pyjson::from_serde(ctl.cfg());
+    let (shelf, ready) = picker_ctl::shelf(&cfg, engine);
+    c.want_sizes(&shelf);
     let v = c.view();
-    // a row's Use: the tray's "Switch model" would take this key now (not the current one, not while busy)
-    let menu = tray_models::TrayModels::new(items.clone(), cur.clone(), switch_enabled(ctl));
-    let usable = |key: Option<&String>| key.is_some_and(|k| menu.pick(Some(k)).is_ok());
-    if strata {
-        // Strata's launchers, in the same rows: the name, then the launcher; the configured one marked
-        let chosen = w.get_strata_key();
-        let rows: Vec<FileRow> = items
-            .iter()
-            .enumerate()
-            .map(|(i, (label, key))| {
-                let (name, detail) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
-                let current = Some(key) == cur.as_ref();
-                let detail = detail.trim();
-                FileRow {
-                    name: name.trim().into(),
-                    size: if current { format!("{state} · {detail}") } else { detail.to_string() }.into(),
-                    note: "".into(),
-                    selectable: true,
-                    chosen: !chosen.is_empty() && key.as_str() == chosen.as_str(),
-                    usable: usable(Some(key)),
-                    current,
-                    hint: hints.get(i).cloned().unwrap_or_default().into(),
-                }
-            })
-            .collect();
-        w.set_title("Strata".into());
-        w.set_facts(format!("{} launcher{}", rows.len(), if rows.len() == 1 { "" } else { "s" }).into());
-        w.set_rows(ModelRc::new(VecModel::from(rows)));
-        w.set_hint("No launchers found · choose one in Settings › Engine".into());
-        w.set_can_delete(false);
-        w.set_question("".into());
-        w.set_message("".into());
-    } else {
-        let folder_name = std::path::Path::new(&v.folder)
+    let rows = models_page::rows(&models_page::PageIn {
+        engine,
+        active: agent_start_core::engines::backend_of(ctl.cfg()) == engine,
+        serving,
+        enabled: switch_enabled(ctl),
+        shelf: &shelf,
+        files: c.files().map_or(&[], |f| f.rows()),
+        can_delete: c.files().is_some_and(|f| f.can_choose()),
+        sizes: c.sizes(),
+        favs: c.favourites(),
+    });
+    let n = rows.len();
+    let plural = if n == 1 { "" } else { "s" };
+    if let Some(f) = c.files() {
+        let folder = std::path::Path::new(&v.folder)
             .file_name()
             .map_or_else(|| v.folder.clone(), |f| f.to_string_lossy().into_owned());
-        let n = v.rows.len();
-        w.set_title(folder_name.into());
+        let total: u64 = f.rows().iter().map(|r| r.file.size).sum();
         let free = if v.free.is_empty() { String::new() } else { format!(" · {}", v.free) };
-        w.set_facts(
-            format!("{n} model{} · {}{free}", if n == 1 { "" } else { "s" },
-                    gb(Some(v.total_bytes as f64 / (1024.0 * 1024.0)), 1))
-                .into(),
-        );
-        let rows: Vec<FileRow> = v
-            .rows
-            .iter()
-            .map(|(name, size, note, selectable, chosen)| {
-                // the configured model, or the file the engine has loaded now
-                let current =
-                    !note.is_empty() || model_key_for(name, &items).is_some_and(|k| Some(&k) == cur.as_ref());
-                let second = match gguf_fact(name) {
-                    Some(f) => format!("{size} · {f}"),
-                    None => size.clone(),
-                };
-                let second = if current { format!("{state} · {second}") } else { second };
-                let key = model_key_for(name, &items);
-                FileRow { name: name.into(), size: second.into(), note: "".into(), selectable: *selectable,
-                          chosen: *chosen, usable: usable(key.as_ref()), current, hint: "".into() }
-            })
-            .collect();
-        w.set_rows(ModelRc::new(VecModel::from(rows)));
-        w.set_hint(v.hint.clone().into());
-        w.set_can_delete(v.can_delete);
-        w.set_question(v.question.clone().into());
-        w.set_message(v.message.clone().into());
-        w.set_message_tone(v.tone);
+        w.set_title(if folder.is_empty() { "No folder yet".into() } else { folder.into() });
+        w.set_facts(format!("{n} model{plural} · {}{free}", gb(Some(total as f64 / (1024.0 * 1024.0)), 1)).into());
+        w.set_hint(if !ready && engine == "basalt" {
+            "Basalt is not set up yet · choose basalt.exe in Settings › Engine".into()
+        } else {
+            v.hint.clone().into()
+        });
+    } else {
+        w.set_title("Launchers".into());
+        w.set_facts(format!("{n} launcher{plural}").into());
+        w.set_hint("No launchers found · choose one in Settings › Engine".into());
     }
-    w.set_can_use(models_use_key(ui, c, ctl).is_some());
+    let rows: Vec<FileRow> = rows
+        .into_iter()
+        .map(|r| FileRow {
+            id: r.id.into(),
+            name: r.name.into(),
+            size: r.second.into(),
+            selectable: true,
+            usable: r.usable,
+            current: r.current,
+            deletable: r.deletable,
+            fav: r.fav,
+            hint: r.hint.into(),
+            ..FileRow::default()
+        })
+        .collect();
+    w.set_rows(ModelRc::new(VecModel::from(rows)));
+    w.set_asking(v.asking.into());
+    w.set_question(v.question.into());
+    w.set_confirm_label(v.confirm.into());
+    w.set_confirm_deletes(v.deletes);
+    w.set_message(v.message.into());
+    w.set_message_tone(v.tone);
     w.set_folder(agent_start_core::ui_text::mid_path(&v.folder, 40).into());
     w.set_free(v.free.into());
     w.set_hf_rows(file_rows(v.hf_rows));
@@ -598,7 +588,7 @@ fn leave_models(slot: &ModelsSlot) -> bool {
     match slot.borrow().as_ref() {
         Some((c, _)) => {
             let mut c = c.borrow_mut();
-            c.flow().closed() || c.close()
+            c.closed() || c.close()
         }
         None => true,
     }
@@ -607,18 +597,28 @@ fn leave_models(slot: &ModelsSlot) -> bool {
 /// Models: fills the Models view (the controller is made on first open). A view that was left is opened again
 /// with a fresh flow (its flow ignores every later answer); a running download stays cancellable.
 fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, pending: &Rc<Cell<i32>>) {
+    let cfg = ctl.borrow().cfg().clone();
+    // each engine's folder as it is set with that engine in use
+    let py = agent_start_core::pyjson::from_serde(&cfg);
+    let folder = settings_ctl::models_folder(&picker_ctl::cfg_for(&py, "llama_cpp").to_serde());
+    let packs = settings_ctl::basalt_folder(&picker_ctl::cfg_for(&py, "basalt").to_serde());
+    // the page opens on the engine in use
+    let backend = agent_start_core::engines::backend_of(&cfg);
+    let tab = picker_ctl::ENGINES.iter().position(|(id, _)| *id == backend).unwrap_or(0);
     let existing = slot.borrow().as_ref().map(|(c, _)| c.clone());
     if let Some(c) = existing {
-        if c.borrow_mut().flow().closed() {
-            c.borrow_mut().reopen(); // the download state is kept: a running download stays cancellable
+        if c.borrow().closed() {
+            c.borrow_mut().reopen(&folder, &packs); // a running download stays cancellable
         }
+        c.borrow_mut().set_tab(tab);
         ui.global::<ModelsData>().set_page(0);
         draw_models(ui, &c.borrow(), &ctl.borrow());
         return;
     }
     let w = ui.global::<ModelsData>();
-    let cfg = ctl.borrow().cfg().clone();
-    let c = Rc::new(RefCell::new(models_ctl::ModelsCtl::new(&settings_ctl::models_folder(&cfg))));
+    let home = agent_start_system::engine_sys::data_dir();
+    let c = Rc::new(RefCell::new(models_ctl::ModelsCtl::new(&folder, &packs, &home)));
+    c.borrow_mut().set_tab(tab);
     let ua = format!("AgentStart/{}", env!("AGENT_START_VERSION"));
     let redraw = {
         let (ww, cc, ctl) = (ui.as_weak(), c.clone(), ctl.clone());
@@ -641,46 +641,28 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
         }};
     }
     {
-        // a .gguf file goes to the folder flow (delete); a Strata launcher is only marked
-        let (cc, rd, ww, ctl) = (c.clone(), redraw.clone(), ui.as_weak(), ctl.clone());
-        w.on_choose(move |i| {
-            let Some(ui) = ww.upgrade() else { return };
-            let m = ui.global::<ModelsData>();
-            if models_strata(&ctl.borrow()) {
-                // the row as drawn: its launcher's key (the list is read again for each draw)
-                let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
-                let (items, _) = picker_ctl::tray_list(&cfg_path);
-                let key = m.get_rows().row_data(i.max(0) as usize).and_then(|row| {
-                    items.iter().find(|(label, _)| {
-                        label.split_once(" · ").map_or(label.as_str(), |p| p.0).trim() == row.name.as_str()
-                    })
-                });
-                m.set_strata_key(key.map(|(_, k)| k.clone()).unwrap_or_default().into());
-            } else {
-                cc.borrow_mut().choose(i.max(0) as usize);
-            }
+        // Use: a model of the engine in use as the tray's "Switch model"; another engine's brings its engine
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_use(move |id| {
+            models_use(&cc, &ctl, &id, false);
             rd();
         });
     }
     {
-        // Use: the tray's "Switch model" path (off: saved; serving: the safe stop, then the new model starts)
-        let (cc, rd, ww, ctl) = (c.clone(), redraw.clone(), ui.as_weak(), ctl.clone());
-        w.on_use_chosen(move || {
-            let Some(ui) = ww.upgrade() else { return };
-            let key = models_use_key(&ui, &cc.borrow(), &ctl.borrow());
-            if let Some(key) = key {
-                let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
-                let (items, cur) = picker_ctl::tray_list(&cfg_path);
-                let enabled = switch_enabled(&ctl.borrow());
-                tray_model_pick(&ctl, &tray_models::TrayModels::new(items, cur, enabled), &key);
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_confirm(move || {
+            let switch = cc.borrow_mut().confirm(); // a delete starts here
+            if let Some(id) = switch {
+                models_use(&cc, &ctl, &id, true);
             }
             rd();
         });
     }
-    on!(on_ask, |m| m.flow().ask());
-    on!(on_keep, |m| m.flow().keep());
-    on!(on_confirm, |m| m.flow().confirm());
-    on!(on_refresh, |m| m.flow().refresh());
+    on!(on_pick_tab, |m, i: i32| m.set_tab(i.max(0) as usize));
+    on!(on_delete, |m, id: SharedString| m.ask_delete(&id));
+    on!(on_star, |m, id: SharedString| m.toggle_favourite(&id));
+    on!(on_keep, |m| m.keep());
+    on!(on_refresh, |m| m.refresh());
     on!(on_hf_choose, |m, i: i32| m.hf_choose(i.max(0) as usize));
     on!(on_cancel_download, |m| m.cancel_download());
     on!(on_discard_partial, |m| m.discard_partial());
@@ -3101,15 +3083,6 @@ mod models_view_tests {
         assert_eq!(gguf_fact("x-BF16-00001-of-00002.gguf").as_deref(), Some("16-bit (BF16)"));
         assert_eq!(gguf_fact("mmproj-gemma-3-12b-f16.gguf").as_deref(), Some("pictures add-on"));
         assert_eq!(gguf_fact("Qwen3-30B-A3B.gguf"), None, "30B / A3B are sizes, not precisions");
-    }
-
-    #[test]
-    fn a_file_finds_its_picker_entry() {
-        let items = vec![("a · 1 GB".to_string(), "a · 1 GB".to_string()),
-                         ("ab · 2 GB".to_string(), "ab · 2 GB".to_string())];
-        assert_eq!(model_key_for("ab.gguf", &items).as_deref(), Some("ab · 2 GB"));
-        assert_eq!(model_key_for("a.gguf", &items).as_deref(), Some("a · 1 GB"));
-        assert_eq!(model_key_for("c.gguf", &items), None);
     }
 }
 

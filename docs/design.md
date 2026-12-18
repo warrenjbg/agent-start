@@ -131,16 +131,21 @@ badge for "in use" / "current". No dense run-on lines: a second line holds two o
 open in place with a back chevron and the page title (14 px semibold); a click on the bottom bar returns to a view's
 first page.
 
-**Models.** Header: the folder's name (14 px semibold; Strata: "Strata"), then muted "3 models · 24.9 GB · 212 GB
-free" ("3 launchers"); at the right a refresh icon button (tooltip and accessible label "Refresh the list") and,
-llama.cpp only, a secondary "Download" button that opens the Hugging Face download as a sub-page. Rows on dividers,
-no boxes: the name; size plus one fact (the precision read from the file name, "4-bit (Q4_K_M)", or "pictures
-add-on"; for Strata, the launcher file); the "in use" / "current" badge. "Use" (the tray's "Switch model" path,
-never for the current model, not while the engine starts or stops) and, for a .gguf, a red delete icon show while
-the pointer is over the row or it has the keyboard's focus (a ring; Enter uses it, Delete asks); delete asks in
-place, naming the file and size. The download page: the repo field and List in one row, the files as ticked rows
-on dividers, a thin progress bar with "1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the buttons at the
-right with Download last.
+**Models.** The engines as a segmented control at the top (Strata, llama.cpp, Basalt); the page opens on the one in
+use, and looking at another does not switch to it. Header: the folder's name (14 px semibold; Strata: "Launchers"),
+then muted "3 models · 24.9 GB · 212 GB free" ("3 launchers"); at the right a refresh icon button (tooltip and
+accessible label "Refresh the list") and, llama.cpp only, a secondary "Download" button that opens the Hugging Face
+download as a sub-page. Rows on dividers, no boxes, favourites first: the name; the state ("In use", "Selected", or
+"Last used" for the model of an engine that is not in use), the size, and one fact (the precision read from a .gguf's
+name, or Strata's launcher file). A Strata model's size is its pack folder and .gguf files, each once; unreadable: no
+size. Each row keeps a place at its right edge for the star (filled on a favourite and always shown; state.json
+`favourite_models`), so no other button appears where the star was. "Use" (never for the current model, not while the
+engine starts or stops), the star and, for a .gguf or a Basalt pack, a red delete icon show while the pointer is over
+the row or it has the keyboard's focus (a ring; Enter uses it, Delete asks, F stars it). Delete asks in place, naming
+the file and size; a pack Basalt is set to start has no delete. Use on another engine's model switches the engine too;
+while one serves it asks in place first ("Turn off and switch"), and the new one is not started. The download page:
+the repo field and List in one row, the files as ticked rows on dividers, a thin progress bar with "1.2 of 2.5 GB ·
+41 MB/s · about 3 min left" under it, the buttons at the right with Download last.
 
 **History.** The range (7 days / 30 days / All) as a segmented control at the top; three totals in a row (Tokens out,
 Requests, Served); the bar chart (newest bar in the accent, the hovered day lighter and named under the chart);

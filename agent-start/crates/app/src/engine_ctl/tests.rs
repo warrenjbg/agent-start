@@ -951,6 +951,33 @@ fn an_engine_switch_rebuilds_with_the_new_engines_settings() {
     assert_eq!(v["backend"], "strata");
 }
 
+/// Use on another engine's model: checked before anything is turned off.
+#[test]
+fn a_model_of_another_engine_that_cannot_start_leaves_the_running_one_on() {
+    let (mut c, pc, h) = ctl(None);
+    c.toggle();
+    pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
+    pc.sup().fire_ready();
+    pump(&mut c, "serving", |c| c.ui == Ui::Serving);
+    let before = std::fs::read(h.join("config.json")).unwrap();
+    let broken: ConfigWrite = Arc::new(|c: &mut PyValue| {
+        c.set("backend", from_serde(&json!("basalt")));
+        c.set("launch_cmd", from_serde(&json!([])));
+    });
+    let err = c.switch_engine_model(broken, "Basalt", "Nano").unwrap_err();
+    assert!(err.starts_with("Can't switch to Nano: "), "{err}");
+    assert_eq!((pc.sup().stop_count(), c.ui == Ui::Serving), (0, true), "nothing was turned off");
+    assert_eq!(std::fs::read(h.join("config.json")).unwrap(), before);
+    // one that can start: the safe stop first, the change only after it
+    c.switch_engine_model(model_write(MODEL_B), "llama.cpp", "b").unwrap();
+    assert_eq!((pc.sup().stop_count(), c.ui == Ui::Stopping), (1, true));
+    assert_eq!(std::fs::read(h.join("config.json")).unwrap(), before);
+    pc.sup().fire_stopped(released(0.0));
+    pump(&mut c, "off", |c| c.ui == Ui::Idle);
+    assert_eq!(saved_model(&h), MODEL_B);
+    assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "the new one is not started");
+}
+
 #[test]
 fn a_game_stops_the_engine_and_its_closing_offers_the_turn_on() {
     let (mut c, pc, _h) = ctl(None); // game_action "off", resume_action "ask"
