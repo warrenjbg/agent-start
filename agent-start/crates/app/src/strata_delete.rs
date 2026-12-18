@@ -2,7 +2,7 @@
 //! core::strata_delete alone; Delete for good hands over the very plan the question showed, which is made again from
 //! fresh facts before the first file goes. No second attempt, and never another launcher's plan.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -21,22 +21,21 @@ pub struct DiskStrata {
     pub cfg_path: PathBuf,
 }
 
-impl DiskStrata {
-    fn facts(&self) -> Result<Facts, String> {
-        let cfg = config_store::load_config(&self.cfg_path)
-            .map_err(|_| "The settings could not be read, so nothing was deleted.".to_string())?;
-        let with = |engine: &str| crate::picker_ctl::cfg_for(&cfg, engine);
-        let llama = crate::settings_ctl::models_folder(&with("llama_cpp").to_serde());
-        Ok(agent_start_system::strata_delete::facts(&cfg, &with("strata"), &llama))
-    }
+/// What this PC and the settings at `cfg_path` say now (llama.cpp's tab asks too, before its own delete).
+pub fn facts_now(cfg_path: &Path) -> Result<Facts, String> {
+    let cfg = config_store::load_config(cfg_path)
+        .map_err(|_| "The settings could not be read, so nothing was deleted.".to_string())?;
+    let with = |engine: &str| crate::picker_ctl::cfg_for(&cfg, engine);
+    let llama = crate::settings_ctl::models_folder(&with("llama_cpp").to_serde());
+    Ok(agent_start_system::strata_delete::facts(&cfg, &with("strata"), &llama))
 }
 
 impl StrataFiles for DiskStrata {
     fn plan(&self, id: &str) -> Result<Plan, String> {
-        rules::plan(&self.facts()?, id, &WinModelFs)
+        rules::plan(&facts_now(&self.cfg_path)?, id, &WinModelFs)
     }
     fn run(&self, asked: &Plan) -> Outcome {
-        rules::run(asked, &|| self.facts(), &WinModelFs)
+        rules::run(asked, &|| facts_now(&self.cfg_path), &WinModelFs)
     }
 }
 

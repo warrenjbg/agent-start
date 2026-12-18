@@ -37,9 +37,9 @@ fn settings_now(cfg_path: &std::path::Path, file: &ModelFile) -> Result<PyValue,
     })
 }
 
-/// model_files on the real disk. delete is model_files::delete and nothing else, after one more refusal: a file the
-/// settings start an engine with (in use or parked, every part of a split one), as config.json at `cfg_path` says
-/// right before it.
+/// model_files on the real disk. delete is model_files::delete and nothing else, after one more refusal: a file an
+/// engine is set to start (in use or parked, every part of a split one; Strata's are read from its run config), or
+/// one a running Strata may use, as config.json at `cfg_path` and the PC say right before it.
 pub struct DiskFiles {
     pub cfg_path: PathBuf,
 }
@@ -49,24 +49,18 @@ impl FolderFiles for DiskFiles {
         model_files::list_folder(dest, &WinModelFs)
     }
     fn serving_paths(&self) -> BTreeSet<String> {
-        model_files::serving_paths(&llama_servers(), &WinModelFs)
+        let named = model_files::serving_paths(&llama_servers(), &WinModelFs);
+        agent_start_core::strata_tuning::with_split_parts(&named)
     }
     fn is_served(&self, path: &str, keys: &BTreeSet<String>) -> bool {
         model_files::is_served(path, keys, &WinModelFs)
     }
     fn delete(&self, file: &ModelFile, folder: &str, serving: &BTreeSet<String>) -> Result<u64, ModelFileError> {
-        let cfg = settings_now(&self.cfg_path, file)?;
-        let mut selected = BTreeSet::new();
-        for p in agent_start_core::llama_models::ggufs_in_settings(&cfg) {
-            selected.extend(agent_start_system::model_files::realpath(&p).map(|r| ntpath::normcase(&r)));
-            selected.insert(ntpath::normcase(&p));
-        }
-        if model_files::is_served(&file.path, &selected, &WinModelFs) {
-            return Err(ModelFileError {
-                kind: FileKind::Selected,
-                message: format!("{} belongs to the model an engine is set to start; choose another model first, then \
-                                  delete it.", model_files::label(file)),
-            });
+        let facts = crate::strata_delete::facts_now(&self.cfg_path)
+            .map_err(|message| ModelFileError { kind: FileKind::Failed, message })?;
+        let needs = agent_start_core::strata_delete::strata_needs;
+        if let Some(message) = needs(&file.path, &model_files::label(file), &facts, &WinModelFs) {
+            return Err(ModelFileError { kind: FileKind::Selected, message });
         }
         model_files::delete(file, folder, serving, &WinModelFs)
     }
@@ -176,6 +170,8 @@ pub struct ModelsCtl {
     strata: StrataDelete,
     /// the page was left while a Strata delete ran: it closes after it
     closing: bool,
+    /// that delete's outcome has not been shown yet
+    unseen: bool,
     cfg_path: PathBuf,
     state_path: PathBuf,
     favs: Vec<String>,
@@ -253,7 +249,9 @@ impl ModelsCtl {
         (self.packs, self.pack_answers) = Self::make_flow(packs, files, &self.dirty);
         self.switch_ask = None;
         self.closing = false;
-        self.strata.clear_message();
+        if !self.unseen {
+            self.strata.clear_message();
+        }
         self.refresh();
     }
 
@@ -355,6 +353,11 @@ impl ModelsCtl {
     /// The tab's engine id.
     pub fn engine(&self) -> &'static str {
         ENGINES[self.tab].0
+    }
+
+    /// The outcome of a delete the page was left in waits to be read: the page opens on its tab, once.
+    pub fn take_unseen(&mut self) -> bool {
+        std::mem::take(&mut self.unseen)
     }
 
     /// Another engine's models are shown; a question left open is answered with Keep.
@@ -484,7 +487,7 @@ impl ModelsCtl {
         let mut me = ModelsCtl {
             shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
             tab: 0, packs, pack_answers, state_path, favs, sizes: HashMap::new(), sized: RefCell::default(),
-            strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
+            strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false, unseen: false,
             switch_ask: None, note: String::new(), pack_free: None,
             cfg_path, flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx,
             listing: None, hf_picked: Vec::new(), batch: Vec::new(),
@@ -642,6 +645,7 @@ impl ModelsCtl {
             self.dirty.set(true);
         }
         if ended {
+            self.unseen = self.closing;
             // what is there, its size and the free space again; the outcome's line stays
             self.refresh();
         }
@@ -861,6 +865,31 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
+    /// llama.cpp's folder holds the model Strata is parked with: named only in Strata's run config, and still kept.
+    #[test]
+    fn a_gguf_strata_is_set_to_start_stays_on_the_llama_tab() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-gguf-strata-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dir = agent_start_system::model_files::realpath(&tmp.to_string_lossy()).unwrap();
+        for n in ["strata.gguf", "other.gguf"] {
+            std::fs::write(tmp.join(n), b"aaaa").unwrap();
+        }
+        let run = ntpath::join(&dir, "run.json");
+        std::fs::write(&run, serde_json::json!({"args": ["--native", ntpath::join(&dir, "strata.gguf")]}).to_string())
+            .unwrap();
+        let cfg = serde_json::json!({"backend": "llama_cpp", "launch_cmd": [], "engine_profiles": {"strata": {
+            "launch_cmd": [r"C:\s\python.exe", r"C:\s\serve\server.py", "--config", run]}}});
+        std::fs::write(tmp.join("config.json"), cfg.to_string()).unwrap();
+        let disk = DiskFiles { cfg_path: tmp.join("config.json") };
+        let files = disk.list_folder(&dir);
+        let by = |n: &str| files.iter().find(|f| f.name == n).unwrap();
+        assert_eq!(disk.delete(by("strata.gguf"), &dir, &BTreeSet::new()).unwrap_err().kind, FileKind::Selected);
+        assert_eq!(disk.delete(by("other.gguf"), &dir, &BTreeSet::new()), Ok(4));
+        assert!(tmp.join("strata.gguf").is_file());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
     /// A read of one engine's list that never answers holds back neither another engine's nor, for ever, its own.
     #[test]
     fn a_stuck_list_read_does_not_block_the_others() {
@@ -974,7 +1003,12 @@ mod tests {
         }
         assert!(m.closed());
         assert_eq!(*fake.ran.lock().unwrap(), ["a"]);
-        assert!(m.view().message.contains("Deleted a.gguf"));
+        m.reopen("", "");
+        assert!(m.take_unseen() && !m.take_unseen());
+        assert!(m.view().message.contains("Deleted a.gguf"), "still there to read");
+        m.close();
+        m.reopen("", "");
+        assert!(m.view().message.is_empty(), "but only once");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

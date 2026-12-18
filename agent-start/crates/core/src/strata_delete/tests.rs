@@ -86,7 +86,7 @@ fn other_launchers_of_the_files_are_named() {
 #[test]
 fn nothing_goes_while_strata_runs_or_something_is_unreadable() {
     let (fs, mut facts) = pc();
-    facts.running = true;
+    facts.running = Some("Strata is running".into());
     refused(&fs, &facts, "Strata is running");
     let (fs, mut facts) = pc();
     facts.unreadable = Some("run-x.bat could not be read".into());
@@ -147,7 +147,7 @@ fn it_stops_at_the_first_file_that_may_not_go() {
     let reads = Cell::new(0);
     let o = run(&asked, &|| {
         reads.set(reads.get() + 1);
-        Ok(Facts { running: reads.get() > 1, ..facts.clone() })
+        Ok(Facts { running: (reads.get() > 1).then(|| "Strata is running".into()), ..facts.clone() })
     }, &fs);
     assert_eq!(*fs.removed.borrow(), [TRUNK]);
     assert_eq!((o.gone.as_slice(), o.stayed.as_slice()),
@@ -190,12 +190,12 @@ fn a_strata_server_is_seen_and_a_basalt_one_is_not_taken_for_it() {
         cmdline: Some(cmd.iter().map(|s| s.to_string()).collect()),
         ..ServerProc::default()
     };
-    assert!(strata_may_run(&[py(&["python.exe", r"C:\S\serve\server.py", "--engine", "strata"])]));
-    assert!(strata_may_run(&[py(&["python.exe", "-u", "server.py"])]));
-    assert!(strata_may_run(&[ServerProc { name: "pythonw.exe".into(), ..ServerProc::default() }]), "unreadable");
-    assert!(!strata_may_run(&[py(&["python.exe", "-m", "serve.server", "--model", "x.basalt"])]), "Basalt's");
-    assert!(!strata_may_run(&[py(&["python.exe", r"C:\tools\other.py"])]));
-    assert!(!strata_may_run(&[ServerProc { name: "notepad.exe".into(), ..ServerProc::default() }]));
+    assert_eq!(is_strata(&py(&["python.exe", r"C:\S\serve\server.py", "--engine", "strata"])), Some(true));
+    assert_eq!(is_strata(&py(&["python.exe", "-u", "server.py"])), None);
+    assert_eq!(is_strata(&ServerProc { name: "pythonw.exe".into(), ..ServerProc::default() }), None, "unreadable");
+    assert_eq!(is_strata(&py(&["python.exe", "-m", "serve.server", "--model", "x.basalt"])), Some(false), "Basalt's");
+    assert_eq!(is_strata(&py(&["python.exe", r"C:\tools\other.py"])), Some(false));
+    assert_eq!(is_strata(&ServerProc { name: "notepad.exe".into(), ..ServerProc::default() }), Some(false));
 }
 
 /// Two models that keep one file under two names (a hard link): deleting one name takes nothing from the other.
@@ -221,4 +221,50 @@ fn a_hard_link_is_neither_shared_nor_freed() {
     fs.id_override.borrow_mut().insert(r"C:\Other\x.gguf".into(), same_file);
     facts.selected = vec![r"C:\Other\x.gguf".into()];
     refused(&fs, &facts, "set to start");
+}
+
+#[test]
+fn a_file_that_only_cannot_be_reached_is_not_gone() {
+    // its drive is not there: the question would have left it out
+    let (fs, mut facts) = pc();
+    facts.launchers[0].files.push(r"X:\M\p.gguf".into());
+    assert!(plan(&facts, &id(BAT), &fs).unwrap_err().contains("p.gguf could not be read"));
+    // behind a junction whose target does not answer
+    let (fs, mut facts) = pc();
+    fs.link(r"D:\J", r"D:\offline", true);
+    facts.launchers[0].files.push(r"D:\J\p.gguf".into());
+    assert!(!surely_gone(r"D:\J\p.gguf", &fs));
+    assert!(plan(&facts, &id(BAT), &fs).is_err());
+    // really deleted, its folder too
+    facts.launchers[0].files[2] = r"D:\M\old\p.gguf".into();
+    assert_eq!(plan(&facts, &id(BAT), &fs).unwrap().files.len(), 2);
+}
+
+#[test]
+fn the_llama_tab_keeps_what_strata_needs() {
+    let (fs, mut facts) = pc();
+    let needs = |facts: &Facts, p: &str| strata_needs(p, "f.gguf", facts, &fs);
+    assert_eq!(needs(&facts, TRUNK), None, "only a launcher names it");
+    facts.running = Some("Strata is running".into());
+    assert!(needs(&facts, TRUNK).unwrap().contains("Strata is running"));
+    assert_eq!(needs(&facts, r"D:\M\q4\Q-00001-of-00002.gguf"), None, "no launcher uses it");
+    facts.unreadable = Some("run-x.bat could not be read".into());
+    assert!(needs(&facts, r"D:\M\q4\Q-00001-of-00002.gguf").is_some(), "it may use any file");
+    facts.running = None;
+    assert_eq!(needs(&facts, TRUNK), None);
+    facts.selected_unread = Some("x could not be read".into());
+    assert!(needs(&facts, TRUNK).unwrap().contains("x could not be read"));
+    facts.selected = vec![r"d:\m\q4\TRUNK.gguf".into()];
+    assert!(needs(&facts, TRUNK).unwrap().contains("set to start"));
+}
+
+#[test]
+fn a_hard_linked_file_seen_through_another_drive_is_the_same_file() {
+    let (fs, mut facts) = pc();
+    fs.hard_link(r"D:\M\other\twin.gguf", PART2);
+    fs.file(r"C:\Other\x.gguf", 1);
+    let id_of = fs.file_id(PART2).unwrap();
+    fs.id_override.borrow_mut().insert(r"C:\Other\x.gguf".into(), id_of);
+    facts.selected = vec![r"C:\Other\x.gguf".into()];
+    assert!(plan(&facts, &id(BAT), &fs).unwrap_err().contains("set to start"));
 }

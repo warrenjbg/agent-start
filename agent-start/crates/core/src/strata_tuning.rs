@@ -245,6 +245,11 @@ pub fn model_parts(run_cfg: &PyValue) -> (Vec<String>, Vec<String>) {
     (packs, files)
 }
 
+/// The same model files, with every part of a split one its first part stands for (a server is started with that one).
+pub fn with_split_parts(paths: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
+    paths.iter().flat_map(|p| split_parts(p)).collect()
+}
+
 /// Every part of a split .gguf named by its first one; any other path is itself.
 pub(crate) fn split_parts(path: &str) -> Vec<String> {
     let whole = || vec![path.to_string()];
@@ -320,6 +325,14 @@ mod tests {
         assert_eq!(context_label(Some(48000)), "48,000 tokens");
         assert_eq!(context_label(None), "As in the launcher");
         assert!(copy_text("C:\\x\\a.json", Some(b"not json"), &Choice::default()).unwrap_err().contains("a.json"));
+    }
+
+    #[test]
+    fn a_served_split_model_is_all_its_parts() {
+        let served = [r"d:\m\s-00001-of-00002.gguf", r"d:\m\folder\", "*"].map(String::from);
+        let all = with_split_parts(&served.into_iter().collect());
+        assert!(all.contains(r"d:\m\s-00002-of-00002.gguf") && all.contains("*") && all.contains(r"d:\m\folder\"));
+        assert_eq!(all.len(), 4);
     }
 
     #[test]

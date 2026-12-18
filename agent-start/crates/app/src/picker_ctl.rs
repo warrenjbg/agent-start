@@ -986,7 +986,6 @@ fn basalt_rows(cfg: &PyValue, packs: &[String]) -> Vec<Row> {
         .collect()
 }
 
-/// The rows for the engine in `cfg`, and where they come from.
 /// The models to choose from: a Strata launcher whose model files are gone is left out (the Models page still shows
 /// it), unless it is the one in use.
 fn list_rows(cfg: &PyValue) -> (String, Vec<Row>) {
@@ -1005,6 +1004,7 @@ fn files_gone(r: &Row) -> bool {
     }
 }
 
+/// The rows for the engine in `cfg`, and where they come from.
 fn all_rows(cfg: &PyValue) -> (String, Vec<Row>) {
     let json = cfg.to_serde();
     if backend_of(&json) == "basalt" {

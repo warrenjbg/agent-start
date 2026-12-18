@@ -3,28 +3,22 @@
 //! nothing here writes, starts, ends or deletes anything, and a launcher is parsed, never run.
 //!
 //! What cannot be read is reported ([`Facts::unreadable`], [`Facts::running`]), never taken as "nothing there". The
-//! one exception is a run config or launcher that does not exist although its drive is there: it can start nothing.
-
-use std::io::ErrorKind;
-use std::path::Path;
+//! one exception is a run config or launcher that surely does not exist (core's `surely_gone`): it can start nothing.
 
 use agent_start_core::engine_profiles::PROFILES_KEY;
 use agent_start_core::launcher_bat::{self, MAX_CONFIG_BYTES, is_server_script};
 use agent_start_core::llama_models::{ggufs_in_settings, launch_cmd, py_str};
 use agent_start_core::model_files::{self, ServerProc};
 use agent_start_core::pyjson::PyValue;
-use agent_start_core::strata_delete::{Facts, Launcher, files_of, strata_may_run};
+use agent_start_core::strata_delete::{self, Facts, Launcher, files_of, is_strata};
 use agent_start_core::{model_menu, ntpath, strata_tuning};
 
 use crate::launchers::parse_launcher;
 use crate::model_files::{WinModelFs, llama_servers};
 use crate::proc_table::{ProcessTable, WinProcessTable};
 
-/// `path` is not there, and that is sure: its drive answers.
 fn surely_gone(path: &str) -> bool {
-    let (drive, root, _) = ntpath::splitroot(path);
-    let gone = |p: &str| std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-    gone(path) && Path::new(&format!("{drive}{root}")).is_dir()
+    strata_delete::surely_gone(path, &WinModelFs)
 }
 
 /// (to delete, used anywhere): core::strata_delete::files_of
@@ -55,7 +49,7 @@ fn bats_of(folder: &str) -> Result<Vec<String>, String> {
         let e = e.map_err(|_| bad())?;
         // a link to a launcher counts: only a folder is left out
         if !e.file_type().map_err(|_| bad())?.is_dir() {
-            names.push(e.file_name().to_string_lossy().into_owned());
+            names.push(e.file_name().into_string().map_err(|_| bad())?);
         }
     }
     Ok(model_menu::launcher_names(&names).iter().map(|n| ntpath::normpath(&ntpath::join(folder, n))).collect())
@@ -80,7 +74,8 @@ fn launcher_of(path: &str) -> Result<Option<Launcher>, String> {
 fn selected_of(launch: &PyValue) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let cmd = launch_cmd(launch);
-    if cmd.iter().any(|t| is_server_script(t)) {
+    let script = |t: &String| is_server_script(t) || ntpath::basename(t).eq_ignore_ascii_case("server.py");
+    if cmd.iter().any(script) {
         let mut configs = Vec::new();
         for (i, a) in cmd.iter().enumerate() {
             if a == "--config" {
@@ -106,17 +101,21 @@ fn selected_of(launch: &PyValue) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn running() -> bool {
-    let Some(rows) = WinProcessTable.snapshot() else { return true };
+fn running() -> Option<String> {
+    let Some(rows) = WinProcessTable.snapshot() else { return Some("The running programs could not be read".into()) };
     if rows.iter().any(|p| is_engine(&p.name)) {
-        return true;
+        return Some("Strata is running".into());
     }
-    let procs: Vec<ServerProc> = rows
-        .into_iter()
-        .filter(|p| p.name.to_lowercase().starts_with("py"))
-        .map(|p| ServerProc { cmdline: crate::scan::exe_and_cmdline(p.pid).1, name: p.name, env: None, cwd: None })
-        .collect();
-    strata_may_run(&procs)
+    let mut unknown = None;
+    for p in rows.into_iter().filter(|p| p.name.to_lowercase().starts_with("py")) {
+        let proc = ServerProc { cmdline: crate::scan::exe_and_cmdline(p.pid).1, name: p.name, env: None, cwd: None };
+        match is_strata(&proc) {
+            Some(true) => return Some("Strata is running".into()),
+            Some(false) => {}
+            None => unknown = Some(format!("{} (process {}) may be Strata", proc.name, p.pid)),
+        }
+    }
+    unknown
 }
 
 fn is_engine(name: &str) -> bool {
@@ -129,7 +128,7 @@ fn is_engine(name: &str) -> bool {
 pub fn facts(cfg: &PyValue, strata: &PyValue, llama_folder: &str) -> Facts {
     let mut f = facts_on_disk(cfg, strata, llama_folder);
     f.running = running();
-    f.serving = model_files::serving_paths(&llama_servers(), &WinModelFs);
+    f.serving = strata_tuning::with_split_parts(&model_files::serving_paths(&llama_servers(), &WinModelFs));
     f
 }
 
@@ -151,20 +150,30 @@ fn facts_on_disk(cfg: &PyValue, strata: &PyValue, llama_folder: &str) -> Facts {
             Err(e) => problems.push(e),
         }
     }
+    let mut unread: Vec<String> = Vec::new();
     let mut launches = vec![cfg, strata];
     match cfg.get(PROFILES_KEY) {
-        Some(PyValue::Dict(p)) => launches.extend(p.iter().map(|(_, v)| v)),
+        Some(PyValue::Dict(p)) => {
+            for (engine, v) in p {
+                match v {
+                    PyValue::Dict(_) => launches.push(v),
+                    PyValue::Null => {}
+                    _ => unread.push(format!("The stored settings of {engine} could not be read")),
+                }
+            }
+        }
         None | Some(PyValue::Null) => {}
-        Some(other) => problems.push(format!("The engine profiles in the settings could not be read ({})",
+        Some(other) => unread.push(format!("The engine profiles in the settings could not be read ({})",
                                              py_str(other).chars().take(20).collect::<String>())),
     }
     for launch in launches {
         match selected_of(launch) {
             Ok(s) => f.selected.extend(s),
-            Err(e) => problems.push(e),
+            Err(e) => unread.push(e),
         }
     }
-    f.unreadable = problems.into_iter().next();
+    f.unreadable = problems.iter().chain(&unread).next().cloned();
+    f.selected_unread = unread.into_iter().next();
     f
 }
 
@@ -174,7 +183,7 @@ mod tests {
     use agent_start_core::pyjson::from_serde;
     use agent_start_core::strata_delete::{outcome_line, plan, run};
     use serde_json::json;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// A Strata folder with two launchers of one model and one of another, as the real ones are written.
     struct Pc {
@@ -299,6 +308,11 @@ mod tests {
         s.set("launch_cmd", from_serde(&json!(cmd)));
         let e = plan(&facts_on_disk(&cfg, &s, ""), &pc.id("a"), &WinModelFs).unwrap_err();
         assert!(e.contains("is set to start"), "{e}");
+        // which llama.cpp's tab asks about too; a launcher of the folder alone is no matter there
+        assert!(facts_on_disk(&cfg, &s, "").selected_unread.is_some());
+        std::fs::write(pc.config("a-512k"), b"{broken").unwrap();
+        let f = pc.facts("b");
+        assert!(f.unreadable.is_some() && f.selected_unread.is_none());
     }
 
     #[test]

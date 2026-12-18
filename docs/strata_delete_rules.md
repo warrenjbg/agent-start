@@ -37,6 +37,9 @@ normal one and the 512K one).
    the same single-file delete as today. If one fails part way, the app stops and says which files went and which stayed.
 6. **Deleting is permanent,** as on the other tabs.
 
+The llama.cpp tab follows along: a file of its folder that Strata is set to start stays, and while Strata runs so does
+every file a launcher uses.
+
 ## What the app can't know
 
 It only sees launchers in the Strata folders it is set to use. A launcher kept somewhere else, or another program that

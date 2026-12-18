@@ -39,8 +39,10 @@ pub struct Facts {
     pub launchers: Vec<Launcher>,
     /// what could not be read among the launchers and run configs (one sentence without its full stop)
     pub unreadable: Option<String>,
-    /// a Strata runs, or a process that may be one cannot be read
-    pub running: bool,
+    /// the same for what Strata is set to start alone
+    pub selected_unread: Option<String>,
+    /// a Strata runs, or a process that may be one cannot be read: which (one sentence without its full stop)
+    pub running: Option<String>,
     /// every .gguf file an engine is set to start with, in use or parked
     pub selected: Vec<String>,
     /// llama.cpp's models folder
@@ -120,27 +122,54 @@ pub fn files_of(run_cfg: &PyValue) -> Result<(Vec<String>, Vec<String>), &'stati
     Ok((files, uses))
 }
 
-/// Is one of these python processes a Strata server, or can that not be told (its command line is unreadable)? The
-/// engine's own strata*.exe is looked for beside this.
-pub fn strata_may_run(procs: &[ServerProc]) -> bool {
-    procs.iter().filter(|p| engine::is_python_exe(&p.name)).any(|p| {
-        let Some(cmd) = &p.cmdline else { return true };
-        // a server.py started from its own folder is named without it
-        let bare = engine::run_script_index(cmd).is_some_and(|i| {
-            let script = cmd[i].trim_matches('"');
-            ntpath::basename(script).eq_ignore_ascii_case("server.py") && !ntpath::isabs(script)
-        });
-        bare || engine::is_strata_cmd(Some(&p.name), Some(cmd))
-    })
+/// Is this process a Strata server? None: that cannot be told (a python whose command line is unreadable, or that
+/// runs some server.py named without its folder). The engine's own strata*.exe is looked for beside this.
+pub fn is_strata(p: &ServerProc) -> Option<bool> {
+    if !engine::is_python_exe(&p.name) {
+        return Some(false);
+    }
+    let cmd = p.cmdline.as_ref()?;
+    if engine::is_strata_cmd(Some(&p.name), Some(cmd)) {
+        return Some(true);
+    }
+    let bare = engine::run_script_index(cmd).is_some_and(|i| {
+        let script = cmd[i].trim_matches('"');
+        ntpath::basename(script).eq_ignore_ascii_case("server.py") && !ntpath::isabs(script)
+    });
+    if bare { None } else { Some(false) }
+}
+
+/// Is `path` really not there? Only when the nearest folder above it that exists is a plain folder: a drive, a
+/// junction or a mounted folder that does not answer gives "not found" too.
+pub fn surely_gone(path: &str, fs: &dyn ModelFs) -> bool {
+    if fs.lstat(path) != Err(StatError::NotFound) {
+        return false;
+    }
+    let mut p = path.to_string();
+    loop {
+        let up = ntpath::dirname(&p);
+        if up == p || up.is_empty() {
+            return false;
+        }
+        match fs.lstat(&up) {
+            Ok(st) => {
+                return st.is_dir && !st.is_symlink && st.attributes & model_files::FILE_ATTRIBUTE_REPARSE_POINT == 0;
+            }
+            Err(StatError::NotFound) => p = up,
+            Err(StatError::Other(_)) => return false,
+        }
+    }
 }
 
 /// Do two paths lead to one file or folder (another spelling, a link on the way, another name of the drive)? A hard
-/// link is not that: its data stays under the other name when this one is deleted.
+/// link is not that: its data stays under the other name when this one is deleted. One file seen on two drives or
+/// shares is one file whatever its links (a hard link never leaves its drive).
 fn same(a: &str, b: &str, fs: &dyn ModelFs) -> bool {
     let real = |p: &str| ntpath::normcase(&fs.realpath(p).unwrap_or_else(|| ntpath::normpath(p)));
     ntpath::normcase(a) == ntpath::normcase(b)
         || real(a) == real(b)
-        || fs.file_id(a).is_some_and(|x| fs.file_id(b) == Some(x)) && fs.lstat(a).is_ok_and(|s| s.nlink <= 1)
+        || fs.file_id(a).is_some_and(|x| fs.file_id(b) == Some(x))
+            && (fs.lstat(a).is_ok_and(|s| s.nlink <= 1) || ntpath::splitroot(&real(a)).0 != ntpath::splitroot(&real(b)).0)
 }
 
 fn any_same(path: &str, among: &[String], fs: &dyn ModelFs) -> bool {
@@ -149,8 +178,8 @@ fn any_same(path: &str, among: &[String], fs: &dyn ModelFs) -> bool {
 
 /// The rules that hold for the PC as a whole.
 fn may_delete_now(facts: &Facts) -> Result<(), String> {
-    if facts.running {
-        return Err("Strata is running, or may be, so its model files stay. Turn it off first.".into());
+    if let Some(who) = &facts.running {
+        return Err(format!("{who}, so Strata's model files stay. Turn it off first."));
     }
     match &facts.unreadable {
         Some(what) => Err(format!("{what}. It might use these files too, so nothing was deleted.")),
@@ -169,6 +198,21 @@ fn check_file(file: &ModelFile, facts: &Facts, fs: &dyn ModelFs) -> Result<(), S
         return Err(format!("{name} is in llama.cpp's models folder; delete it on the llama.cpp tab."));
     }
     model_files::check(file, &folder, &facts.serving, fs).map_err(|e| e.message)
+}
+
+/// llama.cpp's tab, about a file of its folder: why Strata still needs it (None: it does not). A file Strata is set
+/// to start stays, and while Strata runs so does every file a launcher uses.
+pub fn strata_needs(path: &str, name: &str, facts: &Facts, fs: &dyn ModelFs) -> Option<String> {
+    if any_same(path, &facts.selected, fs) {
+        return Some(format!("{name} belongs to the model an engine is set to start; choose another model first, then \
+                             delete it."));
+    }
+    if let Some(what) = &facts.selected_unread {
+        return Some(format!("{what}. It might use {name}, so nothing was deleted."));
+    }
+    let who = facts.running.as_ref()?;
+    let used = facts.unreadable.is_some() || facts.launchers.iter().any(|l| any_same(path, &l.uses, fs));
+    used.then(|| format!("{who} and may use {name}, so it was not deleted. Turn it off first."))
 }
 
 /// What deleting the model of launcher `id` (its normcased path) would remove. Err: why not, for the user.
@@ -190,8 +234,8 @@ pub fn plan(facts: &Facts, id: &str, fs: &dyn ModelFs) -> Result<Plan, String> {
                 linked.push(st.nlink > 1);
             }
             // gone already (an earlier delete that stopped half way): the rest may still go
-            Err(StatError::NotFound) => {}
-            Err(StatError::Other(_)) => return Err(format!("{name} could not be read, so nothing was deleted.")),
+            Err(StatError::NotFound) if surely_gone(p, fs) => {}
+            Err(_) => return Err(format!("{name} could not be read, so nothing was deleted.")),
         }
     }
     let launcher = ntpath::basename(&l.path);
