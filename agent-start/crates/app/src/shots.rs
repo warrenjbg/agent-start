@@ -890,17 +890,24 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) 
     w.set_total_out("418K".into());
     w.set_total_requests("1,204".into());
     w.set_total_served("61h 5m".into());
+    w.set_total_speed("42.7 tok/s".into());
+    w.set_total_read("1,532 tok/s".into());
+    w.set_total_first("0.84 s".into());
+    w.set_total_energy("1,312 Wh over 61h 5m".into());
+    w.set_model_names(strs(&["All models", "Qwen3-30B-A3B-Q4_K_M", "Qwen3.8-Flash…-UD-IQ3_XXS"]));
+    w.set_model_notes(strs(&["", "401K out", "17K out"]));
     let fact = |l: &str, v: &str| HistFact { label: l.into(), value: v.into() };
     let model = |l: &str, out: &str, speed: &str, share: f32| HistModel {
         label: l.into(), out: out.into(), speed: speed.into(), share,
     };
     let day = |l: &str, line: &str, out: &str, models: Vec<HistModel>| HistDay {
         label: l.into(), line: line.into(), out: out.into(), requests: "38".into(), served: "2h 10m".into(),
+        speed: "44.0 tok/s".into(), read: "1,532 tok/s".into(), first: "0.84 s".into(),
         facts: ModelRc::new(VecModel::from(vec![
-            fact("Tokens in", "120K"), fact("Speed", "44.0 tok/s"), fact("GPU energy", "31.2 Wh"),
+            fact("Tokens in", "120K"), fact("GPU energy", "31.2 Wh over 2h 10m"),
             fact("Tokens per Wh", "1,240"),
         ])),
-        note: crate::DAY_ENERGY_NOTE.into(),
+        note: crate::history_ui::energy_note("2h 10m").into(),
         models: ModelRc::new(VecModel::from(models)),
     };
     w.set_days(ModelRc::new(VecModel::from(vec![
@@ -923,13 +930,20 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) 
     w.set_day_details(false);
     w.set_open_day(1);
     shoot(win, &ui, 330, 900, &dir.join(format!("history-day-one-model-{t}.bmp")));
+    // one model's history: its day has no list of models, its button names it
+    w.set_model("Qwen3.8-Flash-Next-UD-IQ3_XXS".into());
+    w.set_model_at(2);
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-model-day-{t}.bmp")));
     w.set_open_day(-1);
+    shoot(win, &ui, 330, 900, &dir.join(format!("history-model-{t}.bmp")));
+    w.set_model("".into());
+    w.set_model_at(0);
     // a bar under the pointer: its day in the caption's place, lighter
     let caps: Vec<String> = (0..30).map(|i| format!("Sun 13 Dec · {} tokens out", agent_start_core::ui_text::count(1000.0 + i as f64))).collect();
     w.set_captions(ModelRc::new(VecModel::from(caps.into_iter().map(SharedString::from).collect::<Vec<_>>())));
     win.set_size(slint::PhysicalSize::new(330, 700));
     ui.show().unwrap();
-    win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(150.0, 130.0) });
+    win.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(150.0, 245.0) });
     let mut buf = vec![Rgb565Pixel(0); 330 * 700];
     win.request_redraw();
     win.draw_if_needed(|r| {
@@ -945,6 +959,11 @@ fn history(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) 
     w.set_total_out("–".into());
     w.set_total_requests("0".into());
     w.set_total_served("–".into());
+    w.set_total_speed("–".into());
+    w.set_total_read("–".into());
+    w.set_total_first("–".into());
+    w.set_total_energy("–".into());
+    w.set_model_names(strs(&["All models"]));
     w.set_table_note("No requests in the last 30 days".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("history-empty-{t}.bmp")));
 }

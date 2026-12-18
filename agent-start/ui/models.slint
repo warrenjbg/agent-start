@@ -171,7 +171,7 @@ component IconButton inherits Rectangle {
 
 // A choice as a button that names it and opens a menu of the others (the picked one ticked). With the keyboard's focus
 // Enter opens the menu (there Up and Down move, Enter picks, Esc closes).
-component PickMenu inherits FocusScope {
+export component PickMenu inherits FocusScope {
     in property <string> label;
     in property <string> value;          // the choice that counts now, on the button
     in property <[string]> names;

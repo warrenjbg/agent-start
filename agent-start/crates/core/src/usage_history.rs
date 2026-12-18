@@ -6,6 +6,9 @@
 //! De-duplication: engines return their recent finished requests on every poll, so each request is counted once by
 //! its identity (key, its own time); the newest identities are kept (and saved) so a restart does not count again.
 //!
+//! Not in Python: how fast prompts were read and how long the first token took (EXTRA_FIELDS). A row has them in the
+//! file only once something was counted, so a file without them reads and writes as before; Python skips them.
+//!
 //! Differences from Python, on purpose: a counter whose number does not fit an f64 (Python raises OverflowError
 //! and keeps the file unread) is a bad file here.
 
@@ -24,6 +27,18 @@ pub const RECENT_PERSIST: usize = 1000;
 pub const KEEP_BAD: usize = 3;
 const INT_FIELDS: [&str; 5] = ["requests", "prompt_tokens", "generated_tokens", "decode_tokens", "gpu_tokens"];
 const FLOAT_FIELDS: [&str; 4] = ["decode_s", "served_s", "gpu_wh", "gpu_busy_wh"];
+/// Counts first, then seconds: tokens read from prompts whose speed is known and the time that took; requests whose
+/// first token was timed and the sum of those times.
+const EXTRA_FIELDS: [&str; 4] = ["read_tokens", "first_token_n", "read_s", "first_token_s"];
+const EXTRA_INTS: usize = 2;
+
+fn fields() -> impl Iterator<Item = &'static str> {
+    INT_FIELDS.into_iter().chain(FLOAT_FIELDS).chain(EXTRA_FIELDS)
+}
+
+fn is_int(f: &str) -> bool {
+    INT_FIELDS.contains(&f) || EXTRA_FIELDS[..EXTRA_INTS].contains(&f)
+}
 
 /// One model's counters for one day.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -37,6 +52,10 @@ pub struct Row {
     pub served_s: f64,
     pub gpu_wh: f64,
     pub gpu_busy_wh: f64,
+    pub read_tokens: f64,
+    pub read_s: f64,
+    pub first_token_n: f64,
+    pub first_token_s: f64,
 }
 
 impl Row {
@@ -50,12 +69,16 @@ impl Row {
             "decode_s" => &mut self.decode_s,
             "served_s" => &mut self.served_s,
             "gpu_wh" => &mut self.gpu_wh,
+            "read_tokens" => &mut self.read_tokens,
+            "read_s" => &mut self.read_s,
+            "first_token_n" => &mut self.first_token_n,
+            "first_token_s" => &mut self.first_token_s,
             _ => &mut self.gpu_busy_wh,
         }
     }
 
     fn add(&mut self, o: &Row) {
-        for f in INT_FIELDS.iter().chain(&FLOAT_FIELDS) {
+        for f in fields() {
             let v = *o.clone().field(f);
             *self.field(f) += v;
         }
@@ -64,6 +87,16 @@ impl Row {
     /// Token-weighted average generation speed (None: no usable speed).
     pub fn decode_tps(&self) -> Option<f64> {
         (self.decode_tokens > 0.0 && self.decode_s > 0.0).then(|| self.decode_tokens / self.decode_s)
+    }
+
+    /// Average speed prompts were read at, by tokens (None: not measured).
+    pub fn read_tps(&self) -> Option<f64> {
+        (self.read_tokens > 0.0 && self.read_s > 0.0).then(|| self.read_tokens / self.read_s)
+    }
+
+    /// Average seconds to a reply's first token (None: not measured).
+    pub fn first_token_avg(&self) -> Option<f64> {
+        (self.first_token_n > 0.0).then(|| self.first_token_s / self.first_token_n)
     }
 
     /// Generated tokens per watt-hour of the energy used while replies ran (None: not measured).
@@ -183,10 +216,10 @@ pub fn parse_doc(doc: &PyValue) -> Result<(Days, Vec<Ident>), String> {
                         return Err(format!("bad model row {model:?} on {day}"));
                     }
                     let mut clean = Row::default();
-                    for f in INT_FIELDS.iter().chain(&FLOAT_FIELDS) {
+                    for f in fields() {
                         let Some(raw) = row.get(f) else { continue };
                         let v = num(raw).filter(|v| *v >= 0.0);
-                        let Some(v) = v.filter(|v| !INT_FIELDS.contains(f) || v.fract() == 0.0) else {
+                        let Some(v) = v.filter(|v| !is_int(f) || v.fract() == 0.0) else {
                             return Err(format!("bad {f} for {model:?} on {day}"));
                         };
                         *clean.field(f) = v;
@@ -230,6 +263,13 @@ pub fn doc_text(days: &Days, recent: &[Ident]) -> String {
         for f in FLOAT_FIELDS {
             let n = if f == "gpu_wh" || f == "gpu_busy_wh" { 4 } else { 3 };
             out.push((f.into(), PyValue::Float(py_round(*r.field(f), n))));
+        }
+        for f in EXTRA_FIELDS {
+            let v = *r.field(f);
+            if v > 0.0 {
+                let v = if is_int(f) { PyValue::Int(format!("{}", v as u64)) } else { PyValue::Float(py_round(v, 3)) };
+                out.push((f.into(), v));
+            }
         }
         PyValue::Dict(out)
     };
@@ -457,6 +497,14 @@ impl History {
             let (p, g) = (tok(r.prompt_tokens), tok(r.generated_tokens));
             if let Some(p) = p.filter(|p| *p > 0.0) {
                 row.prompt_tokens += p;
+                if let Some(tps) = r.prompt_tps.filter(|t| t.is_finite() && *t > 0.0) {
+                    row.read_tokens += p; // the tokens read, not the ones taken from the cache
+                    row.read_s += p / tps;
+                }
+            }
+            if let Some(s) = r.first_token_s.filter(|s| s.is_finite() && *s >= 0.0) {
+                row.first_token_n += 1.0;
+                row.first_token_s += s;
             }
             if let Some(g) = g.filter(|g| *g > 0.0) {
                 row.generated_tokens += g;
@@ -506,6 +554,13 @@ impl History {
         let recent = if self.recent_persist == 0 { &[][..] } else { recent };
         self.dirty = false;
         doc_text(&self.days, recent)
+    }
+
+    /// The same history with one model's counters only.
+    pub fn only(&self, model: &str) -> History {
+        let one = |per: &BTreeMap<String, Row>| per.get(model).map(|r| BTreeMap::from([(model.to_string(), *r)]));
+        let days = self.days.iter().filter_map(|(d, per)| Some((d.clone(), one(per)?))).collect();
+        History { days, ..History::new(self.retention_days, 1, 0) }
     }
 
     /// Days with data, newest first (at most `limit`).

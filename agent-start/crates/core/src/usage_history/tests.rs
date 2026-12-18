@@ -132,3 +132,38 @@ fn calendar() {
     assert_eq!(retention_cutoff("2025-01-01", 1), "2025-01-01");
     assert_eq!(retention_cutoff("2025-01-01", 2), "2024-12-31");
 }
+
+fn timed(key: &str, read: i64, prompt_tps: Option<f64>, first_token_s: Option<f64>) -> RequestSample {
+    RequestSample { key: key.into(), time: None, decode_tps: None, prompt_tps, prompt_tokens: Some(read),
+                    generated_tokens: Some(10), first_token_s }
+}
+
+#[test]
+fn prompt_speed_and_first_token_are_counted_kept_and_optional() {
+    let day = "2026-12-19";
+    let mut h = History::default();
+    let mut rec = |model: &str, requests| {
+        let s = MetricsSample { model: Some(model.into()), requests, ..Default::default() };
+        h.record(Some(&s), 0.0, false, day, &|_| day.to_string())
+    };
+    // 1000 tokens at 1000 tok/s and 9000 at 3000: 10,000 in 4 s, so 2500 (the two speeds' own average is 2000)
+    rec("a", vec![timed("1", 1000, Some(1000.0), Some(0.5)), timed("2", 9000, Some(3000.0), Some(1.5)),
+                  timed("3", 9, None, None), timed("4", 9, Some(f64::NAN), Some(-1.0))]);
+    rec("a", vec![timed("1", 1000, Some(1000.0), Some(0.5))]); // reported again: counted once
+    rec("b", vec![timed("5", 50, None, None)]);
+    let a = h.days[day]["a"];
+    assert_eq!((a.read_tps(), a.first_token_avg()), (Some(2500.0), Some(1.0)));
+    let b = h.days[day]["b"];
+    assert_eq!((b.read_tps(), b.first_token_avg()), (None, None), "not measured is not 0");
+    let text = h.take_text(day);
+    assert_eq!(text.matches("read_tokens").count(), 1, "only where something was counted: {text}");
+    let (days, _) = parse_doc(&loads(&text).unwrap()).unwrap();
+    assert_eq!(days, h.days);
+    let bad = text.replace("10000", "-1");
+    assert!(bad != text && parse_doc(&loads(&bad).unwrap()).is_err());
+    // one model's own history
+    assert_eq!(h.totals(None, day).total.requests, 5.0);
+    let only = h.only("b");
+    assert_eq!((only.totals(None, day).total.requests, only.days[day].len()), (1.0, 1));
+    assert!(h.only("gone").days.is_empty());
+}

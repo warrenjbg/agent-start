@@ -170,11 +170,13 @@ Strata (core `strata_defaults`), or "Default" when it is not known; a set one ha
 to defaults" shows while a value is set, "Reset to the launcher's values" while the file has others than are shown. It stays open when the pointer leaves, and its values wait for Use
 or Restart like the context. A context picked and not used yet shows beside the name as "256K → 512K context".
 
-**History.** The range (7 days / 30 days / All) as a segmented control at the top; three totals in a row (Tokens out,
-Requests, Served); the bar chart (newest bar in the accent, the hovered day lighter and named under the chart);
+**History.** The range (7 days / 30 days / All) as a segmented control at the top; "Model", a menu of all models or
+one to look into (everything below is then that model's); two rows of three figures (Tokens out, Requests, Served;
+then the averages Generating, Reading prompt, First token, "–" where not measured) and a muted line with the GPU
+energy and the served time it covers; the bar chart (newest bar in the accent, the hovered day lighter and named under the chart);
 "By day": one row per day (day name, muted "42 requests · 41 tok/s", tokens out right, chevron). A day opens its own
-page: requests, tokens in, speed, time served, GPU energy, tokens per Wh, its models as rows, and the "kept on this
-PC / GPU energy is the whole card" note at the bottom of that page only.
+page: the same six figures, its models as rows (a click opens that model's history), and under Details tokens in, GPU
+energy with the time it covers, tokens per Wh and a note on what the energy counts.
 
 **Settings** is a start page plus sub-pages, as Windows Settings: "General" with the everyday things (Theme:
 System / Light / Dark, Start with Windows, Keep running in the tray, Tell me when a reply finishes), then "More settings": five rows, each

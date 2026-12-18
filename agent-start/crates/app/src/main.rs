@@ -10,6 +10,7 @@ mod engine_ctl;
 mod fit_probe;
 mod fit_read;
 mod hermes_poll;
+mod history_ui;
 mod load_watch;
 mod low_ram;
 mod models_ctl;
@@ -1819,95 +1820,6 @@ impl ArgOf for i32 {
     }
 }
 
-/// The History view's range (0 7 days, 1 30 days, 2 all).
-type HistorySlot = Rc<Cell<usize>>;
-
-/// The History view's figures for one range (core::history_view on the live history): three totals, the chart,
-/// and one row per day with its models and figures for its own page.
-fn draw_history(ui: &AppWindow, range_index: usize, ctl: &EngineCtl) {
-    use agent_start_core::history_view as hv;
-    let w = ui.global::<HistoryData>();
-    let range = hv::RANGES[range_index.min(2)];
-    let today = agent_start_system::usage_file::today();
-    let empty = agent_start_core::usage_history::History::default();
-    let hist = ctl.usage.as_ref().map_or(&empty, |u| &u.hist);
-    let v = hv::window_view(hist, range, &today);
-    let top = v.bars.iter().map(|b| b.1).fold(0.0f64, f64::max);
-    let bars: Vec<f32> = v.bars.iter().map(|b| if top > 0.0 { (b.1 / top) as f32 } else { 0.0 }).collect();
-    w.set_range_index(range_index as i32);
-    w.set_bars(ModelRc::new(VecModel::from(bars)));
-    w.set_axis(strings(v.axis.to_vec()));
-    w.set_captions(strings(hv::window_captions(&v, &today)));
-    // cells: Requests, Tokens in, Tokens out, Tok/s, Served, GPU Wh, Tok/Wh (history_view::COLUMNS after "Day")
-    w.set_total_out(v.total[2].clone().into());
-    w.set_total_requests(v.total[0].clone().into());
-    w.set_total_served(v.total[4].clone().into());
-    let line = |c: &[String; 7]| {
-        let speed = if c[3] == "–" { String::new() } else { format!(" · {} tok/s", c[3]) };
-        format!("{} requests{speed}", c[0])
-    };
-    let mut days: Vec<HistDay> = Vec::new();
-    let mut models: Vec<HistModel> = Vec::new();
-    let mut day_out = 0.0f64;
-    let flush = |days: &mut Vec<HistDay>, models: &mut Vec<HistModel>| {
-        if let Some(d) = days.last_mut() {
-            d.models = ModelRc::new(VecModel::from(std::mem::take(models)));
-        }
-    };
-    let tps = |c: &str| if c == hv::DASH { String::new() } else { format!("{c} tok/s") };
-    for r in v.rows {
-        let c = &r.cells;
-        if r.is_day {
-            flush(&mut days, &mut models);
-            day_out = r.out_tokens;
-            let fact = |label: &str, value: String| HistFact { label: label.into(), value: value.into() };
-            let has_energy = c[5] != hv::DASH;
-            // the Details fold: what the totals do not already say
-            let facts = vec![
-                fact("Tokens in", c[1].clone()),
-                fact("Speed", if c[3] == hv::DASH { c[3].clone() } else { tps(&c[3]) }),
-                fact("GPU energy", if has_energy { format!("{} Wh", c[5]) } else { c[5].clone() }),
-                fact("Tokens per Wh", c[6].clone()),
-            ];
-            days.push(HistDay {
-                label: r.label.into(),
-                line: line(c).into(),
-                out: c[2].clone().into(),
-                requests: c[0].clone().into(),
-                served: c[4].clone().into(),
-                facts: ModelRc::new(VecModel::from(facts)),
-                // the note only where the day has energy figures for it to explain
-                note: if has_energy { DAY_ENERGY_NOTE.into() } else { SharedString::new() },
-                models: ModelRc::default(),
-            });
-        } else {
-            let share = if day_out > 0.0 { (r.out_tokens / day_out).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            models.push(HistModel { label: r.label.into(), out: c[2].clone().into(), speed: tps(&c[3]).into(), share });
-        }
-    }
-    flush(&mut days, &mut models);
-    if w.get_open_day() >= days.len() as i32 {
-        w.set_open_day(-1);
-    }
-    w.set_days(ModelRc::new(VecModel::from(days)));
-    w.set_table_note(v.table_note.into());
-}
-
-/// A day page's note under its energy figures (history_view::NOTE, the part that is about that day's figures).
-pub(crate) const DAY_ENERGY_NOTE: &str =
-    "GPU energy is the whole graphics card while the engine served. Tokens per Wh counts the energy used while a reply ran.";
-
-/// History: the usage history (read from memory, as the Python window reads its UsageHistory), 30 days at first.
-fn setup_history(ui: &AppWindow, range: &HistorySlot, ctl: &Rc<RefCell<EngineCtl>>) {
-    let (ww, range, ctl) = (ui.as_weak(), range.clone(), ctl.clone());
-    ui.global::<HistoryData>().on_pick_range(move |i| {
-        range.set(i.clamp(0, 2) as usize);
-        if let Some(ui) = ww.upgrade() {
-            draw_history(&ui, range.get(), &ctl.borrow());
-        }
-    });
-}
-
 /// Keep the main window on the screen once its new size is in place (main_view._keep_on_screen): after it grew
 /// (expanded, the RAM list opened, a pin moved a panel) or was shown again.
 fn keep_on_screen_soon() {
@@ -2422,10 +2334,10 @@ fn main() -> Result<(), slint::PlatformError> {
     // the views: Models, History and Settings fill the same window (made on first open, kept), the model switcher
     // is a panel over Overview. Leaving Models while a delete runs waits for that delete, as its window did.
     let models: ModelsSlot = Rc::default();
-    let history: HistorySlot = Rc::new(Cell::new(1)); // 30 days, as Python opens it
+    let history = Rc::new(history_ui::Pick::default());
     let settings: SettingsSlot = Rc::default();
     let pending_view = Rc::new(Cell::new(0i32));
-    setup_history(&ui, &history, &ctl);
+    history_ui::setup(&ui, &history, &ctl);
     let nav_cell: Rc<RefCell<Option<Rc<dyn Fn(i32)>>>> = Rc::default();
     let hooks = AppHooks {
         updates: updates.clone(),
@@ -2464,7 +2376,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 1 => open_models(&ui, &models, &ctl, &pending),
                 2 => {
                     ui.global::<HistoryData>().set_open_day(-1); // the list first
-                    draw_history(&ui, history.get(), &ctl.borrow())
+                    history_ui::draw(&ui, &history, &ctl.borrow())
                 }
                 3 => open_settings(&ui, &settings, &ctl, &hooks),
                 _ => {}

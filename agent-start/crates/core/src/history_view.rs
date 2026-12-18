@@ -180,11 +180,33 @@ pub fn total_label(range: Option<i64>) -> String {
     }
 }
 
+/// A span's figures the Python table does not have, as the window writes them ("–": not measured).
+#[derive(Debug, Clone, PartialEq)]
+pub struct More {
+    /// "1,532 tok/s": prompts read
+    pub read: String,
+    /// "0.84 s": the average wait for a reply's first token
+    pub first: String,
+    /// how long the span's GPU energy was measured over ("2h 10m"): the time served that has energy figures
+    pub energy_time: String,
+}
+
+fn more<'a>(u: &Row, parts: impl Iterator<Item = &'a Row>) -> More {
+    let s: f64 = parts.filter(|r| r.gpu_wh > 0.0).map(|r| r.served_s).sum();
+    let read = u.read_tps().and_then(finite).filter(|v| *v > 0.0);
+    More {
+        read: read.map_or(DASH.into(), |v| format!("{} tok/s", commas(v, if v < 99.95 { 1 } else { 0 }))),
+        first: u.first_token_avg().and_then(finite).map_or(DASH.into(), crate::metrics_store::fmt_wait),
+        energy_time: crate::ui_text::duration_s(s).unwrap_or_else(|| DASH.into()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableRow {
     pub is_day: bool,
     pub label: String,
     pub cells: [String; 7],
+    pub more: More,
     /// tokens out, unformatted (the window's share bars; 0 for a span without requests)
     pub out_tokens: f64,
 }
@@ -193,6 +215,7 @@ pub struct TableRow {
 pub struct View {
     pub total_label: String,
     pub total: [String; 7],
+    pub total_more: More,
     /// (day, tokens out), oldest first
     pub bars: Vec<(i64, f64)>,
     pub rows: Vec<TableRow>,
@@ -259,6 +282,8 @@ fn build_view_in(h: &History, range: Option<i64>, today: &str, style: Style) -> 
         None => Vec::new(),
     };
     let cutoff = range.map(|n| t - (n - 1));
+    let in_range = days.iter().filter(|r| cutoff.is_none_or(|c| parse_day(&r.date).unwrap_or(0) >= c));
+    let total_more = more(&summary.total, in_range.flat_map(|r| r.models.iter().map(|m| &m.1)));
     let mut rows = Vec::new();
     for r in &days {
         let d = parse_day(&r.date).unwrap_or(0);
@@ -269,10 +294,17 @@ fn build_view_in(h: &History, range: Option<i64>, today: &str, style: Style) -> 
             is_day: true,
             label: fmt_day(d, t),
             cells: usage_cells_in(&r.total, style),
+            more: more(&r.total, r.models.iter().map(|m| &m.1)),
             out_tokens: out_tokens(&r.total),
         });
         for (m, u) in &r.models {
-            rows.push(TableRow { is_day: false, label: m.clone(), cells: usage_cells_in(u, style), out_tokens: out_tokens(u) });
+            rows.push(TableRow {
+                is_day: false,
+                label: m.clone(),
+                cells: usage_cells_in(u, style),
+                more: more(u, std::iter::once(u)),
+                out_tokens: out_tokens(u),
+            });
         }
     }
     let table_note = if !has_data {
@@ -295,6 +327,7 @@ fn build_view_in(h: &History, range: Option<i64>, today: &str, style: Style) -> 
     View {
         total_label: total_label(range),
         total: usage_cells_in(&summary.total, style),
+        total_more,
         bars,
         rows,
         has_data,
@@ -335,6 +368,30 @@ mod tests {
         let cells = usage_cells_in(&row, Style::Window);
         assert_eq!((cells[2].as_str(), cells[4].as_str()), ("418K", "61h 5m"));
         assert_eq!(usage_cells(&row)[2], "418 K", "the Python style stays for the golden answers");
+    }
+
+    #[test]
+    fn reading_first_token_and_the_time_behind_the_energy() {
+        let today = "2026-12-15";
+        let mut h = History::default();
+        let mut put = |day: &str, model: &str, r: Row| {
+            h.days.entry(day.into()).or_default().insert(model.into(), r);
+        };
+        let base = Row { requests: 1.0, served_s: 3600.0, ..Row::default() };
+        put("2026-12-15", "a", Row { gpu_wh: 50.0, read_tokens: 3064.0, read_s: 2.0, first_token_n: 2.0,
+                                     first_token_s: 1.68, ..base });
+        put("2026-12-15", "b", base); // served without energy figures: not in the time the energy is for
+        put("2026-12-14", "a", Row { gpu_wh: 9.0, ..base });
+        put("2026-12-01", "a", Row { gpu_wh: 9.0, ..base });
+        let v = window_view(&h, Some(7), today);
+        let m = |read: &str, first: &str, time: &str| More { read: read.into(), first: first.into(),
+                                                             energy_time: time.into() };
+        assert_eq!(v.total_more, m("1,532 tok/s", "0.84 s", "2h"));
+        assert_eq!((v.rows[0].more.clone(), v.rows[0].cells[4].as_str()), (m("1,532 tok/s", "0.84 s", "1h"), "2h"));
+        let b = v.rows.iter().find(|r| r.label == "b").unwrap();
+        assert_eq!(b.more, m(DASH, DASH, DASH));
+        assert_eq!(window_view(&h, None, today).total_more.energy_time, "3h");
+        assert_eq!(window_view(&h.only("b"), None, today).total[0], "1", "one model's own history");
     }
 
     #[test]
