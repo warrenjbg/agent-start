@@ -542,15 +542,16 @@ pub fn activity_texts(act: &Activity, model: &str) -> (String, String, Option<f6
 #[derive(Debug, Default)]
 pub struct StrataPoller {
     done_n: Option<i64>,
-    /// never ask GET /status how a request ended (Basalt: its idle /status has dropped the phase, which would read
-    /// as "no tool call" over the ending the live polls saw)
-    no_status: bool,
+    /// Basalt's server: its requests name the whole prompt `prompt_tokens` (see `name_prompt_total`), and GET /status
+    /// is never asked how a request ended (its idle /status has dropped the phase, which would read as "no tool call"
+    /// over the ending the live polls saw)
+    basalt: bool,
 }
 
 impl StrataPoller {
     /// The reader for Basalt's server: Strata's /metrics document, the request's ending from the live polls only.
     pub fn basalt() -> Self {
-        StrataPoller { done_n: None, no_status: true }
+        StrataPoller { done_n: None, basalt: true }
     }
 
     pub fn reset(&mut self) {
@@ -563,7 +564,10 @@ impl StrataPoller {
         if r.code != Some(200) || !r.json.is_object() {
             return None;
         }
-        let data = r.json;
+        let mut data = r.json;
+        if self.basalt {
+            name_prompt_total(&mut data);
+        }
         let n = data.get("totals").and_then(|t| t.get("requests"));
         let n = n.filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64);
         let live = data.get("live").filter(|l| l.is_object());
@@ -571,7 +575,7 @@ impl StrataPoller {
         let idle = live.and_then(|l| l.get("state")).and_then(Value::as_str) == Some("idle");
         let mut end = None;
         if let (Some(n), Some(prev)) = (n, self.done_n) {
-            if n > prev && !parallel && idle && !self.no_status {
+            if n > prev && !parallel && idle && !self.basalt {
                 let st = http("GET", "/status", 1.5);
                 if st.code == Some(200) && st.json.is_object() && !st.json.get("busy").is_some_and(truthy) {
                     end = Some(strata_request_end(st.json.get("phase"), st.json.get("tool")));
@@ -586,6 +590,17 @@ impl StrataPoller {
             sample.last_end = end;
         }
         Some(sample)
+    }
+}
+
+/// Basalt's finished requests carry the whole prompt, the reused part included, as `prompt_tokens`
+/// (serve/service_finish.py): Strata's `prompt_total`, which the prompt-reading speed needs. One that is there stays.
+fn name_prompt_total(doc: &mut Value) {
+    let reqs = doc.get_mut("requests").and_then(Value::as_array_mut);
+    for req in reqs.into_iter().flatten().filter_map(Value::as_object_mut) {
+        if let Some(n) = req.get("prompt_tokens").cloned() {
+            req.entry("prompt_total").or_insert(n);
+        }
     }
 }
 
@@ -643,15 +658,20 @@ mod tests {
                      "phase": null, "prefill_tok_s_mean": 47.7, "load": null, "queued": 0,
                      "slots": {"total": 1, "active": 1, "queue_depth": 0}, "queue": [], "kv": null, "preempted": null},
             "requests": [{"id": "req-2", "time": 1766064548.0, "duration_s": 7.5, "finish": "stop",
-                          "prompt_tokens": 3100, "reused": 0, "output_tokens": 239, "prompt_ms": 650.0,
+                          "prompt_tokens": 3100, "reused": 1100, "output_tokens": 239, "prompt_ms": 500.0,
                           "decode_tok_s": 34.9}],
             "best": {}, "started": 1766064530, "totals": {"since": 1766064530, "requests": 2},
             "hardware": {}, "history": {}});
-        let s = strata_sample(&d).unwrap();
+        let http = |_: &str, _: &str, _: f64| crate::engines::HttpReply {
+            code: Some(200), json: d.clone(), headers: Default::default() };
+        let s = StrataPoller::basalt().poll(&http, true).unwrap();
         assert_eq!(s.model.as_deref(), Some("NemoChonk-Nano-95B-A7B"));
         assert_eq!(s.requests.len(), 1);
         assert_eq!(s.requests[0].decode_tps, Some(34.9));
-        assert_eq!(s.requests[0].prompt_tps, None, "no prompt_total / prompt_read: no prompt-reading speed");
+        assert_eq!(s.requests[0].prompt_tps, Some(4000.0), "2000 tokens read (1100 of 3100 reused) in 0.5 s");
+        assert_eq!(s.requests[0].prompt_tokens, Some(2000));
+        let strata = StrataPoller::default().poll(&http, true).unwrap();
+        assert_eq!(strata.requests[0].prompt_tps, None, "Strata's reader takes its own field names only");
         let live = s.live.unwrap();
         assert_eq!((live.state.as_deref(), live.decode_tps), (Some("generating"), Some(34.9)));
         assert_eq!(s.context_window, Some(32768));
