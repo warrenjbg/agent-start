@@ -414,9 +414,13 @@ impl ModelsCtl {
         self.dirty.set(true);
     }
 
-    /// The row's context was put in place.
-    pub fn context_used(&mut self, id: &str) {
-        self.ctx_picks.remove(id);
+    /// A list just read: a picked context that is in place now is done with, and so is one of a row that went.
+    fn settle_picks(&mut self, engine: &str, rows: &[ShelfRow]) {
+        let before: &[ShelfRow] = self.shelves.get(engine).map_or(&[], |(s, _)| s);
+        self.ctx_picks.retain(|id, pick| match rows.iter().find(|r| r.id == *id) {
+            Some(r) => r.ctx_now != *pick,
+            None => !before.iter().any(|r| r.id == *id),
+        });
     }
 
     /// The order of the list, for every engine.
@@ -778,6 +782,7 @@ impl ModelsCtl {
                 }
                 HfMsg::Shelf(engine, rows, ready) => {
                     self.shelf_busy.borrow_mut().remove(engine);
+                    self.settle_picks(engine, &rows);
                     let new = (rows, ready);
                     // drawn again only for a change, or to ask for the tab picked meanwhile
                     if self.shelves.get(engine) != Some(&new) || engine != self.engine() {
@@ -1008,6 +1013,36 @@ mod tests {
         assert!(m.view().message.contains("could not be opened"));
         std::fs::remove_file(&gguf).unwrap();
         assert_eq!(place_of(r"c:\l\run-a.bat", of.as_ref()), PathBuf::from(r"c:\l\run-a.bat"), "no file left");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_picked_context_stays_until_it_is_in_place() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-ctx-picks-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        let row = |id: &str, now: i64| ShelfRow {
+            id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
+            missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
+            ctx: vec![Some(1), Some(2)], ctx_now: Some(now) };
+        m.shelves.insert("strata", (vec![row("a", 1), row("b", 1)], true));
+        m.open_context("a");
+        assert_eq!(m.context_menu(), (vec![Some(1), Some(2)], 0));
+        m.pick_context(1);
+        assert_eq!((m.context_menu().1, m.ctx_picks().get("a")), (1, Some(&Some(2))));
+        m.settle_picks("strata", &[row("a", 1)]);
+        assert_eq!(m.ctx_picks().len(), 1, "read again, not in place yet (a switch asked about and kept off)");
+        m.settle_picks("llama_cpp", &[row("x", 1)]);
+        assert_eq!(m.ctx_picks().len(), 1, "another engine's list says nothing about it");
+        m.settle_picks("strata", &[row("a", 2)]);
+        assert!(m.ctx_picks().is_empty(), "in place");
+        m.pick_context(1);
+        m.settle_picks("strata", &[row("b", 1)]);
+        assert!(m.ctx_picks().is_empty(), "its row went");
+        m.open_context("b");
+        m.pick_context(1);
+        m.pick_context(0);
+        assert!(m.ctx_picks().is_empty(), "back to what is set");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

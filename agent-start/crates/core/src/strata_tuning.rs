@@ -208,19 +208,19 @@ pub fn context_label(tokens: Option<i64>) -> String {
 }
 
 /// What tells two run configs apart once the context is left out: the settings besides "args" that differ, each by
-/// its last name with both values ([`apart`]). None: the engine arguments differ too, or one cannot be read.
+/// its path with both values ([`apart`]). None: the engine arguments differ too, or one cannot be read.
 /// "log" (each launcher's own file) and Strata's "args_written" do not count.
 fn differences(a: &PyValue, b: &PyValue) -> Option<Vec<(String, Option<Value>, Option<Value>)>> {
     tuning_of(Some(a))?.context?;
     tuning_of(Some(b))?.context?;
     let flat = |c: &PyValue| {
-        fn walk(name: &str, v: &Value, path: &str, out: &mut std::collections::BTreeMap<String, (String, Value)>) {
+        fn walk(v: &Value, path: &str, out: &mut std::collections::BTreeMap<String, Value>) {
             match v {
                 Value::Object(m) if !m.is_empty() || path.is_empty() => {
-                    m.iter().for_each(|(k, v)| walk(k, v, &format!("{path}\u{0}{k}"), out));
+                    m.iter().for_each(|(k, v)| walk(v, &format!("{path}\u{0}{k}"), out));
                 }
                 _ => {
-                    out.insert(path.to_string(), (name.to_string(), v.clone()));
+                    out.insert(path.to_string(), v.clone());
                 }
             }
         }
@@ -230,7 +230,7 @@ fn differences(a: &PyValue, b: &PyValue) -> Option<Vec<(String, Option<Value>, O
             m.remove("args")
         });
         let mut out = std::collections::BTreeMap::new();
-        walk("", &v, "", &mut out);
+        walk(&v, "", &mut out);
         (args, out)
     };
     let ((args_a, a), (args_b, b)) = (flat(a), flat(b));
@@ -238,10 +238,8 @@ fn differences(a: &PyValue, b: &PyValue) -> Option<Vec<(String, Option<Value>, O
         return None;
     }
     let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
-    Some(keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).map(|k| {
-        let name = a.get(k).or(b.get(k)).map(|x| x.0.clone()).unwrap_or_default();
-        (name, a.get(k).map(|x| x.1.clone()), b.get(k).map(|x| x.1.clone()))
-    }).collect())
+    let differ = keys.into_iter().filter(|k| a.get(*k) != b.get(*k));
+    Some(differ.map(|k| (k.clone(), a.get(k).cloned(), b.get(k).cloned())).collect())
 }
 
 /// Two run configs start the very same thing but for `--max-context` (both name one): the context choice of either
@@ -251,18 +249,15 @@ pub fn same_but_context(a: &PyValue, b: &PyValue) -> bool {
 }
 
 /// What `mine` has that its twin `other` has not, for the list: "repetition penalty 1.07", or "no repetition
-/// penalty". Numbers and switches only, two at most; "" when there is more, or nothing that may be shown (a setting
-/// that could hold a secret is never shown).
+/// penalty". Only the "sampling" section's numbers and switches, two at most; "" when anything else differs: a run
+/// config may hold a secret, so nothing outside that section is ever shown.
 pub fn apart(mine: &PyValue, other: &PyValue) -> String {
     let Some(d) = differences(mine, other).filter(|d| (1..=2).contains(&d.len())) else { return String::new() };
     let words: Option<Vec<String>> = d
         .into_iter()
         .map(|(name, mine, other)| {
-            let low = name.to_lowercase();
-            if ["key", "token", "secret", "pass", "auth"].iter().any(|s| low.contains(s)) {
-                return None;
-            }
-            let name = low.replace(['_', '-'], " ");
+            let name = name.strip_prefix("\u{0}sampling\u{0}").filter(|n| !n.contains('\u{0}'))?;
+            let name = name.to_lowercase().replace(['_', '-'], " ");
             match (mine, other) {
                 (Some(v @ (Value::Number(_) | Value::Bool(_))), _) => Some(format!("{name} {v}")),
                 (None, Some(_)) => Some(format!("no {name}")),
@@ -376,6 +371,8 @@ mod tests {
         // a secret is neither shown nor named, and still keeps them apart
         let f = run("524288", r#", "api_key": "hunter2""#);
         assert!(!same_but_context(&a, &f) && apart(&f, &a).is_empty() && apart(&a, &f).is_empty());
+        let g = run("524288", r#", "credentials": {"pin": 1234}"#);
+        assert!(!same_but_context(&a, &g) && apart(&g, &a).is_empty() && apart(&a, &g).is_empty());
     }
 
     #[test]

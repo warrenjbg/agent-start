@@ -603,6 +603,10 @@ impl PickerCtl {
         match &self.rows[i].pick {
             Pick::Strata { controls: Some(c), .. } => {
                 self.ctx = c.context_choices.iter().map(|(l, n)| (l.clone(), Some(*n))).collect();
+                if c.context.is_none() {
+                    // a run config without a context: it stays so until one is picked
+                    self.ctx.insert(0, (strata_tuning::context_label(None), None));
+                }
                 self.ctx_index = self.ctx.iter().position(|(_, n)| *n == c.context).unwrap_or(0);
                 self.vision_possible = c.vision_possible;
                 self.vision_on = c.vision;
@@ -775,12 +779,30 @@ impl PickerCtl {
         if same {
             return None;
         }
+        let write = match self.left_behind() {
+            Some(keep) if !row.current => Arc::new(move |c: &mut PyValue| {
+                keep(c);
+                write(c);
+            }),
+            _ => write,
+        };
         let name = match &row.pick {
             Pick::Strata { info, .. } => info.model_name.clone(),
             Pick::Llama { launch } => launch.model_name(),
             Pick::Basalt { args, .. } => bl::pack_of(args).map(|p| bl::pack_label(&p)).unwrap_or_default(),
         };
         Some((write, name))
+    }
+
+    /// The launcher in use is folded into a row that another launcher stands for once it is not in use any more: its
+    /// context and vision are kept for that one, so the model comes back as it was left.
+    fn left_behind(&self) -> Option<ConfigWrite> {
+        let row = self.rows.iter().find(|r| r.current)?;
+        let Pick::Strata { controls: Some(now), twins: Twins { main: Some(main), .. }, .. } = &row.pick else {
+            return None;
+        };
+        let (path, file, ctx, vision) = (main.0.config_path.clone()?, main.1, now.context, now.vision);
+        Some(Arc::new(move |c: &mut PyValue| model_menu::store(c, &path, file.as_ref(), ctx, Some(vision))))
     }
 
     /// The engine switch (engine_profiles.switch_own): this engine's launch settings and its own ready wait are
@@ -905,6 +927,9 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                     if let Some(c) = controls {
                         ctx = c.context_choices.iter().map(|(_, n)| Some(*n)).collect();
                         ctx_now = c.context;
+                        if ctx_now.is_none() {
+                            ctx.insert(0, None);
+                        }
                         hint = c.context.map(model_menu::context_short).unwrap_or(hint);
                     }
                 }
@@ -1630,6 +1655,54 @@ mod tests {
         shelf_write_from(&old, "strata", small, Some(Some(256 * K)), &rows_of).unwrap().0(&mut then);
         let s = shelf_rows(&rows_of(&then).1);
         assert!(s[0].current && s[0].id == big && s[0].ctx_now == Some(256 * K), "{s:?}");
+    }
+
+    /// The folded launcher in use, with its own context and pictures off: another model, and back.
+    #[test]
+    fn a_folded_launcher_comes_back_as_it_was_left() {
+        let vis = r#", "vision": {"a": 1}"#;
+        let run = |bat: &str, name: &str, ctx: i64, tick: bool| {
+            let mut info = found_info(r"C:\S", bat);
+            (info.config_path, info.model_name) = (Some(format!(r"C:\S\{bat}.json")), name.into());
+            let run = format!(r#"{{"args": ["--vision", "--max-context", "{ctx}"]{vis}}}"#);
+            (format!("{name}  ·  {bat}{}", if tick { "  ✓" } else { "" }), info, loads(&run).ok())
+        };
+        let rows_of = |c: &PyValue| {
+            let json = c.to_serde();
+            let cur = launcher_bat::configured_bat(json.as_object().unwrap()).unwrap_or_default().to_lowercase();
+            let on = |bat: &str| cur.ends_with(&format!(r"\{bat}"));
+            let list = [("run-a-512k.bat", "a", 524_288), ("run-a.bat", "a", 1_048_576), ("run-b.bat", "b", 65_536)];
+            let read = list.iter().map(|(b, n, ctx)| run(b, n, *ctx, on(b))).collect();
+            ("t".to_string(), strata_rows(&json, read))
+        };
+        let (big, small, b) = (r"c:\s\run-a.bat", r"c:\s\run-a-512k.bat", r"c:\s\run-b.bat");
+        let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
+        let info = run("run-a-512k.bat", "a", 524_288, false).1;
+        let file = Tuning { context: Some(524_288), vision: true, vision_possible: true };
+        model_menu::apply_strata(&mut cfg, &info, Some((Some(&file), Some(524_288), Some(false))));
+        let s = shelf_rows(&rows_of(&cfg).1);
+        assert!(s[0].current && s[0].id == small, "{s:?}");
+        shelf_write_from(&cfg, "strata", b, None, &rows_of).expect("another model").0(&mut cfg);
+        shelf_write_from(&cfg, "strata", big, None, &rows_of).expect("and back").0(&mut cfg);
+        let rows = rows_of(&cfg).1;
+        assert!(rows[0].current && shelf_rows(&rows)[0].id == big);
+        let Pick::Strata { controls: Some(c), .. } = &rows[0].pick else { panic!("controls") };
+        assert_eq!((c.context, c.vision), (Some(524_288), false), "the context and the pictures as they were");
+    }
+
+    #[test]
+    fn a_launcher_without_a_context_keeps_none() {
+        let mut info = found_info(r"C:\S", "run-v.bat");
+        info.config_path = Some(r"C:\S\v.json".into());
+        let rows_of = |c: &PyValue| {
+            let run = loads(r#"{"args": ["--vision"], "vision": {"a": 1}}"#).ok();
+            ("t".to_string(), strata_rows(&c.to_serde(), vec![("v  ·  run-v.bat".into(), info.clone(), run)]))
+        };
+        let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
+        let s = shelf_rows(&rows_of(&cfg).1);
+        assert_eq!((s[0].ctx_now, s[0].ctx[0]), (None, None));
+        shelf_write_from(&cfg, "strata", &s[0].id, None, &rows_of).unwrap().0(&mut cfg);
+        assert!(cfg.get("strata_tuning").is_none(), "Use picks no context by itself");
     }
 
     #[test]

@@ -165,7 +165,8 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let now = shelf.filter(|s| !s.ctx.is_empty()).map(|s| s.ctx_now);
         let picked = now.map(|n| p.ctx_picks.get(&id).copied().unwrap_or(n));
-        let apply = match (chosen && p.active && p.enabled && now != picked, p.serving) {
+        let there = !shelf.is_some_and(|s| s.missing);
+        let apply = match (chosen && p.active && p.enabled && there && now != picked, p.serving) {
             (false, _) => "",
             (true, true) => "Restart",
             (true, false) => "Save",
@@ -277,6 +278,8 @@ mod tests {
         assert_eq!((r[1].ctx.as_str(), r[1].apply.as_str(), r[1].usable), ("512K", "", true));
         assert_eq!(rows(&PageIn { serving: false, ..p })[0].apply, "Save");
         assert_eq!(ctx_word(None), "Auto");
+        sh[0].missing = true;
+        assert_eq!(rows(&PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) })[0].apply, "");
     }
 
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],

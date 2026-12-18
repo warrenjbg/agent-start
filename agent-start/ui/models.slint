@@ -162,7 +162,7 @@ component PickMenu inherits FocusScope {
     out property <bool> open: menu.is-open;
     callback opening();                  // right before it opens: the names may be filled in here
     callback picked(int);
-    function open-menu() {
+    public function open-menu() {
         root.opening();
         menu.show();
     }
@@ -307,6 +307,7 @@ component ModelRow inherits FocusScope {
     callback star();
     callback open-folder();
     property <bool> asking: root.actions && root.item.id == ModelsData.asking && ModelsData.question != "";
+    property <int> menu-asked;        // counts the C key: its context menu opens
     property <bool> menu-open;        // its context menu: the strip stays open under it
     property <bool> show: root.actions && !root.asking && (rt.has-hover || root.has-focus || root.menu-open);
     height: lay.preferred-height;
@@ -334,6 +335,10 @@ component ModelRow inherits FocusScope {
             return accept;
         }
         if root.actions && e.text == Key.Delete && root.item.deletable { root.delete(); return accept; }
+        if root.actions && root.item.ctx != "" && (e.text == "c" || e.text == "C") {
+            root.menu-asked += 1;
+            return accept;
+        }
         if root.actions && (e.text == "o" || e.text == "O") { root.open-folder(); return accept; }
         if root.actions && (e.text == "f" || e.text == "F") { root.star(); return accept; }
         return reject;
@@ -504,6 +509,10 @@ component ModelRow inherits FocusScope {
                             menu-width: 136px;
                             fill: root.item.current ? Theme.surface : Theme.neutral-fill; // seen on the raised row
                             quick: false;
+                            // as the strip's other buttons it is no Tab stop: the row keeps the focus, C opens it
+                            focus-on-tab-navigation: false;
+                            property <int> asked: root.menu-asked;
+                            changed asked => { self.open-menu(); }
                             opening => { ModelsData.open-context(root.item.id); }
                             picked(i) => { ModelsData.pick-context(i); }
                             changed open => { root.menu-open = self.open; }

@@ -344,6 +344,34 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.on_pick_context(move |i| p.set(i));
     context_menu(win, &ui, &dir.join(format!("models-context-menu-{t}.bmp")));
     assert_eq!((asked.borrow().as_str(), picked.get()), ("59.8 GB · repetition penalty 1.07", 4));
+    // from the keys alone: Tab goes from row to row, C opens that row's menu, Enter picks, and the row has the focus
+    asked.borrow_mut().clear();
+    ui.show().unwrap();
+    let key = |text: SharedString| {
+        use slint::platform::WindowEvent;
+        win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        win.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+        slint::platform::update_timers_and_animations();
+    };
+    use slint::platform::Key;
+    for _ in 0..12 {
+        if asked.borrow().is_empty() {
+            key(Key::Tab.into());
+            key("c".into());
+        }
+    }
+    assert_eq!(asked.borrow().as_str(), "In use · 34.0 GB · run-qwen4-35b.bat", "the first row");
+    picked.set(-1);
+    for k in [Key::UpArrow, Key::UpArrow, Key::Return] {
+        key(k.into());
+    }
+    assert_eq!(picked.get(), 3, "its menu has the keys");
+    key(Key::Tab.into());
+    key("c".into());
+    assert_eq!(asked.borrow().as_str(), "59.8 GB · repetition penalty 1.07", "the next Tab is the next row");
+    key(Key::Escape.into());
+    ui.hide().unwrap();
     w.set_rows(ModelRc::new(VecModel::from(off)));
     // delete on a Strata launcher: every file, and the other launcher that stops working
     let file = |n: &str, gib: u64| agent_start_core::model_files::ModelFile {

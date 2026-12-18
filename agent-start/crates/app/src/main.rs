@@ -495,9 +495,9 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
         }
         ctl.borrow_mut().switch_engine_model(write, name, &label)
     };
-    match res {
-        Ok(()) => c.borrow_mut().context_used(id),
-        Err(e) => c.borrow_mut().refuse(e),
+    // a picked context goes once the list says it is in place: the switch may still be asked about, and kept off
+    if let Err(e) = res {
+        c.borrow_mut().refuse(e);
     }
 }
 
