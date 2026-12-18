@@ -3,6 +3,7 @@
 //!   AGENT_START_SHOT_DIR=<folder> cargo test -p agent-start window_pictures -- --ignored
 //! One test draws every window in turn (Slint takes one platform per process).
 
+use crate::TuneLine;
 use crate::{
     AppWindow, ChoiceRow, FileRow, HistDay, HistFact, HistModel, HistoryData, ModelsData, PickRow, PickerData, SettingsData, SweepRow,
     Theme,
@@ -206,7 +207,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         name: n.into(), size: s.into(), note: if note == "in use" { "" } else { note }.into(), selectable: sel,
         chosen: ch, usable: sel && note.is_empty() && !n.starts_with("mmproj"), current: note == "in use",
         deletable: sel && note.is_empty(), fav: false, hint: "".into(), kept: "".into(),
-        group: "".into(), group_note: "".into(), ctx: "".into(), apply: "".into(),
+        group: "".into(), group_note: "".into(), ctx: "".into(), apply: "".into(), tunable: false,
     };
     let tab = |i: i32| {
         w.set_engines(strs(&["Strata", "llama.cpp", "Basalt"]));
@@ -331,7 +332,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
                   kept: "In use now, so it can't be deleted.".into(),
                   ..twin("In use · 34.0 GB · run-qwen4-35b.bat", "", "1M context") },
         FileRow { ctx: "1M".into(), ..twin("59.8 GB · repetition penalty 1.07", "", "1M context") },
-        FileRow { ctx: "512K".into(), ..twin("59.8 GB · no repetition penalty", "", "512K context") },
+        FileRow { ctx: "512K".into(), ..twin("59.8 GB · run-qwen4-35b-q8.bat", "", "512K context") },
     ])));
     w.set_ctxs(strs(&["32K", "64K", "128K", "256K", "512K", "1M"]));
     w.set_ctx_at(5);
@@ -371,9 +372,10 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     key(Key::Tab.into());
     key(Key::Tab.into());
     key("c".into());
-    assert_eq!(asked.borrow().as_str(), "59.8 GB · no repetition penalty", "each Tab is the next row");
+    assert_eq!(asked.borrow().as_str(), "59.8 GB · run-qwen4-35b-q8.bat", "each Tab is the next row");
     key(Key::Escape.into());
     ui.hide().unwrap();
+    tuning_panel(win, &ui, dir, t);
     w.set_rows(ModelRc::new(VecModel::from(off)));
     // delete on a Strata launcher: every file, and the other launcher that stops working
     let file = |n: &str, gib: u64| agent_start_core::model_files::ModelFile {
@@ -482,6 +484,105 @@ fn hover_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), p
     frame(win, w, h, path);
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
+    ui.hide().unwrap();
+}
+
+/// Tuning open on the second row: typing into a field, its buttons and Reset; then on the row in use.
+fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path::Path, t: &str) {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let w = ui.global::<ModelsData>();
+    let rows: Vec<FileRow> = w.get_rows().iter().map(|r| FileRow { tunable: true, ..r }).collect();
+    let second = rows[1].id.clone();
+    w.set_rows(ModelRc::new(VecModel::from(rows)));
+    let lines: Vec<TuneLine> = agent_start_core::strata_sampling::KEYS
+        .iter()
+        .map(|k| (k.label, if k.id == "repetition_penalty" { "1.07" } else { "" }))
+        .map(|(label, value)| TuneLine { label: label.into(), value: value.into() })
+        .collect();
+    let lines = Rc::new(VecModel::from(lines));
+    w.set_tune_lines(lines.clone().into());
+    let log = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let (l, ww) = (log.clone(), ui.as_weak());
+    w.on_toggle_tuning(move |id| {
+        l.borrow_mut().push(format!("open {id}"));
+        ww.unwrap().global::<ModelsData>().set_tuning(id);
+    });
+    let (l, m) = (log.clone(), lines.clone());
+    w.on_tune_type(move |i, v| {
+        l.borrow_mut().push(format!("type {i} {v}"));
+        let line = m.row_data(i as usize).unwrap();
+        m.set_row_data(i as usize, TuneLine { value: v.trim_end_matches('0').into(), ..line });
+    });
+    let (l, m) = (log.clone(), lines.clone());
+    w.on_tune_step(move |i, up| {
+        l.borrow_mut().push(format!("step {i} {up}"));
+        let line = m.row_data(i as usize).unwrap();
+        m.set_row_data(i as usize, TuneLine { value: "1.2".into(), ..line });
+    });
+    let l = log.clone();
+    w.on_delete(move |_| l.borrow_mut().push("delete".into()));
+    let l = log.clone();
+    w.on_open_folder(move |_| l.borrow_mut().push("folder".into()));
+    let (wd, h) = (330u32, 900u32);
+    win.set_size(slint::PhysicalSize::new(wd, h));
+    ui.show().unwrap();
+    let settle = || {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        settle();
+        win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        settle();
+    };
+    let key = |text: SharedString| {
+        win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        win.dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    };
+    win.dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(150.0, ROW2_Y + 10.0) });
+    settle();
+    frame(win, wd, h, &dir.join(format!("models-tuning-closed-{t}.bmp")));
+    click(150.0, 292.0);
+    frame(win, wd, h, &dir.join(format!("models-tuning-{t}.bmp")));
+    assert_eq!(*log.borrow(), [format!("open {second}")], "the Tuning button");
+    // the fifth line: its field, Delete at its end (not the row's), a value typed, then left with Tab
+    log.borrow_mut().clear();
+    const LINE: f32 = 470.0;
+    click(200.0, LINE);
+    key(Key::End.into());
+    key(Key::Delete.into());
+    key("0".into());
+    // a shortcut the field has no use for
+    win.dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+    key("o".into());
+    win.dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    assert_eq!(*log.borrow(), ["type 4 1.070"], "typed at once, and no key of the field did what it does on the row");
+    key(Key::Tab.into());
+    click(300.0, LINE);
+    click(268.0, LINE);
+    assert_eq!(log.borrow()[1..], ["step 4 true", "step 4 false"]);
+    w.set_tune_error_at(1);
+    w.set_tune_error("Top P takes a number above 0 and up to 1".into());
+    w.set_tune_changed(true);
+    settle();
+    frame(win, wd, h, &dir.join(format!("models-tuning-error-{t}.bmp")));
+    w.set_tune_error_at(-1);
+    w.set_tuning(w.get_rows().row_data(0).unwrap().id);
+    settle();
+    frame(win, wd, h, &dir.join(format!("models-tuning-in-use-{t}.bmp")));
+    let position = slint::LogicalPosition::new(150.0, 400.0);
+    win.dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -2000.0 });
+    settle();
+    frame(win, wd, h, &dir.join(format!("models-tuning-end-{t}.bmp")));
+    win.dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 2000.0 });
+    w.set_tuning("".into());
+    w.set_tune_changed(false);
+    win.dispatch_event(WindowEvent::PointerExited);
     ui.hide().unwrap();
 }
 

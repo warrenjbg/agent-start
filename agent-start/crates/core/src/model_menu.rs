@@ -6,6 +6,7 @@ use crate::launcher_bat::{self, LauncherInfo};
 use crate::llama_models::{py_str, truthy};
 use crate::ntpath;
 use crate::pyjson::PyValue;
+use crate::strata_sampling::{self, Values};
 use crate::strata_tuning::{self, TUNING_KEY, Tuning};
 
 /// The folders whose run-*.bat files the menu lists: strata_dir, and the folder of the launcher in use (a launcher
@@ -81,6 +82,7 @@ pub fn launcher_labels(rows: &[(String, Option<(String, String)>)], current: Opt
 /// empty choice removes the entry.
 pub fn store(cfg: &mut PyValue, run_config_path: &str, file: Option<&Tuning>, context: Option<i64>,
              vision: Option<bool>) {
+    let key = strata_tuning::key(run_config_path);
     let mut entry: Vec<(String, PyValue)> = Vec::new();
     if let Some(c) = context.filter(|&c| c != 0 && file.is_none_or(|f| f.context != Some(c))) {
         entry.push(("context".into(), PyValue::Int(c.to_string())));
@@ -88,15 +90,37 @@ pub fn store(cfg: &mut PyValue, run_config_path: &str, file: Option<&Tuning>, co
     if vision == Some(false) && file.is_none_or(|f| f.vision_possible) {
         entry.push(("vision".into(), PyValue::Bool(false)));
     }
+    // the sampling values are set by themselves (store_sampling)
+    if let Some(s) = cfg.get(TUNING_KEY).and_then(|t| t.get(&key)).and_then(|e| e.get("sampling")) {
+        entry.push(("sampling".into(), s.clone()));
+    }
+    put_entry(cfg, &key, entry);
+}
+
+/// The sampling values a run config starts with from now on: what differs from its file is kept, beside the context
+/// and vision stored for it.
+pub fn store_sampling(cfg: &mut PyValue, run_config_path: &str, file: &Values, want: &Values) {
+    let key = strata_tuning::key(run_config_path);
+    let mut entry = match cfg.get(TUNING_KEY).and_then(|t| t.get(&key)) {
+        Some(PyValue::Dict(e)) => e.clone(),
+        _ => Vec::new(),
+    };
+    entry.retain(|(k, _)| k != "sampling");
+    if let Some(s) = strata_sampling::to_config(&strata_sampling::choice(file, want)) {
+        entry.push(("sampling".into(), s));
+    }
+    put_entry(cfg, &key, entry);
+}
+
+fn put_entry(cfg: &mut PyValue, key: &str, entry: Vec<(String, PyValue)>) {
     let mut table = match cfg.get(TUNING_KEY) {
         Some(t @ PyValue::Dict(_)) => t.clone(),
         _ => PyValue::Dict(Vec::new()),
     };
-    let key = strata_tuning::key(run_config_path);
     if entry.is_empty() {
-        table.remove(&key);
+        table.remove(key);
     } else {
-        table.set(&key, PyValue::Dict(entry));
+        table.set(key, PyValue::Dict(entry));
     }
     if matches!(&table, PyValue::Dict(d) if d.is_empty()) {
         cfg.remove(TUNING_KEY);
@@ -214,6 +238,24 @@ mod tests {
     }
     use crate::golden;
     use crate::pyjson::{dumps_indent2, loads};
+
+    /// The context / vision choice and the sampling values are stored by themselves: one leaves the other.
+    #[test]
+    fn a_choice_leaves_the_sampling_values_and_the_other_way_round() {
+        let (path, none) = (r"C:\S\a.json", Values::default());
+        let mut want = none;
+        want[4] = Some(1.1);
+        let mut cfg = loads("{}").unwrap();
+        store_sampling(&mut cfg, path, &none, &want);
+        store(&mut cfg, path, None, Some(65_536), Some(false));
+        let c = strata_tuning::stored(&cfg.to_serde(), Some(path));
+        assert_eq!((c.context, c.vision, c.sampling[4]), (Some(65_536), Some(false), Some(Some(1.1))));
+        store_sampling(&mut cfg, path, &none, &none);
+        let c = strata_tuning::stored(&cfg.to_serde(), Some(path));
+        assert_eq!((c.context, c.vision, c.sampling), (Some(65_536), Some(false), Default::default()));
+        store(&mut cfg, path, None, None, None);
+        assert!(cfg.get(TUNING_KEY).is_none(), "nothing chosen, nothing kept");
+    }
 
     #[test]
     fn golden_store() {

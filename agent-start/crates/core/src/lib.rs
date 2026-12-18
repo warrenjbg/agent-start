@@ -45,6 +45,7 @@ pub mod resume_watch;
 pub mod server_manager;
 pub mod strata_delete;
 pub mod strata_trust;
+pub mod strata_sampling;
 pub mod strata_tuning;
 pub mod sweep;
 pub mod text_util;

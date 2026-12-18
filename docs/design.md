@@ -154,10 +154,13 @@ the other launchers that stop working (docs/strata_delete_rules.md); with a file
 and has no Use. Use on another engine's model switches the engine too; while one serves it asks in place first ("Turn
 off and switch"), and the new one is not started. The download page: the repo field and List in one row, the files as
 ticked rows on dividers, a thin progress bar with "1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the buttons at
-the right with Download last. Strata launchers that differ only in their context are one row; any other difference keeps
-them apart and is named on the row ("repetition penalty 1.07"). A row that can choose its context (Strata, llama.cpp)
-has a "Context 512K" menu on the strip's second line. The pick counts with Use; on the model in use the button is
-Restart (Save while off).
+the right with Download last. Strata launchers that differ only in what can be set here (the context, the sampling
+values) are one row; any other difference keeps them apart. The second line names the sampling values that are set
+("repetition penalty 1.07", two at most, then "3 more"). A row that can choose its context (Strata, llama.cpp) has a
+"Context 512K" menu on the strip's second line. The pick counts with Use; on the model in use the button is Restart
+(Save while off). Beside Context, Tuning (Strata) unfolds the sampling values in the row: a name, a field ("Default"
+when empty) and − / + per line, a wrong value said in red under its line, Reset last. It stays open when the pointer
+leaves, and its values wait for Use or Restart like the context.
 
 **History.** The range (7 days / 30 days / All) as a segmented control at the top; three totals in a row (Tokens out,
 Requests, Served); the bar chart (newest bar in the accent, the hovered day lighter and named under the chart);

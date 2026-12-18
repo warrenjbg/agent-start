@@ -10,6 +10,7 @@ use agent_start_core::folder_flow::{FolderRow, fmt_size};
 use agent_start_core::model_sort::{self, SortBy};
 use agent_start_core::model_menu;
 use agent_start_core::ntpath;
+use agent_start_core::strata_sampling::Values;
 use agent_start_core::pyjson::PyValue;
 
 use crate::picker_ctl::ShelfRow;
@@ -71,6 +72,8 @@ pub struct PageIn<'a> {
     pub sort: SortBy,
     /// the contexts picked in the open rows and not used yet, by row id
     pub ctx_picks: &'a HashMap<String, Option<i64>>,
+    /// the sampling values set in the open rows and not used yet, by row id
+    pub word_picks: &'a HashMap<String, Values>,
     /// the usage history's speeds: (the name the engine gave its model, tokens per second)
     pub speeds: &'a [(String, f64)],
 }
@@ -94,7 +97,10 @@ pub struct PageRow {
     pub group_note: String,
     /// the context it starts with ("512K"; "": not chosen here)
     pub ctx: String,
-    /// the model in use with another context picked: the button that puts it in place ("": nothing to change)
+    /// its sampling values can be set ("Tuning")
+    pub tunable: bool,
+    /// the model in use with another context or sampling value picked: the button that puts it in place ("": nothing
+    /// to change)
     pub apply: String,
 }
 
@@ -158,7 +164,7 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             String::new()
         };
         let missing = if shelf.is_some_and(|s| s.missing) { "Model files missing" } else { "" };
-        // what sets a launcher apart from its twin says more than its file name
+        // the sampling values it starts with say more than its file name
         let note = shelf.map_or("", |s| s.note.as_str());
         let fact = if !note.is_empty() && shelf.is_some_and(|s| s.detail == fact) { String::new() } else { fact };
         let parts = [state, missing, &size, &fact, note];
@@ -166,7 +172,9 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         let now = shelf.filter(|s| !s.ctx.is_empty()).map(|s| s.ctx_now);
         let picked = now.map(|n| p.ctx_picks.get(&id).copied().unwrap_or(n));
         let there = !shelf.is_some_and(|s| s.missing);
-        let apply = match (chosen && p.active && p.enabled && there && now != picked, p.serving) {
+        let set = shelf.and_then(|s| s.sampling.as_ref());
+        let words = set.zip(p.word_picks.get(&id)).is_some_and(|(s, w)| s.now != *w);
+        let apply = match (chosen && p.active && p.enabled && there && (now != picked || words), p.serving) {
             (false, _) => "",
             (true, true) => "Restart",
             (true, false) => "Save",
@@ -174,6 +182,7 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         let row = PageRow {
             ctx: picked.map(ctx_word).unwrap_or_default(),
             apply: apply.into(),
+            tunable: set.is_some(),
             name,
             second,
             hint: shelf.map(|s| s.hint.clone()).unwrap_or_default(),
@@ -243,11 +252,17 @@ mod tests {
     fn shelf(path: &str, name: &str, current: bool) -> ShelfRow {
         ShelfRow { id: ntpath::normcase(path), name: name.into(), detail: String::new(),
                    hint: String::new(), current, size_of: None, missing: false, left: true, drive: "E:".into(),
-                   folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None }
+                   folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None,
+                   sampling: None }
     }
 
     fn none_picked() -> &'static HashMap<String, Option<i64>> {
         static NONE: std::sync::OnceLock<HashMap<String, Option<i64>>> = std::sync::OnceLock::new();
+        NONE.get_or_init(HashMap::new)
+    }
+
+    fn none_set() -> &'static HashMap<String, Values> {
+        static NONE: std::sync::OnceLock<HashMap<String, Values>> = std::sync::OnceLock::new();
         NONE.get_or_init(HashMap::new)
     }
 
@@ -278,6 +293,20 @@ mod tests {
         assert_eq!((r[1].ctx.as_str(), r[1].apply.as_str(), r[1].usable), ("512K", "", true));
         assert_eq!(rows(&PageIn { serving: false, ..p })[0].apply, "Save");
         assert_eq!(ctx_word(None), "Auto");
+        // a sampling value alone asks for the same button, until it is the one in place
+        let mut set = Values::default();
+        set[4] = Some(1.07);
+        sh[0].sampling = Some(crate::picker_ctl::Sampling { file: set, now: set, keys: vec![4] });
+        let word = |v: Option<f64>| {
+            let mut w = Values::default();
+            w[4] = v;
+            HashMap::from([(sh[0].id.clone(), w)])
+        };
+        for (v, want) in [(Some(1.1), "Restart"), (None, "Restart"), (Some(1.07), "")] {
+            let picks = word(v);
+            let r = rows(&PageIn { word_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) });
+            assert_eq!((r[0].apply.as_str(), r[0].tunable, r[1].tunable), (want, true, false), "{v:?}");
+        }
         sh[0].missing = true;
         assert_eq!(rows(&PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) })[0].apply, "");
     }
@@ -285,7 +314,8 @@ mod tests {
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],
                 sizes: &'a HashMap<String, Option<u64>>, favs: &'a [String]) -> PageIn<'a> {
         PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs,
-                 sort: SortBy::Name, speeds: &[], ctx_picks: none_picked() }
+                 sort: SortBy::Name, speeds: &[], ctx_picks: none_picked(),
+                 word_picks: none_set() }
     }
 
     #[test]

@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::ntpath;
 use crate::pyjson::{PyValue, dumps_indent2, loads};
 use crate::pyutil::py_repr_value;
+use crate::strata_sampling;
 
 pub const TUNING_KEY: &str = "strata_tuning";
 pub const CTX_FLAG: &str = "--max-context";
@@ -30,16 +31,17 @@ pub struct Tuning {
     pub vision_possible: bool,
 }
 
-/// The user's choice for one run config: {} / {"context"} / {"vision": bool}.
+/// The user's choice for one run config: {} / {"context"} / {"vision": bool} / {"sampling": {…}}.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Choice {
     pub context: Option<i64>,
     pub vision: Option<bool>,
+    pub sampling: strata_sampling::Choice,
 }
 
 impl Choice {
     pub fn is_empty(&self) -> bool {
-        self.context.is_none() && self.vision.is_none()
+        self.context.is_none() && self.vision.is_none() && self.sampling.iter().all(Option::is_none)
     }
 }
 
@@ -159,7 +161,7 @@ pub fn stored(cfg: &Value, run_config_path: Option<&str>) -> Choice {
     let Some(entry) = entry.as_object() else { return Choice::default() };
     let context = entry.get("context").and_then(Value::as_i64).filter(|c| (1024..=4_194_304).contains(c));
     let vision = entry.get("vision").and_then(Value::as_bool);
-    Choice { context, vision }
+    Choice { context, vision, sampling: strata_sampling::stored(entry) }
 }
 
 /// (context, vision) the next start will use: the user's choice over the file's.
@@ -184,7 +186,9 @@ pub fn copy_text(run_config_path: &str, original: Option<&[u8]>, choice: &Choice
     let Some(run_cfg) = run_cfg.filter(|r| matches!(r.get("args"), Some(PyValue::List(_)))) else {
         return Err(format!("cannot read {}", ntpath::basename(run_config_path)));
     };
-    Ok(dumps_ascii_indent2(&tuned(&run_cfg, choice.context, choice.vision)).replace('\n', "\r\n"))
+    let mut out = tuned(&run_cfg, choice.context, choice.vision);
+    strata_sampling::apply(&mut out, &choice.sampling);
+    Ok(dumps_ascii_indent2(&out).replace('\n', "\r\n"))
 }
 
 pub fn context_label(tokens: Option<i64>) -> String {
@@ -207,68 +211,18 @@ pub fn context_label(tokens: Option<i64>) -> String {
     }
 }
 
-/// One setting that differs: its path, and its value on each side.
-type Difference = (String, Option<Value>, Option<Value>);
-
-/// What tells two run configs apart once the context is left out: the settings besides "args" that differ, each by
-/// its path with both values ([`apart`]). None: the engine arguments differ too, or one cannot be read.
-/// "log" (each launcher's own file) and Strata's "args_written" do not count.
-fn differences(a: &PyValue, b: &PyValue) -> Option<Vec<Difference>> {
-    tuning_of(Some(a))?.context?;
-    tuning_of(Some(b))?.context?;
-    let flat = |c: &PyValue| {
-        fn walk(v: &Value, path: &str, out: &mut std::collections::BTreeMap<String, Value>) {
-            match v {
-                Value::Object(m) if !m.is_empty() || path.is_empty() => {
-                    m.iter().for_each(|(k, v)| walk(v, &format!("{path}\u{0}{k}"), out));
-                }
-                _ => {
-                    out.insert(path.to_string(), v.clone());
-                }
-            }
-        }
+/// Two run configs start the very same thing but for what the user can set here: `--max-context` (both name one) and
+/// the sampling values. Those set for either do what the other launcher does. "log" (each launcher's own file) and
+/// Strata's "args_written" do not count.
+pub fn same_but_tuning(a: &PyValue, b: &PyValue) -> bool {
+    let rest = |c: &PyValue| {
+        tuning_of(Some(c))?.context?;
         let mut v = tuned(c, Some(1), None).to_serde();
-        let args = v.as_object_mut().and_then(|m| {
-            m.remove("log");
-            m.remove("args")
-        });
-        let mut out = std::collections::BTreeMap::new();
-        walk(&v, "", &mut out);
-        (args, out)
+        strata_sampling::strip(&mut v);
+        v.as_object_mut()?.remove("log");
+        Some(v)
     };
-    let ((args_a, a), (args_b, b)) = (flat(a), flat(b));
-    if args_a != args_b {
-        return None;
-    }
-    let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
-    let differ = keys.into_iter().filter(|k| a.get(*k) != b.get(*k));
-    Some(differ.map(|k| (k.clone(), a.get(k).cloned(), b.get(k).cloned())).collect())
-}
-
-/// Two run configs start the very same thing but for `--max-context` (both name one): the context choice of either
-/// does what the other launcher does.
-pub fn same_but_context(a: &PyValue, b: &PyValue) -> bool {
-    differences(a, b).is_some_and(|d| d.is_empty())
-}
-
-/// What `mine` has that its twin `other` has not, for the list: "repetition penalty 1.07", or "no repetition
-/// penalty". Only the "sampling" section's numbers and switches, two at most; "" when anything else differs: a run
-/// config may hold a secret, so nothing outside that section is ever shown.
-pub fn apart(mine: &PyValue, other: &PyValue) -> String {
-    let Some(d) = differences(mine, other).filter(|d| (1..=2).contains(&d.len())) else { return String::new() };
-    let words: Option<Vec<String>> = d
-        .into_iter()
-        .map(|(name, mine, other)| {
-            let name = name.strip_prefix("\u{0}sampling\u{0}").filter(|n| !n.contains('\u{0}'))?;
-            let name = name.to_lowercase().replace(['_', '-'], " ");
-            match (mine, other) {
-                (Some(v @ (Value::Number(_) | Value::Bool(_))), _) => Some(format!("{name} {v}")),
-                (None, Some(_)) => Some(format!("no {name}")),
-                _ => None,
-            }
-        })
-        .collect();
-    words.map(|w| w.join(" · ")).unwrap_or_default()
+    rest(a).is_some_and(|a| rest(b) == Some(a))
 }
 
 /// The model files a run config names: its `--pack` folder(s) and every .gguf in its args, each once, absolute paths
@@ -352,30 +306,44 @@ mod tests {
     }
 
     #[test]
-    fn launchers_that_differ_only_in_context() {
+    fn launchers_that_differ_only_in_their_tuning() {
         let run = |ctx: &str, more: &str| crate::pyjson::loads(&format!(
             r#"{{"args": ["--pack", "P", "--max-context", "{ctx}", "--spec", "2"],
                 "log": "{ctx}.log"{more}}}"#
         )).unwrap();
         let a = run("1048576", "");
-        assert!(same_but_context(&a, &run("524288", "")), "the context and the log file's name");
-        assert_eq!(apart(&a, &run("524288", "")), "");
-        // any other setting keeps them apart, and says which
-        let b = run("1048576", r#", "sampling": {"repetition_penalty": 1.07, "top_k": 20}"#);
-        let c = run("524288", r#", "sampling": {"top_k": 20}"#);
-        assert!(!same_but_context(&b, &c));
-        assert_eq!((apart(&b, &c), apart(&c, &b)),
-                   ("repetition penalty 1.07".to_string(), "no repetition penalty".to_string()));
+        assert!(same_but_tuning(&a, &run("524288", "")), "the context and the log file's name");
+        for more in [r#""repetition_penalty": 1.07"#, r#""repeat_penalty": 1.07, "top_k": 20"#, r#""seed": null"#, ""] {
+            assert!(same_but_tuning(&a, &run("524288", &format!(r#", "sampling": {{{more}}}"#))), "{more}");
+        }
+        // any other setting keeps them apart, also in the same block, and so does a value Strata does not start with
+        for more in [r#""loop_passes": 2"#, r#""top_k": 99"#, r#""top_k": "20""#, r#""seed": 0"#,
+                     r#""repeat_penalty": 1.1, "repetition_penalty": 1.1"#] {
+            let b = run("524288", &format!(r#", "sampling": {{{more}}}"#));
+            assert!(!same_but_tuning(&a, &b) && !same_but_tuning(&b, &a), "{more}");
+        }
+        for more in [r#", "api_key": "x""#, r#", "port": 1"#, r#", "vision": {}"#, r#", "effort": "low""#] {
+            assert!(!same_but_tuning(&a, &run("524288", more)), "{more}");
+        }
         // another engine argument, no context of its own, or not a run config
         let d = crate::pyjson::loads(r#"{"args": ["--pack", "P", "--max-context", "524288", "--spec", "3"]}"#).unwrap();
-        assert!(!same_but_context(&a, &d) && apart(&a, &d).is_empty());
+        assert!(!same_but_tuning(&a, &d));
         let e = crate::pyjson::loads(r#"{"args": ["--pack", "P", "--spec", "2"], "log": "e.log"}"#).unwrap();
-        assert!(!same_but_context(&a, &e) && !same_but_context(&e, &e));
-        // a secret is neither shown nor named, and still keeps them apart
-        let f = run("524288", r#", "api_key": "hunter2""#);
-        assert!(!same_but_context(&a, &f) && apart(&f, &a).is_empty() && apart(&a, &f).is_empty());
-        let g = run("524288", r#", "credentials": {"pin": 1234}"#);
-        assert!(!same_but_context(&a, &g) && apart(&g, &a).is_empty() && apart(&a, &g).is_empty());
+        assert!(!same_but_tuning(&a, &e) && !same_but_tuning(&e, &e));
+    }
+
+    /// Only a sampling choice: the copy has it, the file's other settings stay, the original is untouched.
+    #[test]
+    fn a_sampling_choice_makes_a_copy() {
+        let raw = br#"{"args": ["--max-context", "8192"], "sampling": {"repetition_penalty": 1.07}, "port": 8080}"#;
+        let cfg = serde_json::json!({"strata_tuning": {key(r"C:\S\a.json"):
+            {"sampling": {"repetition_penalty": null, "temperature": 0.6, "top_k": 900}}}});
+        let c = stored(&cfg, Some(r"C:\S\a.json"));
+        assert!(!c.is_empty() && c.context.is_none() && c.vision.is_none());
+        let text = copy_text(r"C:\S\a.json", Some(raw), &c).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v, serde_json::json!({"args": ["--max-context", "8192"], "port": 8080,
+                                         "sampling": {"temperature": 0.6}}), "the refused top_k is not written");
     }
 
     #[test]
@@ -402,7 +370,7 @@ mod tests {
         assert_eq!(args(&tuned(&dup, Some(9), None)), ["--max-context", "9", "-x"]);
 
         let cfg = json!({"strata_tuning": {key(r"C:\S\strata-a.json"): {"context": 131072}}});
-        assert_eq!(stored(&cfg, Some("c:\\s\\strata-a.json")), Choice { context: Some(131072), vision: None });
+        assert_eq!(stored(&cfg, Some("c:\\s\\strata-a.json")), Choice { context: Some(131072), ..Choice::default() });
         assert!(stored(&cfg, Some(r"C:\S\other.json")).is_empty());
         let file = tuning_of(Some(&r)).unwrap();
         assert_eq!(effective(&cfg, Some(r"C:\S\strata-a.json"), Some(&file)), (Some(131072), true));
@@ -457,7 +425,8 @@ mod tests {
         let mut n = 0;
         for c in g["copies"].as_array().unwrap() {
             let raw = c["raw"].as_str().unwrap().as_bytes();
-            let choice = Choice { context: c["context"].as_i64(), vision: c["vision"].as_bool() };
+            let choice = Choice { context: c["context"].as_i64(), vision: c["vision"].as_bool(),
+                                  ..Choice::default() };
             let got = copy_text("C:\\S\\strata-a.json", Some(raw), &choice);
             match c["text"].as_str() {
                 Some(want) => assert_eq!(got.as_deref(), Ok(want), "{}", c["raw"]),

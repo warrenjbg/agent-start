@@ -24,9 +24,16 @@ export struct FileRow {
     kept: string,       // the list: why it has no delete (empty: nothing to say)
     ctx: string,        // the list: the context it starts with ("512K"; empty: not chosen here)
     apply: string,      // the model in use with another context picked: "Restart" / "Save" (empty: nothing to do)
+    tunable: bool,      // the list: its sampling values can be set (Tuning)
     group: string,      // the list: the heading above this row (empty: none), and how many models are under it
     group-note: string,
     hint: string,       // muted beside the name: what tells two launchers of one model apart ("512K context")
+}
+
+// One setting of a row's Tuning.
+export struct TuneLine {
+    label: string,
+    value: string,      // as typed ("1.07"; empty: the model's own default)
 }
 
 export global ModelsData {
@@ -62,6 +69,16 @@ export global ModelsData {
     in-out property <int> ctx-at;
     callback open-context(string);
     callback pick-context(int);
+    // a row's Tuning: the row it is open on (empty: none), its lines, and what is wrong with a value typed on one
+    in-out property <string> tuning;
+    in-out property <[TuneLine]> tune-lines;
+    in-out property <int> tune-error-at: -1;
+    in-out property <string> tune-error;
+    in-out property <bool> tune-changed;    // other values than the launcher's file has
+    callback toggle-tuning(string);
+    callback tune-type(int, string);
+    callback tune-step(int, bool);
+    callback tune-reset();
     callback keep();
     callback confirm();
     callback refresh();
@@ -98,6 +115,7 @@ component IconButton inherits Rectangle {
     in property <color> tint: Theme.text-2;
     in property <string> label;
     in property <bool> filled;      // beside filled buttons: the same fill
+    in property <brush> fill: Theme.neutral-fill;
     // a tooltip under the button while the pointer is over it (empty: none); drawn above everything
     in property <string> tip;
     callback clicked();
@@ -126,7 +144,7 @@ component IconButton inherits Rectangle {
     width: Theme.hit;
     height: Theme.hit;
     border-radius: 6px;
-    background: root.filled ? Theme.neutral-fill : ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
+    background: root.filled ? root.fill : ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fast; easing: Motion.ease; }
     accessible-role: button;
     accessible-label: root.label;
@@ -292,6 +310,89 @@ component PickMenu inherits FocusScope {
     }
 }
 
+// One setting of Tuning: its name, its value (typed; empty: "Default"), and a step down or up.
+component TuneRow inherits VerticalLayout {
+    in property <TuneLine> line;
+    in property <int> at;
+    in property <bool> on-raised;       // on the current row's fill
+    in property <int> resets;           // counts Reset: the field shows its value again
+    property <bool> wrong: ModelsData.tune-error-at == root.at;
+    property <color> fill: root.on-raised ? Theme.surface : Theme.neutral-fill;
+    changed resets => { edit.text = root.line.value; }
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 4px;
+        height: 30px;
+        Text {
+            text: root.line.label;
+            color: Theme.text;
+            font-size: Theme.fs-label;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: 88px;
+            height: 28px;
+            border-radius: 6px;
+            background: root.fill;
+            border-width: edit.has-focus || root.wrong ? 1px : 0px;
+            border-color: root.wrong ? Theme.danger : Theme.accent;
+            TouchArea {
+                mouse-cursor: text;
+                clicked => { edit.focus(); }
+            }
+            if edit.text == "": Text {
+                x: 8px;
+                width: parent.width - 16px;
+                text: "Default";
+                color: Theme.muted;
+                font-size: Theme.fs-label;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            edit := TextInput {
+                x: 8px;
+                width: parent.width - 16px;
+                height: parent.height;
+                text: root.line.value;
+                color: Theme.text;
+                font-size: Theme.fs-label;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-role: text-input;
+                accessible-label: root.line.label;
+                accessible-value: self.text;
+                accessible-placeholder-text: "Default";
+                edited => { ModelsData.tune-type(root.at, self.text); }
+                accepted => { self.tidy(); }
+                changed has-focus => { if !self.has-focus { self.tidy(); } }
+                // as it was understood ("1,070" is 1.07); a value that is wrong stays to be put right
+                function tidy() { if !root.wrong { self.text = root.line.value; } }
+            }
+        }
+        for up in [false, true]: IconButton {
+            filled: true;
+            fill: root.fill;
+            width: 28px;
+            height: 28px;
+            icon: up ? "\u{E710}" : "\u{E738}";
+            label: (up ? "Raise " : "Lower ") + root.line.label;
+            clicked => {
+                ModelsData.tune-step(root.at, up);
+                edit.text = root.line.value;
+            }
+        }
+    }
+    if root.wrong: Text {
+        text: ModelsData.tune-error;
+        color: Theme.danger;
+        font-size: Theme.fs-label;
+        wrap: word-wrap;
+    }
+}
+
 // One model on a divider: the name, then size and fact, quieter; the "in use" badge. In the list, a strip with Use,
 // Open folder and delete unfolds under it while the pointer is over the row or it has the focus (Tab; Enter uses it, O
 // opens its folder, Delete asks to delete it); a question unfolds in its place. In the download, a tick says the file
@@ -307,9 +408,12 @@ component ModelRow inherits FocusScope {
     callback star();
     callback open-folder();
     property <bool> asking: root.actions && root.item.id == ModelsData.asking && ModelsData.question != "";
+    property <bool> tuning: root.actions && root.item.tunable && ModelsData.tuning == root.item.id;
+    property <int> resets;
     property <int> menu-asked;        // counts the C key: its context menu opens
     property <bool> menu-open;        // its context menu: the strip stays open under it
-    property <bool> show: root.actions && !root.asking && (rt.has-hover || root.has-focus || root.menu-open);
+    property <bool> show: root.actions && !root.asking && (rt.has-hover || root.has-focus || root.menu-open
+        || root.tuning);
     height: lay.preferred-height;
     focus-on-click: false;
     focus-on-tab-navigation: root.actions || root.item.selectable;
@@ -329,6 +433,8 @@ component ModelRow inherits FocusScope {
             if e.text == Key.Escape { ModelsData.keep(); return accept; }
             return reject;
         }
+        // a key a Tuning field has no use for (Delete at its end, …) is not the row's
+        if !root.has-focus { return reject; }
         if !root.actions && (e.text == Key.Return || e.text == " ") { root.choose(); return accept; }
         if root.actions && e.text == Key.Return && (root.item.usable || root.item.apply != "") {
             root.use();
@@ -337,6 +443,10 @@ component ModelRow inherits FocusScope {
         if root.actions && e.text == Key.Delete && root.item.deletable { root.delete(); return accept; }
         if root.actions && root.item.ctx != "" && (e.text == "c" || e.text == "C") {
             root.menu-asked += 1;
+            return accept;
+        }
+        if root.actions && root.item.tunable && (e.text == "t" || e.text == "T") {
+            ModelsData.toggle-tuning(root.item.id);
             return accept;
         }
         if root.actions && (e.text == "o" || e.text == "O") { root.open-folder(); return accept; }
@@ -499,9 +609,10 @@ component ModelRow inherits FocusScope {
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.item.ctx != "": HorizontalLayout {
+                    if root.item.ctx != "" || root.item.tunable: HorizontalLayout {
                         alignment: start;
-                        ctx := PickMenu {
+                        spacing: 8px;
+                        if root.item.ctx != "": PickMenu {
                             label: "Context";
                             value: root.item.ctx;
                             names: ModelsData.ctxs;
@@ -516,6 +627,73 @@ component ModelRow inherits FocusScope {
                             opening => { ModelsData.open-context(root.item.id); }
                             picked(i) => { ModelsData.pick-context(i); }
                             changed open => { root.menu-open = self.open; }
+                        }
+                        if root.item.tunable: Rectangle {
+                            height: 30px;
+                            border-radius: Theme.radius-button;
+                            background: root.item.current ? Theme.surface : Theme.neutral-fill;
+                            accessible-role: button;
+                            accessible-label: "Tuning";
+                            accessible-expandable: true;
+                            accessible-expanded: root.tuning;
+                            accessible-action-default => { ModelsData.toggle-tuning(root.item.id); }
+                            Rectangle {
+                                border-radius: parent.border-radius;
+                                background: fold-ta.pressed ? Theme.press : fold-ta.has-hover ? Theme.hover
+                                    : transparent;
+                                animate background { duration: Theme.fast; easing: Motion.ease; }
+                            }
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                spacing: 6px;
+                                Text {
+                                    text: "Tuning";
+                                    color: Theme.text;
+                                    font-size: Theme.fs-label;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.tuning ? Theme.i-chevron-up : Theme.i-chevron-down;
+                                    font-family: Theme.icon-font;
+                                    font-size: 9px;
+                                    color: Theme.text-2;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            fold-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { ModelsData.toggle-tuning(root.item.id); }
+                            }
+                        }
+                    }
+                    if root.tuning: VerticalLayout {
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 4px;
+                        for line[i] in ModelsData.tune-lines: TuneRow {
+                            line: line;
+                            at: i;
+                            on-raised: root.item.current;
+                            resets: root.resets;
+                        }
+                        Text {
+                            text: "Used from the next start. An app that sends its own values still gets those.";
+                            color: Theme.muted;
+                            font-size: Theme.fs-label;
+                            wrap: word-wrap;
+                        }
+                        if ModelsData.tune-changed || ModelsData.tune-error-at >= 0: HorizontalLayout {
+                            alignment: start;
+                            height: 24px;
+                            Link {
+                                text: "Reset to the launcher's values";
+                                clicked => {
+                                    ModelsData.tune-reset();
+                                    root.resets += 1;
+                                }
+                            }
                         }
                     }
                     if root.item.kept != "": Text {

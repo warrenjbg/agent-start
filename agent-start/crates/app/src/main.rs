@@ -482,8 +482,13 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
         Err(e) => return c.borrow_mut().refuse(format!("Settings unreadable: {e:?}")),
     };
     // the list as it is now: a row that is gone, or in use already, is ignored
-    let ctx = c.borrow().ctx_picks().get(id).copied();
-    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, id, ctx) else { return };
+    let (ctx, words) = (c.borrow().ctx_picks().get(id).copied(), c.borrow().word_picks().get(id).copied());
+    // a value still typed wrong in its open Tuning is put right first: the one before it is not used in its place
+    let wrong = c.borrow().tuning_error().filter(|_| c.borrow().tuning_row() == id).map(|(_, e)| e.clone());
+    if let Some(e) = wrong {
+        return c.borrow_mut().refuse(e);
+    }
+    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, id, ctx, words) else { return };
     let res = if agent_start_core::engines::backend_of(&cfg.to_serde()) == engine {
         ctl.borrow_mut().apply_config(write, label)
     } else {
@@ -553,6 +558,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         favs: c.favourites(),
         sort: c.sort(),
         ctx_picks: c.ctx_picks(),
+        word_picks: c.word_picks(),
         speeds: &speeds,
     });
     if w.get_sorts().row_count() != SortBy::ALL.len() {
@@ -599,6 +605,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
             group_note: r.group_note.into(),
             ctx: r.ctx.into(),
             apply: r.apply.into(),
+            tunable: r.tunable,
             fav: r.fav,
             hint: r.hint.into(),
             ..FileRow::default()
@@ -613,6 +620,24 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         w.set_ctxs(ModelRc::new(VecModel::from(ctxs)));
     }
     w.set_ctx_at(at as i32);
+    let lines: Vec<TuneLine> = c.tuning_lines().into_iter()
+        .map(|(label, value)| TuneLine { label: label.into(), value: value.into() })
+        .collect();
+    // another row's lines are new ones; the open row's keep their fields, and with them the typing
+    if w.get_tuning() != c.tuning_row() || w.get_tune_lines().row_count() != lines.len() {
+        w.set_tune_lines(ModelRc::new(VecModel::from(lines)));
+    } else {
+        for (i, l) in lines.into_iter().enumerate() {
+            if w.get_tune_lines().row_data(i).as_ref() != Some(&l) {
+                w.get_tune_lines().set_row_data(i, l);
+            }
+        }
+    }
+    w.set_tuning(c.tuning_row().into());
+    let (at, error) = c.tuning_error().map_or((-1, ""), |(i, e)| (*i as i32, e.as_str()));
+    w.set_tune_error_at(at);
+    w.set_tune_error(error.into());
+    w.set_tune_changed(c.tuning_changed());
     w.set_asking(v.asking.into());
     w.set_question(v.question.into());
     w.set_confirm_label(v.confirm.into());
@@ -716,6 +741,10 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     on!(on_pick_sort, |m, i: i32| m.set_sort(SortBy::ALL.get(i as usize).copied().unwrap_or_default()));
     on!(on_open_context, |m, id: SharedString| m.open_context(&id));
     on!(on_pick_context, |m, i: i32| m.pick_context(i.max(0) as usize));
+    on!(on_toggle_tuning, |m, id: SharedString| m.toggle_tuning(&id));
+    on!(on_tune_type, |m, i: i32, text: SharedString| m.type_tuning(i.max(0) as usize, &text));
+    on!(on_tune_step, |m, i: i32, up: bool| m.step_tuning(i.max(0) as usize, up));
+    on!(on_tune_reset, |m| m.reset_tuning());
     on!(on_open_folder, |m, id: SharedString| m.open_folder(&id));
     on!(on_star, |m, id: SharedString| m.toggle_favourite(&id));
     on!(on_keep, |m| m.keep());

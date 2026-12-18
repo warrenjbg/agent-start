@@ -23,12 +23,13 @@ use agent_start_core::pyjson::PyValue;
 use agent_start_core::model_files::{self, Family, Kind as FileKind, ModelFile, ModelFileError};
 use agent_start_core::model_sort::SortBy;
 use agent_start_core::ntpath;
+use agent_start_core::strata_sampling::{self, Values};
 use agent_start_system::hf_download::{self as hf, DownloadOpts};
 use agent_start_system::model_files::{WinModelFs, basalt_servers, llama_servers};
 
 use crate::models_page;
 use crate::strata_delete::{DiskStrata, StrataDelete};
-use crate::picker_ctl::{ENGINES, ShelfRow, SizeOf};
+use crate::picker_ctl::{ENGINES, Sampling, ShelfRow, SizeOf};
 
 /// config.json as it is now, read right before a delete; unreadable: the delete is refused.
 fn settings_now(cfg_path: &std::path::Path, file: &ModelFile) -> Result<PyValue, ModelFileError> {
@@ -194,6 +195,11 @@ pub struct ModelsCtl {
     /// contexts picked in the list and not used yet, by row id; the row whose context menu was opened last
     ctx_picks: HashMap<String, Option<i64>>,
     ctx_row: String,
+    /// sampling values set in the list and not used yet, by row id; the row whose Tuning is open ("": none), and
+    /// what is wrong with a value typed there (its line)
+    word_picks: HashMap<String, Values>,
+    tuning_row: String,
+    tuning_error: Option<(usize, String)>,
     /// sizes the folder views do not know, by row id, and those asked for already
     sizes: HashMap<String, Option<u64>>,
     sized: RefCell<HashSet<String>>,
@@ -270,6 +276,9 @@ impl ModelsCtl {
         (self.packs, self.pack_answers) = Self::make_flow(packs, files, &self.dirty);
         self.switch_ask = None;
         self.ctx_picks.clear();
+        self.word_picks.clear();
+        self.tuning_row.clear();
+        self.tuning_error = None;
         self.closing = false;
         if !self.unseen {
             self.strata.clear_message();
@@ -414,13 +423,104 @@ impl ModelsCtl {
         self.dirty.set(true);
     }
 
-    /// A list just read: a picked context that is in place now is done with, and so is one of a row that went.
+    pub fn word_picks(&self) -> &HashMap<String, Values> {
+        &self.word_picks
+    }
+
+    /// The row whose Tuning is open ("": none).
+    pub fn tuning_row(&self) -> &str {
+        &self.tuning_row
+    }
+
+    /// The Tuning button: its row's values unfold, or fold away again (what was set there waits for Use).
+    pub fn toggle_tuning(&mut self, id: &str) {
+        let open = self.tuning_row != id;
+        self.tuning_row = if open { id.to_string() } else { String::new() };
+        self.tuning_error = None;
+        self.dirty.set(true);
+    }
+
+    /// The open row: its values as they are, and as they are set in the list.
+    fn tuned(&self) -> Option<(&ShelfRow, &Sampling, Values)> {
+        let row = self.shelf()?.0.iter().find(|s| s.id == self.tuning_row)?;
+        let s = row.sampling.as_ref()?;
+        Some((row, s, self.word_picks.get(&row.id).copied().unwrap_or(s.now)))
+    }
+
+    /// Tuning's lines: (the setting, its value as typed, "": the model's own default), and what is wrong with one.
+    pub fn tuning_lines(&self) -> Vec<(&'static str, String)> {
+        let Some((_, s, v)) = self.tuned() else { return Vec::new() };
+        s.keys.iter().map(|i| (strata_sampling::KEYS[*i].label, strata_sampling::text(v[*i]))).collect()
+    }
+
+    pub fn tuning_error(&self) -> Option<&(usize, String)> {
+        self.tuning_error.as_ref()
+    }
+
+    /// Tuning shows other values than the launcher's file has.
+    pub fn tuning_changed(&self) -> bool {
+        self.tuned().is_some_and(|(_, s, v)| v != s.file)
+    }
+
+    /// A value typed on a line: set when it is one Strata takes, else said under it (the value before stays).
+    pub fn type_tuning(&mut self, line: usize, text: &str) {
+        let Some((_, s, mut v)) = self.tuned() else { return };
+        let Some(i) = s.keys.get(line).copied() else { return };
+        match strata_sampling::parse(i, text) {
+            Ok(n) => {
+                v[i] = n;
+                self.set_words(v);
+            }
+            Err(e) => {
+                self.tuning_error = Some((line, e));
+                self.dirty.set(true);
+            }
+        }
+    }
+
+    pub fn step_tuning(&mut self, line: usize, up: bool) {
+        let Some((_, s, mut v)) = self.tuned() else { return };
+        let Some(i) = s.keys.get(line).copied() else { return };
+        v[i] = strata_sampling::step(i, v[i], up);
+        self.set_words(v);
+    }
+
+    /// Back to what the launcher's file says.
+    pub fn reset_tuning(&mut self) {
+        if let Some(file) = self.tuned().map(|(_, s, _)| s.file) {
+            self.set_words(file);
+        }
+    }
+
+    fn set_words(&mut self, v: Values) {
+        let Some((id, now)) = self.tuned().map(|(r, s, _)| (r.id.clone(), s.now)) else { return };
+        self.note.clear();
+        self.tuning_error = None;
+        if v == now {
+            self.word_picks.remove(&id);
+        } else {
+            self.word_picks.insert(id, v);
+        }
+        self.dirty.set(true);
+    }
+
+    /// A list just read: a picked context that is in place now is done with, and so is one of a row that went; the
+    /// same for sampling values. Tuning stays open on a row another of its launchers stands for now.
     fn settle_picks(&mut self, engine: &str, rows: &[ShelfRow]) {
         let before: &[ShelfRow] = self.shelves.get(engine).map_or(&[], |(s, _)| s);
         self.ctx_picks.retain(|id, pick| match rows.iter().find(|r| r.id == *id) {
             Some(r) => r.ctx_now != *pick,
             None => !before.iter().any(|r| r.id == *id),
         });
+        self.word_picks.retain(|id, pick| match rows.iter().find(|r| r.id == *id) {
+            Some(r) => r.sampling.as_ref().is_some_and(|s| s.now != *pick),
+            None => !before.iter().any(|r| r.id == *id),
+        });
+        if before.iter().any(|r| r.id == self.tuning_row) && !rows.iter().any(|r| r.id == self.tuning_row) {
+            let now = rows.iter().find(|r| r.folded.contains(&self.tuning_row));
+            self.tuning_row = now.map(|r| r.id.clone()).unwrap_or_default();
+            self.tuning_error = None;
+        }
     }
 
     /// The order of the list, for every engine.
@@ -584,6 +684,7 @@ impl ModelsCtl {
             shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
             tab: 0, packs, pack_answers, state_path, favs, sort, sizes: HashMap::new(), sized: RefCell::default(),
             ctx_picks: HashMap::new(), ctx_row: String::new(),
+            word_picks: HashMap::new(), tuning_row: String::new(), tuning_error: None,
             strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
             unseen: false,
             switch_ask: None, note: String::new(), pack_free: None,
@@ -999,7 +1100,8 @@ mod tests {
         let of = Some(SizeOf::RunConfig(run.to_string_lossy().into_owned()));
         let row = ShelfRow { id: r"c:\l\run-a.bat".into(), name: "a".into(), detail: String::new(), hint: String::new(),
                              current: false, size_of: of.clone(), missing: true, left: true, drive: String::new(),
-                             folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None };
+                             folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None,
+                             sampling: None };
         m.shelves.insert("strata", (vec![row], true));
         m.open_folder(r"c:\l\run-other.bat");
         m.open_folder(r"c:\l\run-a.bat");
@@ -1024,7 +1126,7 @@ mod tests {
         let row = |id: &str, now: i64| ShelfRow {
             id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
             missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
-            ctx: vec![Some(1), Some(2)], ctx_now: Some(now) };
+            ctx: vec![Some(1), Some(2)], ctx_now: Some(now), sampling: None };
         m.shelves.insert("strata", (vec![row("a", 1), row("b", 1)], true));
         m.open_context("a");
         assert_eq!(m.context_menu(), (vec![Some(1), Some(2)], 0));
@@ -1043,6 +1145,54 @@ mod tests {
         m.pick_context(1);
         m.pick_context(0);
         assert!(m.ctx_picks().is_empty(), "back to what is set");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn sampling_values_are_set_line_by_line_and_wait_for_use() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-word-picks-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        let row = |id: &str, folded: &str, rep: Option<f64>| {
+            let mut now = Values::default();
+            now[4] = rep;
+            let mut file = Values::default();
+            file[4] = Some(1.07);
+            ShelfRow {
+                id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true,
+                size_of: None, missing: false, left: true, drive: String::new(), folded: vec![folded.into()],
+                note: String::new(), ctx: Vec::new(), ctx_now: None,
+                sampling: Some(Sampling { file, now, keys: vec![0, 4] }) }
+        };
+        m.shelves.insert("strata", (vec![row("a", "b", Some(1.07))], true));
+        assert!(m.tuning_lines().is_empty() && !m.tuning_changed(), "none open");
+        m.type_tuning(1, "1.1");
+        assert!(m.word_picks().is_empty(), "nothing open, nothing set");
+        m.toggle_tuning("a");
+        assert_eq!(m.tuning_lines(), [("Temperature", String::new()), ("Repetition penalty", "1.07".into())]);
+        m.type_tuning(1, "1.1");
+        m.step_tuning(1, true);
+        assert_eq!((m.word_picks()["a"][4], m.tuning_changed()), (Some(1.11), true));
+        // a value Strata would not start with: said, and the one before stays
+        m.type_tuning(1, "0");
+        assert_eq!(m.tuning_error().unwrap().0, 1);
+        assert_eq!(m.word_picks()["a"][4], Some(1.11));
+        m.step_tuning(1, false);
+        assert!(m.tuning_error().is_none() && m.word_picks()["a"][4] == Some(1.1));
+        m.type_tuning(9, "1");
+        // read again: it waits; in place: done with. The row's other launcher stands for it then: still open
+        m.settle_picks("strata", &[row("a", "b", Some(1.07))]);
+        assert_eq!(m.word_picks().len(), 1);
+        let after = vec![row("b", "a", Some(1.1))];
+        m.settle_picks("strata", &after);
+        assert!(m.word_picks().is_empty() && m.tuning_row() == "b");
+        m.shelves.insert("strata", (after, true));
+        m.reset_tuning();
+        assert_eq!((m.word_picks()["b"][4], m.tuning_changed()), (Some(1.07), false), "back to the file's");
+        m.type_tuning(1, "1.1");
+        assert!(m.word_picks().is_empty(), "what is set already is no change");
+        m.toggle_tuning("b");
+        assert!(m.tuning_row().is_empty());
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
