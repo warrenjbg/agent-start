@@ -422,6 +422,23 @@ fn links_and_servers_outside_the_installers_folder_are_refused() {
     none(&i, "a link above the version");
 }
 
+/// The model list tells by this that two launchers start the same Strata.
+#[test]
+fn a_folder_behind_a_link_is_the_same_place() {
+    use crate::launchers::real_folder;
+    let t = tmp("real-folder");
+    let (version, link) = (t.0.join("0.1.83"), t.0.join("current"));
+    fs::create_dir_all(version.join("serve")).unwrap();
+    junction(&link, &version);
+    let real = |p: &Path| real_folder(&p.to_string_lossy());
+    assert_eq!(real(&link), real(&version));
+    assert_eq!(real(&link.join("serve")), real(&version.join("serve")));
+    assert!(real(&link).ends_with(r"\0.1.83") && !real(&link).starts_with(r"\\"), "{}", real(&link));
+    let gone = t.0.join("gone").to_string_lossy().into_owned();
+    assert_eq!(real_folder(&gone), gone);
+    assert_eq!(real_folder(r"\\server\share\x"), r"\\server\share\x", "a network path is never touched");
+}
+
 /// terminal\current may lead to another version than the server's: that version's folders count as well.
 #[cfg(windows)]
 #[test]

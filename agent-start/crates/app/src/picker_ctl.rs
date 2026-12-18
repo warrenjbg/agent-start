@@ -1196,29 +1196,42 @@ fn all_rows(cfg: &PyValue) -> (String, Vec<Row>) {
             Some((label, info, run))
         })
         .collect();
-    let rows = strata_rows(&json, rows);
+    let rows = strata_rows(&json, rows, &launchers::real_folder);
     let folders = model_menu::strata_folders(cfg);
     let each = if folders.len() > 1 { 16 } else { 22 };
     let folders = folders.iter().map(|f| agent_start_core::ui_text::mid_path(f, each)).collect::<Vec<_>>().join(" · ");
     (if folders.is_empty() { String::new() } else { format!("Launchers in {folders}") }, rows)
 }
 
-/// Two launchers that run the same program the same way, but for the run config they name.
-fn same_program(a: &LauncherInfo, b: &LauncherInfo) -> bool {
-    let argv = |i: &LauncherInfo| -> Vec<String> {
-        let cfg = i.config_path.as_deref().map(ntpath::normcase).unwrap_or_default();
-        i.argv.iter().map(|a| if ntpath::normcase(a) == cfg { String::new() } else { a.clone() }).collect()
+/// Two launchers that run the same program the same way, but for the run config they name. `real`: where a folder
+/// really is, so one that goes through a link (terminal\current) is the same as one that names the folder itself.
+fn same_program(a: &LauncherInfo, b: &LauncherInfo, real: &dyn Fn(&str) -> String) -> bool {
+    if (&a.model_name, a.port, &a.host) != (&b.model_name, b.port, &b.host) || a.argv.len() != b.argv.len() {
+        return false;
+    }
+    let same = |a: &str, b: &str| a == b || ntpath::normcase(&real(a)) == ntpath::normcase(&real(b));
+    let is_cfg = |i: &LauncherInfo, arg: &str| {
+        i.config_path.as_deref().is_some_and(|c| ntpath::normcase(c) == ntpath::normcase(arg))
     };
-    (&a.model_name, &a.cwd, &a.strata_dir, a.port, &a.host) == (&b.model_name, &b.cwd, &b.strata_dir, b.port, &b.host)
-        && argv(a) == argv(b)
+    // of a file only its folder is followed: a python.exe that is a link itself belongs to its own venv
+    let same_arg = |x: &str, y: &str| {
+        x == y
+            || (is_cfg(a, x) && is_cfg(b, y))
+            || (ntpath::isabs(x) && ntpath::isabs(y)
+                && ntpath::normcase(&ntpath::basename(x)) == ntpath::normcase(&ntpath::basename(y))
+                && same(&ntpath::dirname(x), &ntpath::dirname(y)))
+    };
+    same(&a.cwd, &b.cwd) && same(&a.strata_dir, &b.strata_dir)
+        && a.argv.iter().zip(&b.argv).all(|(x, y)| same_arg(x, y))
 }
 
 /// Strata's rows from its launchers (label, launcher, run config). Launchers that differ only in their context are
 /// one row: the one in use, else the one with the largest context; its context choices include every one of theirs.
-fn strata_rows(json: &serde_json::Value, read: Vec<(String, LauncherInfo, Option<PyValue>)>) -> Vec<Row> {
+fn strata_rows(json: &serde_json::Value, read: Vec<(String, LauncherInfo, Option<PyValue>)>,
+               real: &dyn Fn(&str) -> String) -> Vec<Row> {
     let twin = |i: usize, j: usize| {
         let (a, b) = (&read[i], &read[j]);
-        same_program(&a.1, &b.1)
+        same_program(&a.1, &b.1, real)
             && a.2.as_ref().zip(b.2.as_ref()).is_some_and(|(x, y)| strata_tuning::same_but_tuning(x, y))
     };
     let tuning: Vec<Option<Tuning>> = read.iter().map(|r| strata_tuning::tuning_of(r.2.as_ref())).collect();
@@ -1246,6 +1259,9 @@ fn strata_rows(json: &serde_json::Value, read: Vec<(String, LauncherInfo, Option
         .map(|g| {
             let main = g.iter().copied().reduce(|a, b| if context(b) > context(a) { b } else { a }).unwrap_or(g[0]);
             let row = g.iter().copied().find(|i| read[*i].0.ends_with('✓')).unwrap_or(main);
+            // choices are kept by run config: one that shares it needs no other launcher to keep them for
+            let config = |i: usize| read[i].1.config_path.as_deref().map(ntpath::normcase);
+            let main = if config(row) == config(main) { row } else { main };
             let (label, info, _) = &read[row];
             let file = tuning[row];
             let mut controls = model_menu::strata_controls(json, info.config_path.as_deref(), file.as_ref());
@@ -1688,7 +1704,46 @@ mod tests {
             let run = loads(&format!(r#"{{"args": ["--pack", "P", "--max-context", "{ctx}"], "log": "{bat}"{more}}}"#));
             (format!("qwen-q4  ·  {bat}{tick}"), info, run.ok())
         }).collect();
-        strata_rows(&json, read)
+        strata_rows(&json, read, &str::to_string)
+    }
+
+    /// Strata's own installer and Strata itself each wrote a launcher for one run config, one through
+    /// terminal\current: one row, and what is picked there keeps the launcher in use.
+    #[test]
+    fn launchers_that_reach_strata_through_a_link_are_one_row() {
+        const T: &str = r"C:\S\terminal";
+        let cfg_path = r"C:\S\install\q4.json";
+        let info = |bat: &str, dir: &str| LauncherInfo {
+            bat_path: bat.into(),
+            argv: vec![format!(r"{T}\current\python\python.exe"), format!(r"{T}\{dir}\serve\server.py"),
+                       "--config".into(), cfg_path.into()],
+            config_path: Some(cfg_path.into()),
+            ..found_info(&format!(r"{T}\{dir}"), "x")
+        };
+        let (inner, own) = (r"C:\S\terminal\0.1.83\run-q4.bat", r"C:\S\install\run-q4.bat");
+        let rows_of = |c: &PyValue, leads_to: &str| {
+            let cur = launcher_bat::configured_bat(c.to_serde().as_object().unwrap()).unwrap_or_default();
+            let read = [(inner, "current"), (own, "0.1.83")].iter().map(|(bat, dir)| {
+                let tick = if cur.eq_ignore_ascii_case(bat) { "  ✓" } else { "" };
+                let run = loads(r#"{"args": ["--pack", "P", "--max-context", "524288"]}"#).ok();
+                (format!("q4{tick}"), info(bat, dir), run)
+            }).collect();
+            let real = |p: &str| p.replace(r"\current", &format!(r"\{leads_to}"));
+            ("t".to_string(), strata_rows(&c.to_serde(), read, &real))
+        };
+        let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
+        model_menu::apply_strata(&mut cfg, &info(own, "0.1.83"), None);
+        let now = |c: &PyValue| rows_of(c, "0.1.83");
+        let s = shelf_rows(&now(&cfg).1);
+        assert_eq!((s.len(), s[0].current, s[0].id.as_str()), (1, true, r"c:\s\install\run-q4.bat"), "{s:?}");
+        assert_eq!(s[0].folded, [ntpath::normcase(inner)]);
+        let id = s[0].id.clone();
+        assert!(shelf_write_from(&cfg, "strata", &id, None, None, &now).is_none(), "in use as it is");
+        shelf_write_from(&cfg, "strata", &id, Some(Some(262_144)), None, &now).expect("a context").0(&mut cfg);
+        let s = shelf_rows(&now(&cfg).1);
+        assert!(s[0].current && s[0].id == id && s[0].ctx_now == Some(262_144), "the same launcher: {s:?}");
+        // current leads to another version: not the same thing
+        assert_eq!(rows_of(&cfg, "0.1.84").1.len(), 2);
     }
 
     #[test]
@@ -1743,7 +1798,7 @@ mod tests {
             let on = |bat: &str| cur.ends_with(&format!(r"\{bat}"));
             let list = [("run-a-512k.bat", "a", 524_288), ("run-a.bat", "a", 1_048_576), ("run-b.bat", "b", 65_536)];
             let read = list.iter().map(|(b, n, ctx)| run(b, n, *ctx, on(b))).collect();
-            ("t".to_string(), strata_rows(&json, read))
+            ("t".to_string(), strata_rows(&json, read, &str::to_string))
         };
         let (big, small, b) = (r"c:\s\run-a.bat", r"c:\s\run-a-512k.bat", r"c:\s\run-b.bat");
         let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
@@ -1777,7 +1832,8 @@ mod tests {
         info.config_path = Some(r"C:\S\v.json".into());
         let rows_of = |c: &PyValue| {
             let run = loads(r#"{"args": ["--vision"], "vision": {"a": 1}}"#).ok();
-            ("t".to_string(), strata_rows(&c.to_serde(), vec![("v  ·  run-v.bat".into(), info.clone(), run)]))
+            ("t".to_string(), strata_rows(&c.to_serde(), vec![("v  ·  run-v.bat".into(), info.clone(), run)],
+                                           &str::to_string))
         };
         let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
         let s = shelf_rows(&rows_of(&cfg).1);
@@ -1828,7 +1884,13 @@ mod tests {
         // another port is another program
         let mut other = found_info(r"C:\S", "run-b.bat");
         other.port += 1;
-        assert!(!same_program(&found_info(r"C:\S", "run-a.bat"), &other));
+        let a = found_info(r"C:\S", "run-a.bat");
+        assert!(!same_program(&a, &other, &str::to_string));
+        // the same program but for the folder its python.exe is in
+        let mut other = found_info(r"C:\S", "run-b.bat");
+        assert!(same_program(&a, &other, &str::to_string));
+        other.argv[0] = r"C:\Other\python.exe".into();
+        assert!(!same_program(&a, &other, &str::to_string));
     }
 
     fn strata_picker(vet: Result<(), String>) -> PickerCtl {

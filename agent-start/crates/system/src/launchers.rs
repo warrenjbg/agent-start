@@ -109,6 +109,18 @@ pub(crate) fn parse_launcher(path: &str) -> Result<LauncherInfo, String> {
     launcher_bat::parse_bat_text(&text, path, false, &fs).map_err(|e| e.0)
 }
 
+/// Where a folder really is: every link in its path followed (Strata's `terminal\current` is one, to a version beside
+/// it). Only for telling whether two paths are the same place; the path as it is when it is not a local folder that
+/// can be read.
+pub fn real_folder(path: &str) -> String {
+    let real = launcher_bat::is_local_fixed_path(path, &RealFs).then(|| std::fs::canonicalize(path).ok()).flatten();
+    let Some(real) = real.map(|p| p.to_string_lossy().into_owned()) else { return path.to_string() };
+    match real.strip_prefix(r"\\?\") {
+        Some(r) if !r.starts_with(r"UNC\") => r.to_string(),
+        _ => real,
+    }
+}
+
 /// The .gguf files a run config names, every part of a split one. None: it cannot be read.
 pub fn strata_model_files(config_path: &str) -> Option<Vec<String>> {
     if std::fs::metadata(config_path).ok()?.len() > launcher_bat::MAX_CONFIG_BYTES {

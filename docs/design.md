@@ -157,7 +157,8 @@ engine's model switches the engine too; while one serves it asks in place first 
 is not started. The download page: the repo field and List in one row, the files as ticked rows on dividers, a thin
 progress bar with "1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the buttons at the right with Download last.
 Strata launchers that differ only in what can be set here (the context, the sampling values) are one row; any other
-difference keeps them apart. The second line names the sampling values that are set ("repetition penalty 1.07", two at
+difference keeps them apart (a folder named through a link, as `terminal\current`, is the folder it leads to).
+The second line names the sampling values that are set ("repetition penalty 1.07", two at
 most, then "3 more"). A row that can choose its context (Strata, llama.cpp) has a "Context 512K" menu on the strip's
 second line. The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
 Tuning (Strata) unfolds the sampling values in the row: a name, a field ("Default" when empty) and − / + per line, a
