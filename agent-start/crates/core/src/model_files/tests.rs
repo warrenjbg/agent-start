@@ -436,3 +436,65 @@ fn folder_identity_and_unknown_server_facts() {
     let known = server(&["llama-server.exe", "--port", "8080"], Some(&[]), None);
     assert!(serving_paths(&[known], &fs).is_empty(), "an environment that was read and names nothing: nothing");
 }
+
+const PACK: &str = r"D:\Models\Nano.basalt";
+
+fn proc(name: &str, cmd: Option<&[&str]>) -> ServerProc {
+    ServerProc { name: name.into(), cmdline: cmd.map(argv), env: None, cwd: None }
+}
+
+#[test]
+fn pack_listing_and_kinds_stay_apart() {
+    let fs = FakeFs::new();
+    let pack = fs.file(PACK, 900);
+    let gguf = fs.file(r"D:\Models\a.gguf", 10);
+    fs.file(r"D:\Models\.basalt", 1);
+    fs.file(r"D:\Models\quality.json", 2);
+    fs.link(r"D:\Models\link.basalt", r"C:\Other", false);
+    assert_eq!(list_family(Family::BasaltPack, r"D:\Models", &fs), vec![pack.clone()]);
+    assert_eq!(list_folder(r"D:\Models", &fs), vec![gguf.clone()], "the .gguf list is as before");
+    // each delete takes its own kind only
+    assert_eq!(delete(&pack, r"D:\Models", &none(), &fs).unwrap_err().kind, Kind::NotGguf);
+    assert_eq!(delete_pack(&gguf, r"D:\Models", &none(), &none(), &fs).unwrap_err().kind, Kind::NotPack);
+    assert!(fs.removed.borrow().is_empty());
+    assert_eq!(delete_pack(&pack, r"D:\Models", &none(), &none(), &fs), Ok(900));
+    assert_eq!(*fs.removed.borrow(), vec![PACK.to_string()], "exactly that one file");
+}
+
+#[test]
+fn a_pack_in_use_selected_or_elsewhere_is_never_deleted() {
+    let fs = FakeFs::new();
+    let pack = fs.file(PACK, 900);
+    let kind = |folder: &str, serving: &BTreeSet<String>, selected: &BTreeSet<String>| {
+        delete_pack(&pack, folder, serving, selected, &fs).unwrap_err().kind
+    };
+    assert_eq!(kind(r"D:\Models", &set(&[PACK]), &none()), Kind::Serving);
+    assert_eq!(kind(r"D:\Models", &set(&[ANY_FILE]), &none()), Kind::Serving);
+    assert_eq!(kind(r"D:\Models", &none(), &set(&[r"d:/models/NANO.basalt"])), Kind::Selected);
+    assert_eq!(kind(r"C:\Models", &none(), &none()), Kind::Outside);
+    let changed = ModelFile { size: 901, ..pack.clone() };
+    assert_eq!(delete_pack(&changed, r"D:\Models", &none(), &none(), &fs).unwrap_err().kind, Kind::Changed);
+    assert!(fs.removed.borrow().is_empty());
+}
+
+#[test]
+fn pack_serving_reads_every_basalt_and_its_python_server() {
+    let fs = FakeFs::new();
+    fs.file(PACK, 900);
+    let of = |p: ServerProc| pack_serving(&[p], &fs);
+    let nano = set(&[&ntpath::normcase(PACK)]);
+    let any = set(&[ANY_FILE]);
+    assert_eq!(of(proc("basalt.exe", Some(&["basalt.exe", "serve", PACK, "--port", "8090"]))), nano);
+    assert_eq!(of(proc("Basalt-cuda.exe", Some(&["x", "--serve", "--model", PACK]))), nano);
+    assert_eq!(of(proc("basalt.exe", Some(&["x", &format!("--model={PACK}")]))), nano);
+    assert_eq!(of(proc("python.exe", Some(&["python.exe", "-m", "serve.server", "--model", PACK]))), nano);
+    // not known which pack: every pack counts as in use
+    assert_eq!(of(proc("basalt.exe", None)), any);
+    assert_eq!(of(proc("basalt.exe", Some(&["basalt.exe", "serve"]))), any);
+    assert_eq!(of(proc("basalt.exe", Some(&["basalt.exe", "serve", r"models\Nano.basalt"]))), any);
+    assert_eq!(of(proc("python.exe", Some(&["python.exe", "-m", "serve.server"]))), any);
+    // not a Basalt
+    assert_eq!(of(proc("python.exe", Some(&["python.exe", "train.py"]))), none());
+    assert_eq!(of(proc("python.exe", None)), none());
+    assert_eq!(of(proc("llama-server.exe", Some(&["llama-server.exe", "-m", "a.gguf"]))), none());
+}

@@ -93,6 +93,13 @@ pub struct FolderRow {
 pub trait FolderFiles: Send + Sync {
     fn list_folder(&self, dest: &str) -> Vec<ModelFile>;
     fn serving_paths(&self) -> BTreeSet<String>;
+    /// the note on a file in use, and the line for an empty folder (llama.cpp's unless said otherwise)
+    fn in_use_note(&self) -> &'static str {
+        IN_USE_NOTE
+    }
+    fn hint_empty(&self) -> &'static str {
+        HINT_EMPTY
+    }
     /// model_files.is_served on this file system
     fn is_served(&self, path: &str, keys: &BTreeSet<String>) -> bool;
     /// model_files.delete on this file system: the only delete the flow ever asks for
@@ -259,7 +266,7 @@ impl FolderFlow {
         if !self.rows.is_empty() {
             ""
         } else if self.read_once {
-            HINT_EMPTY
+            self.files.hint_empty()
         } else {
             HINT_READING
         }
@@ -288,6 +295,7 @@ impl FolderFlow {
 
     fn apply_listing(&mut self, listed: Listing, keep_choice: bool) {
         let (files, in_use) = listed;
+        let note = self.files.in_use_note();
         let old_path = self.chosen_row().map(|r| ntpath::normcase(&r.file.path));
         self.rows = files
             .into_iter()
@@ -297,7 +305,7 @@ impl FolderFlow {
                 FolderRow {
                     id: self.next_id,
                     name: f.name.clone(),
-                    note: if busy { IN_USE_NOTE.into() } else { String::new() },
+                    note: if busy { note.into() } else { String::new() },
                     size_text: fmt_size(f.size),
                     selectable: !busy,
                     file: f,

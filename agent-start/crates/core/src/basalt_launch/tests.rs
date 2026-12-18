@@ -149,3 +149,15 @@ fn configured_program_needs_a_full_basalt_path() {
     assert!(configured_program(&c(r#"["C:\\py\\python.exe", "x"]"#)).is_none(), "another engine's command");
     assert!(configured_args(&c(r#"["C:\\py\\python.exe", "x"]"#)).is_empty());
 }
+
+#[test]
+fn packs_in_settings_are_the_one_in_use_and_every_parked_one() {
+    let cfg = loads(r#"{"backend": "strata", "launch_cmd": ["C:\\py.exe", "server.py"], "engine_profiles": {
+        "basalt": {"launch_cmd": ["D:\\b\\basalt.exe", "serve", "D:\\m\\A.basalt", "--port", "8090"]},
+        "other": {"launch_cmd": ["x.exe", "--model=D:\\m\\B.BASALT"]}, "llama_cpp": {"launch_cmd": ["l.exe", "-m", "c.gguf"]}}}"#)
+        .unwrap();
+    assert_eq!(packs_in_settings(&cfg), [r"D:\m\A.basalt", r"D:\m\B.BASALT"]);
+    let cfg = loads(r#"{"launch_cmd": ["D:\\b\\basalt.exe", "serve", "\"D:\\m\\A.basalt\""]}"#).unwrap();
+    assert_eq!(packs_in_settings(&cfg), [r"D:\m\A.basalt"]);
+    assert!(packs_in_settings(&loads("{}").unwrap()).is_empty());
+}

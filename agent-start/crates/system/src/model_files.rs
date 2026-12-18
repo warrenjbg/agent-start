@@ -277,5 +277,20 @@ pub fn llama_servers() -> Vec<ServerProc> {
         .collect()
 }
 
+/// Every running basalt*.exe and python with its command line, for `model_files::pack_serving`. A process table that
+/// cannot be read counts as a Basalt whose pack is unknown (nothing may be deleted then).
+pub fn basalt_servers() -> Vec<ServerProc> {
+    let Some(rows) = WinProcessTable.snapshot() else {
+        return vec![ServerProc { name: "basalt.exe".into(), ..ServerProc::default() }];
+    };
+    rows.into_iter()
+        .filter(|p| {
+            let n = p.name.to_lowercase();
+            n.starts_with("basalt") || n.starts_with("python")
+        })
+        .map(|p| ServerProc { name: p.name, cmdline: crate::scan::exe_and_cmdline(p.pid).1, env: None, cwd: None })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

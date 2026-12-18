@@ -315,6 +315,22 @@ pub fn configured_program(cfg: &PyValue) -> Option<String> {
     (ntpath::basename(&prog).eq_ignore_ascii_case(SERVER_EXE) && ntpath::isabs(&prog)).then_some(prog)
 }
 
+/// Every .basalt file the settings start Basalt with: named in launch_cmd, in use or parked in any engine profile.
+pub fn packs_in_settings(cfg: &PyValue) -> Vec<String> {
+    let mut cmds = vec![launch_cmd(cfg)];
+    if let Some(PyValue::Dict(profiles)) = cfg.get(crate::engine_profiles::PROFILES_KEY) {
+        cmds.extend(profiles.iter().map(|(_, p)| launch_cmd(p)));
+    }
+    cmds.into_iter()
+        .flatten()
+        .map(|a| {
+            let v = if a.starts_with('-') { a.split_once('=').map_or("", |(_, v)| v) } else { a.as_str() };
+            v.trim().trim_matches('"').to_string()
+        })
+        .filter(|a| a.to_lowercase().ends_with(PACK_EXT))
+        .collect()
+}
+
 /// The configured arguments after basalt.exe (none when no basalt.exe is set).
 pub fn configured_args(cfg: &PyValue) -> Vec<String> {
     if configured_program(cfg).is_some() { launch_cmd(cfg)[1..].to_vec() } else { Vec::new() }

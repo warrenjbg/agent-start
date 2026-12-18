@@ -5,7 +5,7 @@
 //! the one place that removes such a file (AGENTS.md rule 5). It removes for good (no Recycle Bin) and only after
 //! every check below passed, immediately before its one call that removes it:
 //!
-//!   1. the name ends in .gguf (any case)                                                        else NotGguf
+//!   1. the name ends in .gguf (any case); for a Basalt pack ([`delete_pack`]) in .basalt        else NotGguf / NotPack
 //!   2. the file's parent folder IS the models folder (realpath + normcase; no subfolder, no '..',
 //!      no other drive)                                                                          else Outside
 //!   3. it is still there                                                                        else Missing
@@ -15,6 +15,8 @@
 //!   5. it is not marked read-only (FILE_ATTRIBUTE_READONLY)                                    else ReadOnly
 //!   6. no running llama-server.exe was started with it (command line or LLAMA_ARG_* environment), none
 //!      serves the folder holding it (--models-dir) and none fetches its model by itself (-hf)    else Serving
+//!      a pack: no running Basalt names it ([`pack_serving`]), and it is not the pack the settings start (else
+//!      Selected)
 //!   7. Windows lets it go: in use by a program -> InUse, any other error -> Failed
 //!
 //! Every refusal is a [`ModelFileError`] (kind + one sentence for the user) and leaves every file as it was. Nothing
@@ -58,9 +60,13 @@ pub enum Kind {
     Serving,
     InUse,
     Failed,
+    /// Basalt packs only (no Python counterpart): not a .basalt file / the pack Basalt is set to start
+    NotPack,
+    Selected,
 }
 
 impl Kind {
+    /// model_files.KINDS (NotPack and Selected are the Rust app's own)
     pub const ALL: [Kind; 9] = [
         Kind::NotGguf,
         Kind::Outside,
@@ -84,6 +90,8 @@ impl Kind {
             Kind::Serving => "serving",
             Kind::InUse => "in_use",
             Kind::Failed => "failed",
+            Kind::NotPack => "not_pack",
+            Kind::Selected => "selected",
         }
     }
 
@@ -111,6 +119,12 @@ impl Kind {
             }
             Kind::InUse => format!("{name} is in use by another program; close that program, then try again."),
             Kind::Failed => format!("{name} could not be deleted ({detail})."),
+            Kind::NotPack => {
+                format!("{name} is not a .basalt pack from the models folder, so Agent Start did not delete it.")
+            }
+            Kind::Selected => {
+                format!("{name} is the pack Basalt is set to start; choose another pack first, then delete it.")
+            }
         }
     }
 }
@@ -216,6 +230,26 @@ fn is_gguf(name: &str) -> bool {
     name.to_lowercase().ends_with(".gguf")
 }
 
+/// What kind of model file a folder is read for; a delete takes only a file of its own kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Gguf,
+    /// Basalt's one-file packs
+    BasaltPack,
+}
+
+impl Family {
+    fn has(self, name: &str) -> bool {
+        match self {
+            Family::Gguf => is_gguf(name),
+            Family::BasaltPack => {
+                let ext = crate::basalt_launch::PACK_EXT;
+                name.len() > ext.len() && name.to_lowercase().ends_with(ext)
+            }
+        }
+    }
+}
+
 fn plain_file(st: &Stat) -> bool {
     st.is_file && !st.is_symlink && st.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
@@ -229,12 +263,17 @@ fn abs_folder(folder: &str) -> Option<&str> {
 /// The regular .gguf files directly in folder, sorted by name (casefold). Subfolders are not read; a symlink, a
 /// junction or any reparse point is not listed. Never fails: an unreadable or missing folder gives nothing.
 pub fn list_folder(folder: &str, fs: &dyn ModelFs) -> Vec<ModelFile> {
+    list_family(Family::Gguf, folder, fs)
+}
+
+/// [`list_folder`] for one kind of model file.
+pub fn list_family(family: Family, folder: &str, fs: &dyn ModelFs) -> Vec<ModelFile> {
     let Some(f) = abs_folder(folder) else { return Vec::new() };
     let Some(real) = fs.realpath(f) else { return Vec::new() };
     let Some(names) = fs.list_dir(&real) else { return Vec::new() };
     let mut out: Vec<ModelFile> = Vec::new();
     for name in names {
-        if !is_gguf(&name) {
+        if !family.has(&name) {
             continue;
         }
         let path = ntpath::join(&real, &name);
@@ -360,6 +399,42 @@ pub fn serving_paths(procs: &[ServerProc], fs: &dyn ModelFs) -> BTreeSet<String>
     out
 }
 
+/// What every running Basalt may be serving, whoever started it: the .basalt files named on the command line of each
+/// basalt*.exe and of each python that runs Basalt's server (`-m serve.server`; it stays while the model is
+/// unloaded). One whose command line cannot be read, names no pack, or names it by a relative path may serve any
+/// pack: [`ANY_FILE`].
+pub fn pack_serving(procs: &[ServerProc], fs: &dyn ModelFs) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for p in procs {
+        let name = p.name.to_lowercase();
+        let engine = name.starts_with("basalt") && name.ends_with(".exe");
+        let Some(cmd) = &p.cmdline else {
+            if engine {
+                out.insert(ANY_FILE.to_string());
+            }
+            continue;
+        };
+        let server = name.starts_with("python") && cmd.iter().any(|a| a == "serve.server");
+        if !engine && !server {
+            continue;
+        }
+        let mut named = false;
+        for a in cmd {
+            let v = if a.starts_with('-') { a.split_once('=').map_or("", |(_, v)| v) } else { a.as_str() };
+            let v = v.trim().trim_matches('"');
+            if !v.to_lowercase().ends_with(crate::basalt_launch::PACK_EXT) {
+                continue;
+            }
+            named = true;
+            out.insert(if ntpath::isabs(v) { file_key(v, fs) } else { ANY_FILE.to_string() });
+        }
+        if !named {
+            out.insert(ANY_FILE.to_string());
+        }
+    }
+    out
+}
+
 /// Is path in use according to a serving set (already normcase'd): [`ANY_FILE`], the file itself, or a folder entry
 /// (ending in a separator) that holds it. path is compared as given and as realpath.
 pub fn is_served(path: &str, keys: &BTreeSet<String>, fs: &dyn ModelFs) -> bool {
@@ -434,12 +509,36 @@ pub fn delete(
     serving: &BTreeSet<String>,
     fs: &dyn ModelFs,
 ) -> Result<u64, ModelFileError> {
+    delete_family(Family::Gguf, file, folder, serving, &BTreeSet::new(), fs)
+}
+
+/// [`delete`] for a Basalt pack: the same checks, with `serving` from [`pack_serving`], and never a pack in
+/// `selected` (the paths the settings start Basalt with).
+pub fn delete_pack(
+    file: &ModelFile,
+    folder: &str,
+    serving: &BTreeSet<String>,
+    selected: &BTreeSet<String>,
+    fs: &dyn ModelFs,
+) -> Result<u64, ModelFileError> {
+    delete_family(Family::BasaltPack, file, folder, serving, selected, fs)
+}
+
+fn delete_family(
+    family: Family,
+    file: &ModelFile,
+    folder: &str,
+    serving: &BTreeSet<String>,
+    selected: &BTreeSet<String>,
+    fs: &dyn ModelFs,
+) -> Result<u64, ModelFileError> {
     let name = label(file);
     let path = file.path.as_str();
 
-    // 1. a .gguf name, and the name the user saw is the file that would go
-    if file.name.contains(':') || !is_gguf(&file.name) || ntpath::basename(path) != file.name {
-        return Err(refuse(Kind::NotGguf, &name, ""));
+    // 1. a .gguf (or .basalt) name, and the name the user saw is the file that would go
+    if file.name.contains(':') || !family.has(&file.name) || ntpath::basename(path) != file.name {
+        let kind = if family == Family::Gguf { Kind::NotGguf } else { Kind::NotPack };
+        return Err(refuse(kind, &name, ""));
     }
 
     // 2. directly in the models folder
@@ -488,6 +587,9 @@ pub fn delete(
     // 6. no engine serves it
     if is_served(path, &serving_keys(serving, fs), fs) {
         return Err(refuse(Kind::Serving, &name, ""));
+    }
+    if is_served(path, &serving_keys(selected, fs), fs) {
+        return Err(refuse(Kind::Selected, &name, ""));
     }
 
     // 7. the one removal
