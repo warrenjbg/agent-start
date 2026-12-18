@@ -21,12 +21,13 @@ pub struct DiskStrata {
     pub cfg_path: PathBuf,
 }
 
-/// What this PC and the settings at `cfg_path` say now (llama.cpp's tab asks too, before its own delete).
+/// What this PC and the settings at `cfg_path` (with the state.json beside them) say now (llama.cpp's tab asks too, before its own delete).
 pub fn facts_now(cfg_path: &Path) -> Result<Facts, String> {
     let cfg = config_store::load_config(cfg_path)
         .map_err(|_| "The settings could not be read, so nothing was deleted.".to_string())?;
     let with = |engine: &str| crate::picker_ctl::cfg_for(&cfg, engine);
-    let llama = crate::settings_ctl::models_folder(&with("llama_cpp").to_serde());
+    let home = cfg_path.parent().unwrap_or(Path::new(""));
+    let llama = crate::settings_ctl::models_folder_in(home, &with("llama_cpp").to_serde());
     Ok(agent_start_system::strata_delete::facts(&cfg, &with("strata"), &llama))
 }
 

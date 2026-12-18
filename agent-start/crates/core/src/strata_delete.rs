@@ -139,8 +139,8 @@ pub fn is_strata(p: &ServerProc) -> Option<bool> {
     if bare { None } else { Some(false) }
 }
 
-/// Is `path` really not there? Only when the nearest folder above it that exists is a plain folder: a drive, a
-/// junction or a mounted folder that does not answer gives "not found" too.
+/// Is `path` really not there? Only when the nearest folder above it that exists is a plain folder, or a junction or
+/// mounted folder whose target answers: one that does not (and a missing drive) gives "not found" too.
 pub fn surely_gone(path: &str, fs: &dyn ModelFs) -> bool {
     if fs.lstat(path) != Err(StatError::NotFound) {
         return false;
@@ -153,7 +153,8 @@ pub fn surely_gone(path: &str, fs: &dyn ModelFs) -> bool {
         }
         match fs.lstat(&up) {
             Ok(st) => {
-                return st.is_dir && !st.is_symlink && st.attributes & model_files::FILE_ATTRIBUTE_REPARSE_POINT == 0;
+                let link = st.is_symlink || st.attributes & model_files::FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                return if link { fs.file_id(&up).is_some() } else { st.is_dir };
             }
             Err(StatError::NotFound) => p = up,
             Err(StatError::Other(_)) => return false,
@@ -169,7 +170,8 @@ fn same(a: &str, b: &str, fs: &dyn ModelFs) -> bool {
     ntpath::normcase(a) == ntpath::normcase(b)
         || real(a) == real(b)
         || fs.file_id(a).is_some_and(|x| fs.file_id(b) == Some(x))
-            && (fs.lstat(a).is_ok_and(|s| s.nlink <= 1) || ntpath::splitroot(&real(a)).0 != ntpath::splitroot(&real(b)).0)
+            && (fs.lstat(a).is_ok_and(|s| s.nlink <= 1)
+                || ntpath::splitroot(&real(a)).0 != ntpath::splitroot(&real(b)).0)
 }
 
 fn any_same(path: &str, among: &[String], fs: &dyn ModelFs) -> bool {

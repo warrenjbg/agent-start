@@ -616,7 +616,8 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
             c.borrow_mut().reopen(&folder, &packs); // a running download stays cancellable
         }
         let unseen = c.borrow_mut().take_unseen();
-        let tab = if unseen { picker_ctl::ENGINES.iter().position(|(id, _)| *id == "strata").unwrap_or(tab) } else { tab };
+        let strata = picker_ctl::ENGINES.iter().position(|(id, _)| *id == "strata");
+        let tab = strata.filter(|_| unseen).unwrap_or(tab);
         c.borrow_mut().set_tab(tab);
         ui.global::<ModelsData>().set_page(0);
         draw_models(ui, &c.borrow(), &ctl.borrow());

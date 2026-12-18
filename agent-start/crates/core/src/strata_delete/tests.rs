@@ -234,6 +234,8 @@ fn a_file_that_only_cannot_be_reached_is_not_gone() {
     fs.link(r"D:\J", r"D:\offline", true);
     facts.launchers[0].files.push(r"D:\J\p.gguf".into());
     assert!(!surely_gone(r"D:\J\p.gguf", &fs));
+    fs.link(r"D:\K", r"D:\M", true); // one that does answer
+    assert!(surely_gone(r"D:\K\p.gguf", &fs) && !surely_gone(r"D:\K\q4\trunk.gguf", &fs));
     assert!(plan(&facts, &id(BAT), &fs).is_err());
     // really deleted, its folder too
     facts.launchers[0].files[2] = r"D:\M\old\p.gguf".into();

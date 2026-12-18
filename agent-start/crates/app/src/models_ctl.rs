@@ -487,7 +487,8 @@ impl ModelsCtl {
         let mut me = ModelsCtl {
             shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
             tab: 0, packs, pack_answers, state_path, favs, sizes: HashMap::new(), sized: RefCell::default(),
-            strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false, unseen: false,
+            strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
+            unseen: false,
             switch_ask: None, note: String::new(), pack_free: None,
             cfg_path, flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx,
             listing: None, hf_picked: Vec::new(), batch: Vec::new(),

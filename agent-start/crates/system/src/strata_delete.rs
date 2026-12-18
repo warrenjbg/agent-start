@@ -102,7 +102,9 @@ fn selected_of(launch: &PyValue) -> Result<Vec<String>, String> {
 }
 
 fn running() -> Option<String> {
-    let Some(rows) = WinProcessTable.snapshot() else { return Some("The running programs could not be read".into()) };
+    let Some(rows) = WinProcessTable.snapshot() else {
+        return Some("Strata may be running (the list of programs could not be read)".into());
+    };
     if rows.iter().any(|p| is_engine(&p.name)) {
         return Some("Strata is running".into());
     }

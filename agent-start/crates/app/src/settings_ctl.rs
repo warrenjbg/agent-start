@@ -26,9 +26,15 @@ pub const MODELS_FOLDER_KEY: &str = "models_folder";
 /// The folder the model picker and the Models window list: the one chosen in Settings while it exists, else the
 /// folder of the model in use, else Downloads\llama-models (models_ctl::download_dir).
 pub fn models_folder(cfg: &serde_json::Value) -> String {
-    let state = agent_start_core::config_store::load_state(
-        &agent_start_system::engine_sys::data_dir().join("state.json"),
-    );
+    // AGENTS.md rule 3: a test never reaches the real data folder (data_dir's own guard is not in this crate's tests)
+    #[cfg(test)]
+    assert!(std::env::var_os("AGENT_START_HOME").is_some(), "a test asked the real data folder for the models folder");
+    models_folder_in(&agent_start_system::engine_sys::data_dir(), cfg)
+}
+
+/// [`models_folder`] with the app's data folder at `home`.
+pub fn models_folder_in(home: &std::path::Path, cfg: &serde_json::Value) -> String {
+    let state = agent_start_core::config_store::load_state(&home.join("state.json"));
     match state.get(MODELS_FOLDER_KEY) {
         Some(PyValue::Str(s)) if !s.is_empty() && std::path::Path::new(s).is_dir() => s.clone(),
         _ => crate::models_ctl::download_dir(cfg),
