@@ -84,6 +84,25 @@ fn extra_arguments_may_not_hold_managed_or_refused_flags() {
 }
 
 #[test]
+fn the_command_that_loads_on_64_gb_reads_back_in_the_controls() {
+    // The live test's working command (2026-12-18): MTP drafts off, 512 MiB VRAM reserve.
+    let args = s(&["serve", PACK, "--host", "127.0.0.1", "--port", "8090", "--max-context", "32768",
+                   "--conversation-cache-mib", "768", "--spec", "0", "--vram-reserve-mib", "512"]);
+    assert_eq!(pack_of(&args).as_deref(), Some(PACK));
+    assert_eq!(port_of(&args), Some(8090));
+    assert_eq!(context_of(&args), Some(32768));
+    assert_eq!(vision_of(&args), None);
+    assert_eq!(spec_of(&args), Some(0), "Speculative decoding shows Off");
+    let extra = extra_of(&args);
+    assert_eq!(extra, s(&["--conversation-cache-mib", "768", "--vram-reserve-mib", "512"]));
+    assert!(extra_problem(&extra).is_none());
+    // a control change keeps both flags
+    let wider = with_context(&args, Some(65536));
+    assert_eq!(spec_of(&wider), Some(0));
+    assert_eq!(extra_of(&wider), extra);
+}
+
+#[test]
 fn labels_and_root() {
     assert_eq!(pack_label(PACK), "NemoChonk-Nano-95B-A7B-MXFP4-MTP-VISION-V2");
     assert_eq!(pack_label(r"C:\x\.basalt"), ".basalt");
