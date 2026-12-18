@@ -1145,6 +1145,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_ctx_labels(strings(labels));
     w.set_ctx_index(at as i32);
     w.set_vision_on(c.vision_on);
+    w.set_saver_on(c.saver_on);
     let (labels, at) = c.spec_view();
     w.set_spec_labels(strings(labels));
     w.set_spec_index(at as i32);
@@ -1693,6 +1694,7 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
     }
     basalt_cb!(on_pick_ctx, |c, i| c.pick_context(i.max(0) as usize, &launch_check));
     basalt_cb!(on_vision_toggled, |c, on| c.set_vision(on, &launch_check));
+    basalt_cb!(on_saver_toggled, |c, on| c.set_saver(on, &launch_check));
     basalt_cb!(on_pick_spec, |c, i| c.pick_spec(i.max(0) as usize, &launch_check));
     save_cb!(on_save_launcher, settings_ctl::Browse::Launcher);
     save_cb!(on_save_program, settings_ctl::Browse::Program);

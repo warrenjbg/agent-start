@@ -18,6 +18,7 @@ fn first_setup_is_the_recommended_command() {
     assert_eq!(context_of(&args), Some(32768));
     assert_eq!(vision_of(&args), None);
     assert_eq!(spec_of(&args), None);
+    assert!(!saver_of(&args), "Memory saver is off until the user turns it on");
     assert_eq!(extra_of(&args), s(&["--conversation-cache-mib", "768"]));
 }
 
@@ -72,7 +73,8 @@ fn extra_arguments_replace_only_the_extra_part() {
 #[test]
 fn extra_arguments_may_not_hold_managed_or_refused_flags() {
     assert!(extra_problem(&s(&["--conversation-cache-mib", "512"])).is_none());
-    for bad in ["--port", "--port=1", "--host", "--max-context", "--vision", "--spec", "--model"] {
+    let managed = ["--port", "--port=1", "--host", "--max-context", "--vision", "--spec", "--model", "--vram-reserve-mib"];
+    for bad in managed {
         let why = extra_problem(&s(&[bad, "1"])).unwrap_or_default();
         assert!(why.starts_with("Use "), "{bad}: {why}");
     }
@@ -84,22 +86,28 @@ fn extra_arguments_may_not_hold_managed_or_refused_flags() {
 }
 
 #[test]
-fn the_command_that_loads_on_64_gb_reads_back_in_the_controls() {
-    // The live test's working command (2026-12-18): MTP drafts off, 512 MiB VRAM reserve.
-    let args = s(&["serve", PACK, "--host", "127.0.0.1", "--port", "8090", "--max-context", "32768",
-                   "--conversation-cache-mib", "768", "--spec", "0", "--vram-reserve-mib", "512"]);
-    assert_eq!(pack_of(&args).as_deref(), Some(PACK));
-    assert_eq!(port_of(&args), Some(8090));
-    assert_eq!(context_of(&args), Some(32768));
-    assert_eq!(vision_of(&args), None);
-    assert_eq!(spec_of(&args), Some(0), "Speculative decoding shows Off");
-    let extra = extra_of(&args);
-    assert_eq!(extra, s(&["--conversation-cache-mib", "768", "--vram-reserve-mib", "512"]));
-    assert!(extra_problem(&extra).is_none());
-    // a control change keeps both flags
-    let wider = with_context(&args, Some(65536));
-    assert_eq!(spec_of(&wider), Some(0));
-    assert_eq!(extra_of(&wider), extra);
+fn memory_saver_switches_spec_and_reserve_together() {
+    // on: the live test's working command (2026-12-18)
+    let args = with_saver(&first_setup(PACK, 8090), true);
+    assert_eq!(args, s(&["serve", PACK, "--host", "127.0.0.1", "--port", "8090", "--max-context", "32768",
+                         "--conversation-cache-mib", "768", "--spec", "0", "--vram-reserve-mib", "512"]));
+    assert!(saver_of(&args));
+    assert_eq!(extra_of(&args), s(&["--conversation-cache-mib", "768"]), "the saver's flags are not extra");
+    let off = with_saver(&args, false);
+    assert!(!saver_of(&off));
+    assert_eq!((spec_of(&off), option_value(&off, &[RESERVE_FLAG])), (None, None), "both flags gone");
+    assert_eq!(extra_of(&off), extra_of(&args), "the extra part is untouched");
+    assert_eq!(context_of(&off), Some(32768));
+    assert_eq!(off, first_setup(PACK, 8090), "off: back to the first set-up");
+    assert_eq!(with_saver(&off, true), args, "on again: the same command");
+    // a reserve the user set elsewhere is kept; spec 0 alone (no reserve) is not the saver
+    let mine = s(&["serve", PACK, "--vram-reserve-mib=1024"]);
+    assert_eq!(option_value(&with_saver(&mine, true), &[RESERVE_FLAG]).as_deref(), Some("1024"));
+    assert!(!saver_of(&s(&["serve", PACK, "--spec", "0"])));
+    assert!(!saver_of(&s(&["serve", PACK, "--spec", "2", "--vram-reserve-mib", "512"])));
+    // a control change keeps the saver
+    let wider = with_vision(&with_context(&args, Some(65536)), true);
+    assert!(saver_of(&wider));
 }
 
 #[test]

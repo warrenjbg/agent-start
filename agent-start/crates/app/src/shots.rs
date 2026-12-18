@@ -417,12 +417,19 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         w.set_ctx_labels(strs(&["16K tokens", "32K tokens", "64K tokens", "128K tokens"]));
         w.set_ctx_index(1);
         w.set_vision_on(false);
+        w.set_saver_on(false);
         w.set_spec_labels(strs(&["Pack default", "Off (--spec 0)", "Up to 2 tokens (--spec 2)",
                                  "Up to 3 tokens (--spec 3)", "Up to 4 tokens (--spec 4)"]));
         w.set_spec_index(0);
         w.set_args("--conversation-cache-mib 768".into());
         w.set_page(3);
         shoot(win, &ui, 330, 900, &dir.join(format!("settings-basalt-{t}.bmp")));
+        // Memory saver on: Speculative decoding shows Off and waits for the switch
+        w.set_saver_on(true);
+        w.set_spec_index(1);
+        shoot(win, &ui, 330, 900, &dir.join(format!("settings-basalt-saver-{t}.bmp")));
+        w.set_saver_on(false);
+        w.set_spec_index(0);
         // a typed flag that a control owns: refused under the field
         w.set_last_field("args".into());
         w.set_message("Use the Context choice for --max-context".into());

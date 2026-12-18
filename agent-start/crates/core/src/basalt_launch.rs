@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! <root>\bin\basalt.exe serve <pack.basalt> --host 127.0.0.1 --port 8090 --max-context 32768 [--vision dynamic]
-//!                        [--spec N] [extra arguments...]
+//!                        [--spec N] [--vram-reserve-mib N] [extra arguments...]
 //! ```
 //!
 //! `basalt serve` runs the Python server of its install (`<root>\.venv`), which parses the flags with argparse
@@ -41,6 +41,12 @@ pub const SPEC_CHOICES: [(&str, Option<i64>); 5] = [
     ("Up to 4 tokens (--spec 4)", Some(4)),
 ];
 
+/// The Memory saver switch in Settings: speculative decoding off and this much VRAM kept free. The NemoChonk Nano
+/// pack's MTP drafts need ~2 GB more mapped RAM than a 64 GB PC has free (live test, 2026-12-18), and without a
+/// reserve the BF16 trunk can miss VRAM another program took. Off in a first set-up: the user turns it on.
+pub const SAVER_SPEC: i64 = 0;
+pub const SAVER_RESERVE_MIB: &str = "512";
+
 /// The vision mode the Settings switch turns on: the encoder borrows expert-cache slots while it reads an image.
 pub const VISION_ON: &str = "dynamic";
 
@@ -50,9 +56,10 @@ pub const CTX_FLAG: &str = "--max-context";
 pub const VISION_FLAG: &str = "--vision";
 pub const SPEC_FLAG: &str = "--spec";
 pub const MODEL_FLAG: &str = "--model";
+pub const RESERVE_FLAG: &str = "--vram-reserve-mib";
 
 /// Flags Settings owns: typed into the extra arguments they would fight the controls (or the app's checks).
-pub const MANAGED: [&str; 6] = [PORT_FLAG, HOST_FLAG, CTX_FLAG, VISION_FLAG, SPEC_FLAG, MODEL_FLAG];
+pub const MANAGED: [&str; 7] = [PORT_FLAG, HOST_FLAG, CTX_FLAG, VISION_FLAG, SPEC_FLAG, MODEL_FLAG, RESERVE_FLAG];
 /// Flags Agent Start cannot work with (plan_launch refuses them, so the extra arguments refuse them too).
 pub const REFUSED: [(&str, &str); 4] = [
     ("--config", "Agent Start needs the pack and its flags on the command line, not in a config file"),
@@ -173,6 +180,22 @@ pub fn with_spec(args: &[String], spec: Option<i64>) -> Vec<String> {
     with_option(args, &[SPEC_FLAG], v.as_deref())
 }
 
+/// Memory saver is on: speculative decoding off AND a VRAM reserve set (any size).
+pub fn saver_of(args: &[String]) -> bool {
+    spec_of(args) == Some(SAVER_SPEC) && option_value(args, &[RESERVE_FLAG]).is_some()
+}
+
+/// Memory saver on (`--spec 0`, the reserve kept or [`SAVER_RESERVE_MIB`]) or off (both flags removed: the pack's
+/// own speculative decoding and Basalt's own reserve).
+pub fn with_saver(args: &[String], on: bool) -> Vec<String> {
+    if !on {
+        return with_option(&with_spec(args, None), &[RESERVE_FLAG], None);
+    }
+    let reserve = option_value(args, &[RESERVE_FLAG]).filter(|v| !py_strip(v).is_empty());
+    let out = with_spec(args, Some(SAVER_SPEC));
+    with_option(&out, &[RESERVE_FLAG], Some(reserve.as_deref().unwrap_or(SAVER_RESERVE_MIB)))
+}
+
 /// The arguments with the pack set to `pack` (the first bare word after `serve`; a `--model` goes).
 pub fn with_pack(args: &[String], pack: &str) -> Vec<String> {
     let rest = strip_pack(args);
@@ -249,6 +272,7 @@ pub fn extra_problem(extra: &[String]) -> Option<String> {
                 CTX_FLAG => "the Context choice",
                 VISION_FLAG => "the Vision switch",
                 SPEC_FLAG => "the Speculative decoding choice",
+                RESERVE_FLAG => "the Memory saver switch",
                 MODEL_FLAG => "Model… (the pack)",
                 _ => "Settings (Agent Start reaches Basalt on 127.0.0.1)",
             };

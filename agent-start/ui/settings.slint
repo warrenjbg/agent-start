@@ -38,6 +38,7 @@ export global SettingsData {
     in-out property <[string]> ctx-labels;
     in-out property <int> ctx-index;
     in-out property <bool> vision-on;
+    in-out property <bool> saver-on;
     in-out property <[string]> spec-labels;
     in-out property <int> spec-index;
     in-out property <string> launcher;
@@ -104,6 +105,7 @@ export global SettingsData {
     callback pick-port(int);
     callback pick-ctx(int);
     callback vision-toggled(bool);
+    callback saver-toggled(bool);
     callback pick-spec(int);
     callback save-models(string);
     callback browse-launcher();
@@ -905,10 +907,18 @@ export component SettingsView inherits Rectangle {
                         checked: SettingsData.vision-on;
                         toggled(on) => { SettingsData.vision-toggled(on); }
                     }
-                    if SettingsData.is-basalt: Choice {
+                    if SettingsData.is-basalt: SwitchRow {
                         enabled: !SettingsData.engine-locked;
+                        label: "Memory saver";
+                        hint: "Speculative decoding off, 512 MiB of VRAM kept free";
+                        checked: SettingsData.saver-on;
+                        toggled(on) => { SettingsData.saver-toggled(on); }
+                    }
+                    if SettingsData.is-basalt: Choice {
+                        enabled: !SettingsData.engine-locked && !SettingsData.saver-on;
                         label: "Speculative decoding";
-                        hint: "The pack's default suits packs with MTP";
+                        hint: SettingsData.saver-on ? "Off while Memory saver is on"
+                            : "The pack's default suits packs with MTP";
                         field: "spec";
                         choices: SettingsData.spec-labels;
                         index: SettingsData.spec-index;

@@ -110,6 +110,8 @@ pub struct SettingsCtl {
     pub ctx: Vec<(String, i64)>,
     pub ctx_index: usize,
     pub vision_on: bool,
+    /// Basalt's Memory saver: speculative decoding off and a VRAM reserve
+    pub saver_on: bool,
     pub spec_index: usize,
     cfg: PyValue,
 }
@@ -354,6 +356,7 @@ impl SettingsCtl {
             ctx: Vec::new(),
             ctx_index: 0,
             vision_on: false,
+            saver_on: false,
             spec_index: 0,
             cfg: cfg.clone(),
         };
@@ -375,6 +378,7 @@ impl SettingsCtl {
         }
         self.ctx_index = self.ctx.iter().position(|(_, n)| Some(*n) == cur || (cur.is_none() && *n == 0)).unwrap_or(0);
         self.vision_on = bl::vision_of(&args).is_some();
+        self.saver_on = bl::saver_of(&args);
         let spec = bl::spec_of(&args);
         self.spec_index = bl::SPEC_CHOICES.iter().position(|(_, n)| *n == spec).unwrap_or(0);
     }
@@ -408,8 +412,20 @@ impl SettingsCtl {
         self.write_basalt(&|a| bl::with_vision(a, on), check, done)
     }
 
-    /// Basalt: the Speculative decoding choice picked (the extra "in the arguments" entry changes nothing).
+    /// Basalt: the Memory saver switch (speculative decoding off and 512 MiB of VRAM kept free, or both back to
+    /// Basalt's own defaults).
+    pub fn set_saver(&mut self, on: bool, check: LaunchCheck) -> Option<ConfigWrite> {
+        let done = if on { "Memory saver on (--spec 0, --vram-reserve-mib)" } else { "Memory saver off" };
+        self.write_basalt(&|a| bl::with_saver(a, on), check, done)
+    }
+
+    /// Basalt: the Speculative decoding choice picked (the extra "in the arguments" entry changes nothing). The
+    /// Memory saver owns it while on.
     pub fn pick_spec(&mut self, i: usize, check: LaunchCheck) -> Option<ConfigWrite> {
+        if self.saver_on {
+            self.say("Turn Memory saver off to choose speculative decoding", true);
+            return None;
+        }
         let (label, n) = *bl::SPEC_CHOICES.get(i)?;
         self.write_basalt(&|a| bl::with_spec(a, n), check, &format!("Speculative decoding: {label}"))
     }
@@ -757,6 +773,34 @@ mod tests {
         assert!(c.pick_context(0, &no).is_none() && c.error);
         let (labels, at) = c.ctx_view();
         assert_eq!(labels[at], "64K tokens", "still the last saved choice");
+    }
+
+    #[test]
+    fn basalt_memory_saver_is_off_at_first_and_owns_speculative_decoding_while_on() {
+        let mut c = basalt_set_up();
+        let ok = |_: &PyValue| Ok(());
+        let run = |w: ConfigWrite, cfg: &PyValue| {
+            let mut out = cfg.clone();
+            w(&mut out);
+            out
+        };
+        assert!(!c.saver_on, "a first set-up keeps the pack's speculative decoding");
+        let base = c.cfg.clone();
+        let w = c.set_saver(true, &ok).expect("saved");
+        let args = bl::configured_args(&run(w, &base));
+        assert_eq!(bl::spec_of(&args), Some(0));
+        assert_eq!(llama_models::option_value(&args, &[bl::RESERVE_FLAG]).as_deref(), Some("512"));
+        assert!(c.saver_on);
+        assert_eq!(c.spec_view().1, 1, "Speculative decoding shows Off");
+        assert_eq!(c.args, "--conversation-cache-mib 768", "the saver's flags are not extra arguments");
+        assert!(c.pick_spec(2, &ok).is_none() && c.error && c.message.contains("Memory saver"));
+        assert!(c.set_args("--vram-reserve-mib 1024", &ok).is_none() && c.message.contains("Memory saver"));
+        let w = c.set_saver(false, &ok).expect("saved");
+        let args = bl::configured_args(&run(w, &base));
+        assert_eq!(bl::spec_of(&args), None);
+        assert_eq!(llama_models::option_value(&args, &[bl::RESERVE_FLAG]), None);
+        assert!(!c.saver_on);
+        assert!(c.pick_spec(2, &ok).is_some(), "the choice is free again");
     }
 
     #[test]
