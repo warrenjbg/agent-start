@@ -7,7 +7,7 @@ Status: proposed, not built. The owner approves these before any code is written
 A llama.cpp model or a Basalt pack is one file. A row on the Strata tab is a launcher (`run-*.bat`), and its run config
 names several things:
 
-- one or two large `.gguf` files (22 to 51 GB each on this PC)
+- two large `.gguf` files, sometimes named by the first part only (11 to 51 GB each on this PC)
 - a pack folder (0.8 to 3.4 GB)
 - small helper files (expert profile, MTP runtime) that several models use
 
@@ -16,7 +16,9 @@ normal one and the 512K one).
 
 ## Proposed rules
 
-1. **Only the `.gguf` files the launcher's run config names are deleted.** That is nearly all of the space.
+1. **Only the `.gguf` files the launcher's run config names are deleted,** plus the other parts of a split file when
+   it names the first one (the two Swift launchers name part 1 of 2). That is nearly all of the space the launcher uses.
+   Files next to them that no run config names stay: the Q6 and Q8 folders each hold an unused part 1 (28 and 38 GB).
 2. **The pack folder, helper files, run config and launcher stay.** Deleting a folder means deleting whatever is in
    it, which breaks the app's rule of removing only files the user was shown. The launcher then shows "Model files
    missing" and can't be used until the files are back.

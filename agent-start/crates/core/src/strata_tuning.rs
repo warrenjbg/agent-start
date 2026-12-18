@@ -208,7 +208,8 @@ pub fn context_label(tokens: Option<i64>) -> String {
 }
 
 /// The model files a run config names: its `--pack` folder(s) and every .gguf in its args, each once, absolute paths
-/// only. What several launchers share is named by each of them.
+/// only. The first part of a split .gguf (`-00001-of-0000N`) stands for all N; a later part named by itself is just
+/// that part (its launcher starts from another file). What several launchers share is named by each of them.
 pub fn model_parts(run_cfg: &PyValue) -> (Vec<String>, Vec<String>) {
     let args: Vec<String> = match run_cfg.get("args") {
         Some(PyValue::List(a)) => a.iter().map(py_str).collect(),
@@ -235,11 +236,30 @@ pub fn model_parts(run_cfg: &PyValue) -> (Vec<String>, Vec<String>) {
         } else {
             continue;
         };
-        if !list.iter().any(|p| ntpath::normcase(p) == ntpath::normcase(v)) {
-            list.push(v.to_string());
+        for v in split_parts(v) {
+            if !list.iter().any(|p| ntpath::normcase(p) == ntpath::normcase(&v)) {
+                list.push(v);
+            }
         }
     }
     (packs, files)
+}
+
+/// Every part of a split .gguf named by its first one; any other path is itself.
+fn split_parts(path: &str) -> Vec<String> {
+    let whole = || vec![path.to_string()];
+    let Some(cut) = path.len().checked_sub("-00001-of-00002.gguf".len()) else { return whole() };
+    let Some((stem, tail)) = path.split_at_checked(cut) else { return whole() };
+    let tail = tail.to_lowercase();
+    let count = tail.strip_prefix("-00001-of-").and_then(|t| t.strip_suffix(".gguf"));
+    let Some(n) = count.filter(|c| c.bytes().all(|b| b.is_ascii_digit())).and_then(|c| c.parse::<u32>().ok()) else {
+        return whole();
+    };
+    if !(2..=999).contains(&n) {
+        return whole();
+    }
+    let ext = &path[path.len() - ".gguf".len()..];
+    whole().into_iter().chain((2..=n).map(|i| format!("{stem}-{i:05}-of-{n:05}{ext}"))).collect()
 }
 
 #[cfg(test)]
@@ -300,6 +320,20 @@ mod tests {
         assert_eq!(context_label(Some(48000)), "48,000 tokens");
         assert_eq!(context_label(None), "As in the launcher");
         assert!(copy_text("C:\\x\\a.json", Some(b"not json"), &Choice::default()).unwrap_err().contains("a.json"));
+    }
+
+    #[test]
+    fn the_first_part_of_a_split_gguf_stands_for_all_of_them() {
+        let files = |v: &[&str]| {
+            let cfg = crate::pyjson::from_serde(&serde_json::json!({ "args": v }));
+            model_parts(&cfg).1
+        };
+        let (one, two) = (r"D:\m\S-00001-of-00002.gguf", r"D:\m\S-00002-of-00002.gguf");
+        assert_eq!(files(&["--native", one]), [one, two]);
+        assert_eq!(files(&["--native", one, "--ple-gguf", two]), [one, two], "each once");
+        assert_eq!(files(&["--native", r"D:\m\trunk.gguf", "--ple-gguf", two]), [r"D:\m\trunk.gguf", two]);
+        assert_eq!(files(&["--native", r"D:\m\S-00001-of-00001.gguf"]), [r"D:\m\S-00001-of-00001.gguf"]);
+        assert_eq!(files(&["--native", r"D:\é.gguf"]), [r"D:\é.gguf"]);
     }
 
     #[test]
