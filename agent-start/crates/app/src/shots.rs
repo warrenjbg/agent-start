@@ -573,10 +573,14 @@ fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path
     let lines: Vec<TuneLine> = agent_start_core::strata_sampling::KEYS
         .iter()
         .map(|k| (k.label, if k.id == "repetition_penalty" { "1.07" } else { "" }))
-        .map(|(label, value)| TuneLine { label: label.into(), value: value.into(), wrong: "".into() })
+        .zip(["1", "0.95", "20", "0", "1", "0", "0", "64", ""]) // a Qwen4 that thinks (core::strata_defaults)
+        .map(|((label, value), fallback)| TuneLine {
+            label: label.into(), value: value.into(), wrong: "".into(), fallback: fallback.into(),
+        })
         .collect();
     let lines = Rc::new(VecModel::from(lines));
     w.set_tune_lines(lines.clone().into());
+    w.set_tune_set(true);
     let log = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
     let (l, ww) = (log.clone(), ui.as_weak());
     w.on_toggle_tuning(move |id| {
@@ -642,10 +646,19 @@ fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path
     click(300.0, LINE);
     click(268.0, LINE);
     assert_eq!(log.borrow()[1..], ["step 4 true", "step 4 false"]);
+    // the line's own Reset, left of its field: it is there only while a value is set
+    click(130.0, LINE);
+    assert_eq!(log.borrow().last().unwrap(), "type 4 ");
+    frame(win, wd, h, &dir.join(format!("models-tuning-defaults-{t}.bmp")));
+    let sent = log.borrow().len();
+    click(130.0, LINE);
+    assert_eq!(log.borrow().len(), sent, "nothing to reset: no button");
+    let cleared = lines.row_data(4).unwrap();
+    lines.set_row_data(4, TuneLine { value: "1.07".into(), ..cleared });
     let fine = lines.row_data(1).unwrap();
     let wrong = "Top P takes a number above 0 and up to 1".into();
     lines.set_row_data(1, TuneLine { value: "2".into(), wrong, ..fine.clone() });
-    w.set_tune_changed(true);
+    w.set_tune_leaves_file(true);
     settle();
     frame(win, wd, h, &dir.join(format!("models-tuning-error-{t}.bmp")));
     lines.set_row_data(1, fine);
@@ -658,7 +671,8 @@ fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path
     frame(win, wd, h, &dir.join(format!("models-tuning-end-{t}.bmp")));
     win.dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 2000.0 });
     w.set_tuning("".into());
-    w.set_tune_changed(false);
+    w.set_tune_set(false);
+    w.set_tune_leaves_file(false);
     win.dispatch_event(WindowEvent::PointerExited);
     ui.hide().unwrap();
 }

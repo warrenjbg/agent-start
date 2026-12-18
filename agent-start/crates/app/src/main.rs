@@ -621,8 +621,10 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         w.set_ctxs(ModelRc::new(VecModel::from(ctxs)));
     }
     w.set_ctx_at(at as i32);
-    let lines: Vec<TuneLine> = c.tuning_lines().into_iter()
-        .map(|(label, value, wrong)| TuneLine { label: label.into(), value: value.into(), wrong: wrong.into() })
+    let lines: Vec<TuneLine> = c.tuning_lines().into_iter().zip(c.tuning_defaults())
+        .map(|((label, value, wrong), default)| TuneLine {
+            label: label.into(), value: value.into(), wrong: wrong.into(), fallback: default.into(),
+        })
         .collect();
     // another row's lines are new ones; the open row's keep their fields, and with them the typing
     if w.get_tuning() != c.tuning_row() || w.get_tune_lines().row_count() != lines.len() {
@@ -635,7 +637,8 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         }
     }
     w.set_tuning(c.tuning_row().into());
-    w.set_tune_changed(c.tuning_changed());
+    w.set_tune_set(c.tuning_set());
+    w.set_tune_leaves_file(c.tuning_leaves_file());
     let name = w.get_rows().iter().find(|r| r.id == v.asking).map(|r| r.name);
     w.set_asking_name(name.unwrap_or_else(|| "this model".into()));
     w.set_asking(v.asking.into());
@@ -745,6 +748,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     on!(on_tune_type, |m, i: i32, text: SharedString| m.type_tuning(i.max(0) as usize, &text));
     on!(on_tune_step, |m, i: i32, up: bool| m.step_tuning(i.max(0) as usize, up));
     on!(on_tune_reset, |m| m.reset_tuning());
+    on!(on_tune_defaults, |m| m.default_tuning());
     on!(on_open_folder, |m, id: SharedString| m.open_folder(&id));
     on!(on_star, |m, id: SharedString| m.toggle_favourite(&id));
     on!(on_keep, |m| m.keep());

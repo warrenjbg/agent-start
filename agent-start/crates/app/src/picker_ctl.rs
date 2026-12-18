@@ -17,6 +17,7 @@ use agent_start_core::llama_models::{self, LlamaLaunch};
 use agent_start_core::model_menu::{self, Controls};
 use agent_start_core::ntpath;
 use agent_start_core::pyjson::PyValue;
+use agent_start_core::strata_defaults::{Card, Table};
 use agent_start_core::strata_sampling::{self, Values};
 use agent_start_core::strata_tuning::{self, Tuning};
 use agent_start_system::launchers;
@@ -44,6 +45,8 @@ pub struct Sampling {
     pub now: Values,
     /// the ones its model takes (indices of strata_sampling::KEYS)
     pub keys: Vec<usize>,
+    /// what its Strata uses for the values nobody set (None: not known)
+    pub card: Option<Card>,
 }
 
 /// The launcher a row's choices are kept for: it, its run config's own context / vision, its own sampling values.
@@ -1196,7 +1199,16 @@ fn all_rows(cfg: &PyValue) -> (String, Vec<Row>) {
             Some((label, info, run))
         })
         .collect();
-    let rows = strata_rows(&json, rows, &launchers::real_folder);
+    // each install's table once: most launchers share one
+    let tables = std::cell::RefCell::new(std::collections::HashMap::<String, Option<Table>>::new());
+    let card = |info: &LauncherInfo, run: &PyValue| {
+        let mut tables = tables.borrow_mut();
+        let table = tables
+            .entry(ntpath::normcase(&info.strata_dir))
+            .or_insert_with(|| launchers::strata_defaults(&info.strata_dir));
+        table.as_ref()?.card(run)
+    };
+    let rows = strata_rows(&json, rows, &launchers::real_folder, &card);
     let folders = model_menu::strata_folders(cfg);
     let each = if folders.len() > 1 { 16 } else { 22 };
     let folders = folders.iter().map(|f| agent_start_core::ui_text::mid_path(f, each)).collect::<Vec<_>>().join(" · ");
@@ -1227,8 +1239,10 @@ fn same_program(a: &LauncherInfo, b: &LauncherInfo, real: &dyn Fn(&str) -> Strin
 
 /// Strata's rows from its launchers (label, launcher, run config). Launchers that differ only in their context are
 /// one row: the one in use, else the one with the largest context; its context choices include every one of theirs.
+/// `card`: the sampling defaults a launcher's Strata has for its run config.
 fn strata_rows(json: &serde_json::Value, read: Vec<(String, LauncherInfo, Option<PyValue>)>,
-               real: &dyn Fn(&str) -> String) -> Vec<Row> {
+               real: &dyn Fn(&str) -> String,
+               card: &dyn Fn(&LauncherInfo, &PyValue) -> Option<Card>) -> Vec<Row> {
     let twin = |i: usize, j: usize| {
         let (a, b) = (&read[i], &read[j]);
         same_program(&a.1, &b.1, real)
@@ -1245,7 +1259,8 @@ fn strata_rows(json: &serde_json::Value, read: Vec<(String, LauncherInfo, Option
             Some(PyValue::Str(a)) => a.as_str(),
             _ => "",
         };
-        Some(Sampling { file, now: strata_sampling::effective(&file, &choice), keys: strata_sampling::keys_for(arch) })
+        Some(Sampling { file, now: strata_sampling::effective(&file, &choice), keys: strata_sampling::keys_for(arch),
+                        card: card(&read[i].1, run) })
     };
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for i in 0..read.len() {
@@ -1311,6 +1326,29 @@ mod tests {
             .map(|(label, launch, current)| Row { label, current, pick: Pick::Llama { launch } })
             .collect();
         ("test".into(), rows)
+    }
+
+    fn no_card(_: &LauncherInfo, _: &PyValue) -> Option<Card> {
+        None
+    }
+
+    /// Each row's defaults come from its own launcher's Strata, for its own run config.
+    #[test]
+    fn a_row_has_its_own_stratas_defaults() {
+        let text = include_str!("../../../../tests/fixtures/strata_defaults/http_api_0.1.83.txt");
+        let table = agent_start_core::strata_defaults::parse(text).unwrap();
+        let read = [("a", r"C:\New", "on"), ("b", r"C:\New", "off"), ("c", r"C:\Old", "on")].map(|(n, dir, thinking)| {
+            let mut info = found_info(r"C:\S", &format!("run-{n}.bat"));
+            (info.strata_dir, info.config_path) = (dir.into(), Some(format!(r"C:\S\{n}.json")));
+            let run = format!(r#"{{"args": ["--pack", "{n}", "--max-context", "8192"], "thinking": "{thinking}"}}"#);
+            (n.to_string(), info, loads(&run).ok())
+        });
+        let card = |i: &LauncherInfo, run: &PyValue| if i.strata_dir == r"C:\New" { table.card(run) } else { None };
+        let rows = strata_rows(&serde_json::json!({}), read.to_vec(), &str::to_string, &card);
+        let temperature = shelf_rows(&rows).iter()
+            .map(|r| r.sampling.as_ref().unwrap().card.map(|c| c.shown(&Values::default())[0]))
+            .collect::<Vec<_>>();
+        assert_eq!(temperature, [Some(Some(1.0)), Some(Some(0.7)), None]);
     }
 
     const BEXE: &str = r"D:\B\bin\basalt.exe";
@@ -1704,7 +1742,7 @@ mod tests {
             let run = loads(&format!(r#"{{"args": ["--pack", "P", "--max-context", "{ctx}"], "log": "{bat}"{more}}}"#));
             (format!("qwen-q4  ·  {bat}{tick}"), info, run.ok())
         }).collect();
-        strata_rows(&json, read, &str::to_string)
+        strata_rows(&json, read, &str::to_string, &no_card)
     }
 
     /// Strata's own installer and Strata itself each wrote a launcher for one run config, one through
@@ -1729,7 +1767,7 @@ mod tests {
                 (format!("q4{tick}"), info(bat, dir), run)
             }).collect();
             let real = |p: &str| p.replace(r"\current", &format!(r"\{leads_to}"));
-            ("t".to_string(), strata_rows(&c.to_serde(), read, &real))
+            ("t".to_string(), strata_rows(&c.to_serde(), read, &real, &no_card))
         };
         let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
         model_menu::apply_strata(&mut cfg, &info(own, "0.1.83"), None);
@@ -1798,7 +1836,7 @@ mod tests {
             let on = |bat: &str| cur.ends_with(&format!(r"\{bat}"));
             let list = [("run-a-512k.bat", "a", 524_288), ("run-a.bat", "a", 1_048_576), ("run-b.bat", "b", 65_536)];
             let read = list.iter().map(|(b, n, ctx)| run(b, n, *ctx, on(b))).collect();
-            ("t".to_string(), strata_rows(&json, read, &str::to_string))
+            ("t".to_string(), strata_rows(&json, read, &str::to_string, &no_card))
         };
         let (big, small, b) = (r"c:\s\run-a.bat", r"c:\s\run-a-512k.bat", r"c:\s\run-b.bat");
         let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
@@ -1833,7 +1871,7 @@ mod tests {
         let rows_of = |c: &PyValue| {
             let run = loads(r#"{"args": ["--vision"], "vision": {"a": 1}}"#).ok();
             ("t".to_string(), strata_rows(&c.to_serde(), vec![("v  ·  run-v.bat".into(), info.clone(), run)],
-                                           &str::to_string))
+                                           &str::to_string, &no_card))
         };
         let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
         let s = shelf_rows(&rows_of(&cfg).1);

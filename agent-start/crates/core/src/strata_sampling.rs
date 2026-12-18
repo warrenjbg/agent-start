@@ -62,7 +62,7 @@ pub type Values = [Option<f64>; COUNT];
 pub type Choice = [Option<Option<f64>>; COUNT];
 
 /// Strata starts with this value.
-fn valid(k: &Key, v: f64) -> bool {
+pub(crate) fn valid(k: &Key, v: f64) -> bool {
     v.is_finite()
         && if k.above { v > k.min } else { v >= k.min }
         && (!k.hard_max || v <= k.max)
@@ -192,7 +192,7 @@ pub fn parse(i: usize, typed: &str) -> Result<Option<f64>, String> {
     })
 }
 
-/// One step up or down from `now`, inside what can be set.
+/// One step up or down from `now` (nothing set: the model's default, when it is known), inside what can be set.
 pub fn step(i: usize, now: Option<f64>, up: bool) -> Option<f64> {
     let k = &KEYS[i];
     let least = if k.above { k.step } else { k.min };

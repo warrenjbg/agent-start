@@ -164,8 +164,10 @@ difference keeps them apart (a folder named through a link, as `terminal\current
 The second line names the sampling values that are set ("repetition penalty 1.07", two at
 most, then "3 more"). A row that can choose its context (Strata, llama.cpp) has a "Context 512K" menu on the strip's
 second line. The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
-Tuning (Strata) unfolds the sampling values in the row: a name, a field ("Default" when empty) and − / + per line, a
-wrong value said in red under its line, Reset last. It stays open when the pointer leaves, and its values wait for Use
+Tuning (Strata) unfolds the sampling values in the row: a name, a field and − / + per line, a wrong value said in red
+under its line, the Resets last. An empty field shows the model's own default in `muted`, read from the launcher's
+Strata (core `strata_defaults`), or "Default" when it is not known; a set one has a reset icon left of it. "Reset all
+to defaults" shows while a value is set, "Reset to the launcher's values" while the file has others than are shown. It stays open when the pointer leaves, and its values wait for Use
 or Restart like the context. A context picked and not used yet shows beside the name as "256K → 512K context".
 
 **History.** The range (7 days / 30 days / All) as a segmented control at the top; three totals in a row (Tokens out,

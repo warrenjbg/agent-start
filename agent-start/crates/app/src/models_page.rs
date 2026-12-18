@@ -324,7 +324,7 @@ mod tests {
         // a sampling value alone asks for the same button, until it is the one in place
         let mut set = Values::default();
         set[4] = Some(1.07);
-        sh[0].sampling = Some(crate::picker_ctl::Sampling { file: set, now: set, keys: vec![4] });
+        sh[0].sampling = Some(crate::picker_ctl::Sampling { file: set, now: set, keys: vec![4], card: None });
         let word = |v: Option<f64>| {
             let mut w = Values::default();
             w[4] = v;

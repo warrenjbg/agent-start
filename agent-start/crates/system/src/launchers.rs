@@ -10,6 +10,7 @@ use agent_start_core::llama_models::{self, Model};
 use agent_start_core::model_menu;
 use agent_start_core::ntpath;
 use agent_start_core::pyjson::PyValue;
+use agent_start_core::strata_defaults;
 use agent_start_core::strata_tuning::{self, Tuning};
 
 /// The real PC behind launcher_bat's questions.
@@ -170,6 +171,19 @@ pub fn run_config(path: &str) -> Option<PyValue> {
         return None;
     }
     strata_tuning::parse_run_config(&std::fs::read(path).ok()?)
+}
+
+/// The sampling defaults a Strata install gives its models, from its server's own code (read as text, never run).
+/// None: not a local folder, not there, too large, or written in a way core::strata_defaults does not know.
+pub fn strata_defaults(strata_dir: &str) -> Option<strata_defaults::Table> {
+    const MAX_BYTES: u64 = 2 << 20; // 57 KB in 0.1.83
+    if !launcher_bat::is_local_fixed_path(strata_dir, &RealFs) {
+        return None;
+    }
+    let path = Path::new(strata_dir).join("serve").join("server_parts").join("http_api.py");
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MAX_BYTES { None } else { strata_defaults::parse(&text) }
 }
 
 /// The size on disk of the model a Strata run config starts: its pack folder and .gguf files, each once. None when

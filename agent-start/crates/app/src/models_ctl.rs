@@ -463,6 +463,24 @@ impl ModelsCtl {
             .collect()
     }
 
+    /// What the model uses on each of Tuning's lines while nothing is set there ("": not known).
+    pub fn tuning_defaults(&self) -> Vec<String> {
+        let Some((_, s, v)) = self.tuned() else { return Vec::new() };
+        let known = s.card.map(|c| c.shown(&v)).unwrap_or_default();
+        s.keys.iter().map(|i| strata_sampling::text(known[*i])).collect()
+    }
+
+    /// Some line of Tuning has a value (one that is wrong counts): "Reset all to defaults" does something.
+    pub fn tuning_set(&self) -> bool {
+        !self.tuning_wrong.is_empty() || self.tuned().is_some_and(|(_, s, v)| s.keys.iter().any(|i| v[*i].is_some()))
+    }
+
+    /// The launcher's file has values of its own, and Tuning shows something else: going back to them is not the
+    /// same as going back to the defaults.
+    pub fn tuning_leaves_file(&self) -> bool {
+        self.tuning_changed() && self.tuned().is_some_and(|(_, s, _)| s.keys.iter().any(|i| s.file[*i].is_some()))
+    }
+
     /// What is wrong with a value typed for this row (None: every value shown is one it can start with).
     pub fn tuning_error(&self, id: &str) -> Option<&str> {
         self.tuning_wrong.values().next().filter(|_| self.tuning_row == id).map(|(_, e)| e.as_str())
@@ -493,7 +511,8 @@ impl ModelsCtl {
     pub fn step_tuning(&mut self, line: usize, up: bool) {
         let Some((_, s, mut v)) = self.tuned() else { return };
         let Some(i) = s.keys.get(line).copied() else { return };
-        v[i] = strata_sampling::step(i, v[i], up);
+        let default = s.card.and_then(|c| c.shown(&v)[i]);
+        v[i] = strata_sampling::step(i, v[i].or(default), up);
         self.tuning_wrong.remove(&line);
         self.set_words(v);
     }
@@ -503,6 +522,17 @@ impl ModelsCtl {
         if let Some(file) = self.tuned().map(|(_, s, _)| s.file) {
             self.tuning_wrong.clear();
             self.set_words(file);
+        }
+    }
+
+    /// Every line back to the model's own default, whatever the launcher's file says.
+    pub fn default_tuning(&mut self) {
+        if let Some(v) = self.tuned().map(|(_, s, mut v)| {
+            s.keys.iter().for_each(|i| v[*i] = None);
+            v
+        }) {
+            self.tuning_wrong.clear();
+            self.set_words(v);
         }
     }
 
@@ -1175,7 +1205,7 @@ mod tests {
                 id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true,
                 size_of: None, missing: false, left: true, drive: String::new(), folded: vec![folded.into()],
                 note: String::new(), ctx: Vec::new(), ctx_now: None,
-                sampling: Some(Sampling { file, now, keys: vec![0, 4] }) }
+                sampling: Some(Sampling { file, now, keys: vec![0, 4], card: None }) }
         };
         m.shelves.insert("strata", (vec![row("a", "b", Some(1.07))], true));
         assert!(m.tuning_lines().is_empty() && !m.tuning_changed(), "none open");
@@ -1221,6 +1251,52 @@ mod tests {
         assert!(m.word_picks().is_empty(), "what is set already is no change");
         m.toggle_tuning("b");
         assert!(m.tuning_row().is_empty());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn tuning_shows_the_models_defaults_and_goes_back_to_them() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-word-defaults-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let text = include_str!("../../../../tests/fixtures/strata_defaults/http_api_0.1.83.txt");
+        let run = agent_start_core::pyjson::loads(r#"{"arch": "ling32"}"#).unwrap();
+        let card = agent_start_core::strata_defaults::parse(text).unwrap().card(&run);
+        assert!(card.is_some());
+        let mut file = Values::default();
+        file[4] = Some(1.07);
+        let row = |id: &str, file: Values, card| ShelfRow {
+            id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true,
+            size_of: None, missing: false, left: true, drive: String::new(), folded: Vec::new(),
+            note: String::new(), ctx: Vec::new(), ctx_now: None,
+            sampling: Some(Sampling { file, now: file, keys: vec![0, 4, 8], card }) };
+        let mut m = ModelsCtl::new("", "", &tmp);
+        let rows = vec![row("a", file, card), row("b", Values::default(), None), row("c", Values::default(), card)];
+        m.shelves.insert("strata", (rows, true));
+        assert!(m.tuning_defaults().is_empty() && !m.tuning_set(), "none open");
+        m.toggle_tuning("a");
+        assert_eq!(m.tuning_defaults(), ["0.6", "1", ""]);
+        assert!(m.tuning_set() && !m.tuning_leaves_file(), "as the file has it");
+        // the first step starts from the model's own default, not from the usual one
+        m.step_tuning(0, true);
+        assert_eq!(m.word_picks()["a"][0], Some(0.7));
+        // one line back (its button types nothing), then all: the file's own value goes too
+        m.type_tuning(0, "");
+        assert!(m.word_picks().is_empty());
+        m.type_tuning(0, "x");
+        m.default_tuning();
+        assert!(m.tuning_error("a").is_none() && m.word_picks()["a"] == Values::default() && !m.tuning_set());
+        assert!(m.tuning_leaves_file(), "the launcher's own values are one click away");
+        m.reset_tuning();
+        assert!(m.word_picks().is_empty() && !m.tuning_leaves_file());
+        // defaults that are not known: said by no number, and the first step starts where it did
+        m.toggle_tuning("b");
+        assert_eq!(m.tuning_defaults(), ["", "", ""]);
+        m.step_tuning(0, true);
+        assert_eq!(m.word_picks()["b"][0], Some(1.1));
+        // a file without values: its values are the defaults, one Reset is enough
+        m.toggle_tuning("c");
+        m.step_tuning(0, false);
+        assert!(m.word_picks()["c"][0] == Some(0.5) && m.tuning_set() && !m.tuning_leaves_file());
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
