@@ -6,14 +6,20 @@
 //! and its base Python, and the --config file are each owned by this user / Administrators / SYSTEM /
 //! TrustedInstaller and writable by nobody else (core::strata_trust::judge).
 //!
+//! Strata's own installer uses another layout, in a folder the walk never enters (AppData): `%LOCALAPPDATA%\Strata`
+//! holds the launchers in `install\` and each version's server in `terminal\<version>\`. That one folder is looked at
+//! directly ([`managed_install`]); a launcher there must run a server right below its own `terminal\`, and on top of
+//! the checks above [`split_layout_paths`] has the folders that tie the two together checked too. The one link allowed
+//! is the interpreter's folder right below `terminal\` (`current`), straight to a version beside it.
+//!
 //! Nothing found here was picked by the user: whoever adopts a found launcher asks the user first and calls
 //! [`vet_launcher`] again right before (the files may have changed since the search).
 //!
 //! Cost and safety: only directory listings are used to walk; the only files read are candidate run-*.bat files (and
-//! their --config .json, through launcher_bat) in folders that already hold serve\server.py, and a venv's
-//! pyvenv.cfg. Links, junctions, hidden / system / cloud-only folders and the skip list are never entered; roots
-//! must be on a local fixed drive; the walk is bounded by depth, a time budget and a stop flag, and runs on a thread
-//! of its own so one blocking call cannot hold the caller past the budget.
+//! their --config .json, through launcher_bat) in folders that already hold serve\server.py, a venv's pyvenv.cfg, and
+//! the launchers of the managed install. Links, junctions, hidden / system / cloud-only folders and the skip list are
+//! never entered; roots must be on a local fixed drive; the walk is bounded by depth, a time budget and a stop flag,
+//! and runs on a thread of its own so one blocking call cannot hold the caller past the budget.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -28,6 +34,10 @@ use agent_start_core::strata_trust;
 
 use crate::launchers::RealFs;
 use crate::llama_finder::{default_roots, local_root};
+
+/// The managed install's folder of launchers, and the one that holds a folder per Strata version.
+const MANAGED_LAUNCHERS: &str = "install";
+const MANAGED_VERSIONS: &str = "terminal";
 
 /// strata_finder.SKIP_NAMES
 pub const SKIP_NAMES: [&str; 15] = [
@@ -48,6 +58,7 @@ const CLOUD_ONLY: u32 = 0x1000 | 0x40000 | 0x400000;
 /// A Strata install the search found by itself (never picked by the user).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
+    /// the folder of the install (a managed one: the folder that holds install\ and terminal\)
     pub strata_dir: String,
     /// usable run-*.bat paths, by name
     pub launchers: Vec<String>,
@@ -110,6 +121,7 @@ mod sec {
     }
 
     /// (owner SID, the permission list; None = a NULL DACL) of a file or folder; Err when it cannot be read.
+    /// Of a link, Windows gives the link's own (a test holds it to that), never those of what it points to.
     pub fn security(path: &str) -> Result<(String, Option<Vec<Ace>>), String> {
         let w: Vec<u16> = path.encode_utf16().chain([0]).collect();
         let mut owner = PSID::default();
@@ -194,7 +206,8 @@ mod sec {
 }
 
 /// strata_finder.trust_problem: why the file or folder `path` must not be trusted for a found install, or None.
-/// Only for local fixed-drive paths; an unreadable owner or permission list is a problem.
+/// Only for local fixed-drive paths; an unreadable owner or permission list is a problem. Of a link, only
+/// the link itself is judged, not what it points to.
 pub fn trust_problem(path: &str) -> Option<String> {
     if launcher_bat::unsafe_path_reason(path, &RealFs).is_some() {
         return Some(format!("not a local path: {path}"));
@@ -213,6 +226,15 @@ pub fn trust_problem(path: &str) -> Option<String> {
 
 fn plain_file(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && attrs(&m) & (REPARSE | CLOUD_ONLY) == 0)
+}
+
+/// A real folder at `path`: no link / junction / reparse point, not cloud-only.
+fn plain_folder(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir() && attrs(&m) & (REPARSE | CLOUD_ONLY) == 0)
+}
+
+fn same_path(a: &str, b: &str) -> bool {
+    ntpath::normcase(&ntpath::normpath(a)) == ntpath::normcase(&ntpath::normpath(b))
 }
 
 fn attrs(m: &fs::Metadata) -> u32 {
@@ -265,6 +287,112 @@ pub fn python_install_problem(exe: &str) -> Option<String> {
     Some(format!("the interpreter does not look like a Python install (no pyvenv.cfg, no python3*.dll): {exe}"))
 }
 
+/// The folders from `path`'s own up to (not including) `top`, nearest first; None when `path` is not below `top`.
+fn folders_below(path: &str, top: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut at = ntpath::dirname(&ntpath::normpath(path));
+    while !same_path(&at, top) {
+        let up = ntpath::dirname(&at);
+        if up == at {
+            return None; // the drive's root
+        }
+        out.push(std::mem::replace(&mut at, up));
+    }
+    Some(out)
+}
+
+/// What a launcher outside its server's folder needs on top: it must have the shape of the managed install (else
+/// Err), and these paths checked. Used by the search and by the check right before a launcher is adopted.
+///
+/// The shape: `<home>\install\<launcher>`, `<home>\terminal\<version>\serve\server.py`, and the interpreter in a
+/// folder right below `terminal\`: a version, or a link (`current`) straight to one. Everything else is a plain file or
+/// folder. The paths: the folders that tie these together, the link and the folders and file behind it, and what
+/// python.exe loads from beside it (its DLLs, Lib\, Lib\site-packages, DLLs\: a full Python, no venv).
+fn split_layout_paths(info: &LauncherInfo, exe: &str) -> Result<Vec<String>, String> {
+    let launchers = ntpath::dirname(&ntpath::normpath(&info.bat_path));
+    let home = ntpath::dirname(&launchers);
+    let versions = ntpath::join(&home, MANAGED_VERSIONS);
+    let version = ntpath::normpath(&info.strata_dir);
+    let serve = ntpath::join(&version, "serve");
+    if !same_path(&ntpath::dirname(&version), &versions) {
+        return Err(format!("its server is not part of the same Strata install: {version}"));
+    }
+    if let Some(p) = [&home, &launchers, &versions, &version, &serve].into_iter().find(|p| !plain_folder(p)) {
+        return Err(format!("a link or not a plain folder: {p}"));
+    }
+    let server = ntpath::join(&serve, "server.py");
+    let exe = ntpath::normpath(exe);
+    let files = [Some(&info.bat_path), info.config_path.as_ref(), Some(&server), Some(&exe)];
+    if let Some(p) = files.into_iter().flatten().find(|p| !plain_file(p)) {
+        return Err(format!("a link or not a plain file: {p}"));
+    }
+    let Some(mut folders) = folders_below(&exe, &versions) else {
+        return Err(format!("the interpreter is not part of this Strata install: {exe}"));
+    };
+    let mut paths = vec![home, launchers, versions.clone()];
+    let Some(top) = folders.pop() else {
+        return Err(format!("the interpreter is not in a version's folder: {exe}"));
+    };
+    if let Some(p) = folders.iter().find(|p| !plain_folder(p)) {
+        return Err(format!("a link or not a plain folder: {p}"));
+    }
+    if !plain_folder(&top) {
+        let target = linked_version(&top, &versions)?;
+        for p in folders.iter().chain([&exe]) {
+            paths.push(format!("{target}{}", &p[top.len()..])); // each is spelled from `top` on (folders_below)
+        }
+        paths.push(target);
+    }
+    paths.push(top);
+    paths.extend(folders);
+    let here = ntpath::dirname(&exe);
+    let lib = ntpath::join(&here, "Lib");
+    for dir in [ntpath::join(&lib, "site-packages"), lib, ntpath::join(&here, "DLLs")] {
+        if fs::symlink_metadata(&dir).is_err() {
+            continue;
+        }
+        if !plain_folder(&dir) {
+            return Err(format!("a link or not a plain folder: {dir}"));
+        }
+        paths.push(dir);
+    }
+    let beside = fs::read_dir(&here).map_err(|_| format!("the interpreter's folder could not be read: {exe}"))?;
+    for e in beside {
+        let e = e.map_err(|_| format!("the interpreter's folder could not be read: {exe}"))?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.to_lowercase().ends_with(".dll") {
+            let dll = ntpath::join(&here, &name);
+            if !plain_file(&dll) {
+                return Err(format!("a link or not a plain file: {dll}"));
+            }
+            paths.push(dll);
+        }
+    }
+    Ok(paths)
+}
+
+/// The version folder the link `link` (terminal\current) names: a plain folder right below `versions`, in one step
+/// (a link in between could be pointed elsewhere by whoever owns it).
+fn linked_version(link: &str, versions: &str) -> Result<String, String> {
+    let target = fs::read_link(link).map_err(|_| format!("the link could not be read: {link}"))?;
+    let target = target.to_string_lossy().into_owned();
+    let target = ntpath::normpath(target.strip_prefix(r"\\?\").unwrap_or(&target));
+    let parent = ntpath::dirname(&target);
+    // the link may name the folder in full where `versions` has a short 8.3 name. The link's own text is never
+    // resolved: that would also follow a link inside it
+    let beside = same_path(&parent, versions) || real_path(versions).is_some_and(|v| same_path(&parent, &v));
+    if !beside || !plain_folder(&target) {
+        return Err(format!("a link leads the interpreter out of this Strata install: {link}"));
+    }
+    Ok(target)
+}
+
+/// `path` with every link followed, without the \\?\ prefix.
+fn real_path(path: &str) -> Option<String> {
+    let real = fs::canonicalize(path).ok()?.to_string_lossy().into_owned();
+    Some(real.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(real))
+}
+
 /// strata_finder.launcher_trust_problem: `trust` for everything a found launcher would run or read. The first
 /// problem, or None.
 pub fn launcher_trust_problem(info: &LauncherInfo, trust: &TrustFn) -> Option<String> {
@@ -304,6 +432,12 @@ pub fn launcher_trust_problem(info: &LauncherInfo, trust: &TrustFn) -> Option<St
     }
     if let Some(c) = &info.config_path {
         paths.push(c.clone());
+    }
+    if !same_path(&ntpath::dirname(&info.bat_path), &info.strata_dir) {
+        match split_layout_paths(info, exe) {
+            Ok(more) => paths.extend(more),
+            Err(why) => return Some(why),
+        }
     }
     paths.iter().find_map(|p| trust(p))
 }
@@ -351,6 +485,8 @@ pub fn vet_launcher(path: &str) -> Result<LauncherInfo, String> {
 pub struct Search {
     /// None: default_roots() (Downloads, Desktop, Documents, home, every fixed drive root), read on the walker.
     pub roots: Option<Vec<String>>,
+    /// The folder Strata's own installer uses, looked at directly (None: not looked for).
+    pub managed: Option<String>,
     pub budget: Duration,
     pub max_depth: usize,
     pub trust: Arc<TrustFn>,
@@ -361,6 +497,7 @@ impl Search {
     pub fn whole_pc() -> Self {
         Self {
             roots: None,
+            managed: managed_home(),
             budget: Duration::from_secs_f64(DEFAULT_BUDGET_S),
             max_depth: DEFAULT_MAX_DEPTH,
             trust: Arc::new(trust_problem),
@@ -368,10 +505,19 @@ impl Search {
     }
 }
 
+/// %LOCALAPPDATA%\Strata, where Strata's own installer puts everything.
+fn managed_home() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let local = crate::llama_finder::known_folder(&windows::Win32::UI::Shell::FOLDERID_LocalAppData)?;
+        Some(ntpath::join(&local, "Strata"))
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 fn key_of(path: &str) -> String {
-    let real = fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.into());
-    let real = real.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(real);
-    ntpath::normcase(&ntpath::normpath(&real))
+    ntpath::normcase(&ntpath::normpath(&real_path(path).unwrap_or_else(|| path.into())))
 }
 
 /// find_strata: installs under the roots, newest launcher first. Never fails; returns what was found within the
@@ -385,6 +531,12 @@ pub fn find_strata(search: &Search, stop: &Arc<AtomicBool>) -> Vec<Found> {
         std::thread::Builder::new().name("strata-finder".into()).spawn(move || {
             let out_of_time =
                 || Instant::now() >= deadline || abort.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst);
+            if let Some(f) = s.managed.as_deref().and_then(|m| managed_install(m, s.trust.as_ref(), &out_of_time)) {
+                let mut r = results.lock().unwrap();
+                if !abort.load(Ordering::SeqCst) {
+                    r.push((key_of(&f.strata_dir), f));
+                }
+            }
             let roots = s.roots.clone().unwrap_or_else(default_roots);
             walk(&roots, &s, &results, &abort, &out_of_time);
         })
@@ -401,6 +553,41 @@ pub fn find_strata(search: &Search, stop: &Arc<AtomicBool>) -> Vec<Found> {
         b.newest_mtime.total_cmp(&a.newest_mtime).then_with(|| a.strata_dir.to_lowercase().cmp(&b.strata_dir.to_lowercase()))
     });
     found
+}
+
+/// The install Strata's own installer made in `home`: its usable launchers (install\run-*.bat), or None. Only these
+/// two fixed folders are looked at, none of them through a link.
+fn managed_install(home: &str, trust: &TrustFn, out_of_time: &dyn Fn() -> bool) -> Option<Found> {
+    let home = ntpath::normpath(home);
+    let (launchers, versions) = (ntpath::join(&home, MANAGED_LAUNCHERS), ntpath::join(&home, MANAGED_VERSIONS));
+    if out_of_time() || !local_root(&home) || ![&home, &launchers, &versions].into_iter().all(|d| plain_folder(d)) {
+        return None;
+    }
+    let mut bats: Vec<String> = Vec::new();
+    for e in fs::read_dir(&launchers).ok()?.flatten() {
+        if out_of_time() {
+            return None;
+        }
+        let low = e.file_name().to_string_lossy().to_lowercase();
+        let path = e.path().to_string_lossy().into_owned();
+        if low.starts_with("run-") && low.ends_with(".bat") && plain_file(&path) {
+            bats.push(path);
+        }
+    }
+    bats.sort_by_key(|b| b.to_lowercase());
+    let mut usable = Vec::new();
+    for bat in bats {
+        if out_of_time() {
+            break;
+        }
+        // a server in install\ itself would count as the other layout there, which has no shape check
+        let here = |info: &LauncherInfo| !same_path(&info.strata_dir, &launchers);
+        if parse_safe(&bat).is_ok_and(|info| here(&info) && launcher_trust_problem(&info, trust).is_none()) {
+            usable.push(bat);
+        }
+    }
+    let newest_mtime = usable.iter().map(|p| mtime(p)).fold(0.0, f64::max);
+    (!usable.is_empty()).then_some(Found { strata_dir: home, launchers: usable, newest_mtime })
 }
 
 fn walk(roots: &[String], s: &Search, results: &Mutex<Vec<(String, Found)>>, abort: &AtomicBool,

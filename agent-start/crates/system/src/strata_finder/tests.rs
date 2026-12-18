@@ -57,7 +57,8 @@ fn make_strata(parent: &Path, name: &str, models: &[&str], home: &Path) -> PathB
 }
 
 fn search(root: &Path, trust: Arc<TrustFn>) -> Search {
-    Search { roots: Some(vec![s(root)]), budget: Duration::from_secs(10), max_depth: DEFAULT_MAX_DEPTH, trust }
+    Search { roots: Some(vec![s(root)]), managed: None, budget: Duration::from_secs(10), max_depth: DEFAULT_MAX_DEPTH,
+             trust }
 }
 
 fn found_dirs(f: &[Found]) -> Vec<String> {
@@ -276,4 +277,226 @@ fn a_linked_pyvenv_cfg_is_refused() {
     fs::write(sdir.join(".venv").join("Scripts").join("python314.dll"), "").unwrap();
     let py = s(&sdir.join(".venv").join("Scripts").join("python.exe"));
     assert!(python_install_problem(&py).is_some_and(|w| w.contains("is a link")), "{:?}", python_install_problem(&py));
+}
+
+// ---------------------------------------------------------------- the layout of Strata's own installer
+/// <home>\install\run-*.bat + its config, <home>\terminal\0.1.83\{serve, python} and, as the installer does it,
+/// terminal\current: a junction to the version, through which the launcher names python.exe.
+#[cfg(windows)]
+fn make_managed(parent: &Path) -> PathBuf {
+    let home = parent.join("Strata");
+    let version = home.join("terminal").join("0.1.83");
+    fs::create_dir_all(home.join("install")).unwrap();
+    fs::create_dir_all(version.join("serve")).unwrap();
+    fs::create_dir_all(version.join("python").join("Lib").join("site-packages")).unwrap();
+    fs::create_dir_all(version.join("python").join("DLLs")).unwrap();
+    fs::write(version.join("serve").join("server.py"), "").unwrap();
+    fs::write(version.join("python").join("python.exe"), "").unwrap();
+    fs::write(version.join("python").join("python312.dll"), "").unwrap();
+    junction(&home.join("terminal").join("current"), &version);
+    fs::write(home.join("install").join("strata-a.json"), "{\"model_name\": \"model-a\"}").unwrap();
+    fs::write(home.join("install").join("run-a.bat"), managed_bat(&home, &version)).unwrap();
+    home
+}
+
+/// The launcher text Strata 0.1.83 writes.
+#[cfg(windows)]
+fn managed_bat(home: &Path, version: &Path) -> String {
+    let (h, v) = (s(home), s(version));
+    format!("@echo off\r\ntitle Strata a\r\ncd /d \"{v}\"\r\n\"{h}\\terminal\\current\\python\\python.exe\" \
+             \"{v}\\serve\\server.py\" \"--engine\" \"strata\" \"--config\" \"{h}\\install\\strata-a.json\" \"--port\" \
+             \"8080\" \"--open\"\r\nif errorlevel 1 pause\r\n")
+}
+
+#[cfg(windows)]
+fn managed_search(home: &Path, trust: Arc<TrustFn>) -> Vec<Found> {
+    let s = Search { roots: Some(Vec::new()), managed: Some(s(home)), ..search(home, trust) };
+    find_strata(&s, &Arc::new(AtomicBool::new(false)))
+}
+
+/// With the real owner / permission check, as the app runs it.
+#[cfg(windows)]
+#[test]
+fn the_installers_own_layout_is_found() {
+    let t = tmp("managed");
+    let home = make_managed(&t.0);
+    let found = managed_search(&home, Arc::new(trust_problem));
+    assert_eq!(found_dirs(&found), vec![k(&home)]);
+    assert_eq!(found[0].launchers.iter().map(|p| ntpath::normcase(p)).collect::<Vec<_>>(),
+               vec![k(&home.join("install").join("run-a.bat"))]);
+    let info = vet_launcher(&best_launcher(&found[0])).expect("vetted again before it is adopted");
+    assert_eq!(ntpath::normcase(&info.strata_dir), k(&home.join("terminal").join("0.1.83")));
+    // only the folder named is looked at: the walk itself still finds nothing in this layout
+    let walked = find_strata(&search(&t.0, trusting()), &Arc::new(AtomicBool::new(false)));
+    assert!(walked.is_empty(), "{walked:?}");
+    assert!(Search::whole_pc().managed.is_some_and(|m| m.to_lowercase().ends_with(r"\appdata\local\strata")));
+}
+
+/// Another account's plant at any point of the layout, each also refused by the check right before adoption.
+#[cfg(windows)]
+#[test]
+fn another_accounts_plant_in_the_installers_layout_is_refused() {
+    let parts = ["", "install", r"install\run-a.bat", r"install\strata-a.json", "terminal", r"terminal\current",
+                 r"terminal\current\python", r"terminal\current\python\python.exe", r"terminal\current\python\Lib",
+                 r"terminal\current\python\Lib\site-packages", r"terminal\current\python\DLLs",
+                 r"terminal\current\python\python312.dll",
+                 r"terminal\0.1.83", r"terminal\0.1.83\serve", r"terminal\0.1.83\serve\server.py",
+                 r"terminal\0.1.83\python", r"terminal\0.1.83\python\python.exe"];
+    let t = tmp("managed-plant");
+    let home = make_managed(&t.0);
+    // the real folders behind the link are named as Windows spells them (a temp folder may have a short 8.3 name)
+    let real_home = PathBuf::from(real_path(&s(&home)).unwrap());
+    for part in parts {
+        let at = |h: &Path| k(&if part.is_empty() { h.to_path_buf() } else { h.join(part) });
+        let targets = [at(&home), at(&real_home)];
+        let trust: Arc<TrustFn> = Arc::new(move |p: &str| {
+            targets.contains(&ntpath::normcase(&ntpath::normpath(p))).then(|| "planted".to_string())
+        });
+        assert!(managed_search(&home, trust.clone()).is_empty(), "{part:?}");
+        let bat = s(&home.join("install").join("run-a.bat"));
+        assert!(vet_launcher_with(&bat, trust.as_ref()).is_err_and(|e| e.contains("planted")), "{part:?}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn links_and_servers_outside_the_installers_folder_are_refused() {
+    let t = tmp("managed-links");
+    let outside = make_managed(&t.0.join("outside"));
+    let none = |home: &Path, why: &str| {
+        let found = managed_search(home, trusting());
+        assert!(found.is_empty(), "{why}: {found:?}");
+    };
+    // terminal\current leads to another folder's Python
+    let a = make_managed(&t.0.join("a"));
+    fs::remove_dir(a.join("terminal").join("current")).unwrap();
+    junction(&a.join("terminal").join("current"), &outside.join("terminal").join("0.1.83"));
+    none(&a, "the interpreter behind the link is elsewhere");
+    let err = vet_launcher_with(&s(&a.join("install").join("run-a.bat")), trusting().as_ref()).unwrap_err();
+    assert!(err.contains("out of this Strata install"), "{err}");
+    // the launcher runs another folder's server
+    let b = make_managed(&t.0.join("b"));
+    fs::write(b.join("install").join("run-a.bat"), managed_bat(&b, &outside.join("terminal").join("0.1.83"))).unwrap();
+    none(&b, "another install's server");
+    let theirs = managed_bat(&outside, &outside.join("terminal").join("0.1.83"));
+    fs::write(b.join("install").join("run-a.bat"), theirs).unwrap();
+    none(&b, "another install's server, Python and config");
+    // install\, the version or the whole folder is a link, though it leads to the very files that belong there
+    let moved_behind_link = |at: PathBuf, to: PathBuf| {
+        fs::rename(&at, &to).unwrap();
+        junction(&at, &to);
+    };
+    let c = make_managed(&t.0.join("c"));
+    moved_behind_link(c.join("install"), c.join("real-install"));
+    none(&c, "install is a link");
+    let d = make_managed(&t.0.join("d"));
+    moved_behind_link(d.join("terminal").join("0.1.83"), d.join("terminal").join("real"));
+    none(&d, "the version is a link");
+    let e = make_managed(&t.0.join("e"));
+    moved_behind_link(e.clone(), t.0.join("e").join("real"));
+    none(&e, "the whole folder is a link");
+    none(&t.0.join("nowhere"), "not there");
+    // a folder Python loads from, or one on the way to python.exe, is a link
+    for (i, part) in ["python", r"python\Lib", r"python\Lib\site-packages", r"python\DLLs"].iter().enumerate() {
+        let f = make_managed(&t.0.join(format!("f{i}")));
+        moved_behind_link(f.join("terminal").join("0.1.83").join(part), f.join("moved"));
+        none(&f, part);
+    }
+    // the server is in install\ itself, its serve\ a link
+    let h = make_managed(&t.0.join("h"));
+    junction(&h.join("install").join("serve"), &h.join("terminal").join("0.1.83").join("serve"));
+    fs::write(h.join("install").join("run-a.bat"), managed_bat(&h, &h.join("install"))).unwrap();
+    none(&h, "a server in install");
+    // terminal\current reaches the version through another link
+    let g = make_managed(&t.0.join("g"));
+    fs::remove_dir(g.join("terminal").join("current")).unwrap();
+    junction(&g.join("terminal").join("mid"), &g.join("terminal").join("0.1.83"));
+    junction(&g.join("terminal").join("current"), &g.join("terminal").join("mid"));
+    none(&g, "a link to a link");
+    // ... or through a link above it, which leads to this very terminal\
+    let i = make_managed(&t.0.join("i"));
+    let (versions, link) = (i.join("terminal"), i.join("terminal").join("current"));
+    fs::remove_dir(&link).unwrap();
+    junction(&t.0.join("i").join("mid"), &versions);
+    junction(&link, &t.0.join("i").join("mid").join("0.1.83"));
+    none(&i, "a link above the version");
+}
+
+/// terminal\current may lead to another version than the server's: that version's folders count as well.
+#[cfg(windows)]
+#[test]
+fn the_version_behind_the_link_is_checked_too() {
+    let t = tmp("managed-two");
+    let home = make_managed(&t.0);
+    let (versions, link) = (home.join("terminal"), home.join("terminal").join("current"));
+    let newer = versions.join("0.1.84");
+    fs::create_dir_all(&newer).unwrap();
+    fs::rename(versions.join("0.1.83").join("python"), newer.join("python")).unwrap();
+    fs::remove_dir(&link).unwrap();
+    junction(&link, &newer);
+    assert_eq!(managed_search(&home, trusting()).len(), 1, "found when all is well");
+    for part in ["", "python", r"python\python.exe"] {
+        let target = k(&if part.is_empty() { newer.clone() } else { newer.join(part) });
+        let trust: Arc<TrustFn> =
+            Arc::new(move |p: &str| (ntpath::normcase(&ntpath::normpath(p)) == target).then(|| "planted".into()));
+        assert!(managed_search(&home, trust).is_empty(), "{part:?}");
+    }
+}
+
+/// The check right before a launcher is adopted asks for the same shape as the search: here serve\ became a link in
+/// between.
+#[cfg(windows)]
+#[test]
+fn the_installers_layout_is_checked_again_before_adoption() {
+    let t = tmp("managed-again");
+    let home = make_managed(&t.0);
+    let found = managed_search(&home, trusting());
+    let bat = best_launcher(&found[0]);
+    assert!(vet_launcher_with(&bat, trusting().as_ref()).is_ok());
+    let serve = home.join("terminal").join("0.1.83").join("serve");
+    fs::rename(&serve, t.0.join("elsewhere")).unwrap();
+    junction(&serve, &t.0.join("elsewhere"));
+    let err = vet_launcher_with(&bat, trusting().as_ref()).unwrap_err();
+    assert!(err.contains("not a plain folder"), "{err}");
+}
+
+/// The link's own permission list counts, not only that of the folder it leads to.
+#[cfg(windows)]
+#[test]
+fn a_link_others_may_change_is_refused() {
+    let t = tmp("managed-acl");
+    let home = make_managed(&t.0);
+    let link = home.join("terminal").join("current");
+    assert_eq!(trust_problem(&s(&link)), None);
+    everyone_may_write(&link);
+    assert_eq!(trust_problem(&s(&home.join("terminal").join("0.1.83"))), None, "the folder behind it is untouched");
+    assert!(trust_problem(&s(&link)).is_some_and(|w| w.contains("another account")), "{:?}", trust_problem(&s(&link)));
+    assert!(managed_search(&home, Arc::new(trust_problem)).is_empty());
+}
+
+/// Give signed-in users write access to the link itself (a test's own temporary junction), not to its target.
+#[cfg(windows)]
+fn everyone_may_write(link: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity};
+    use windows::core::PCWSTR;
+    let me = sec::current_user_sid().unwrap();
+    let sddl: Vec<u16> = format!("D:P(A;;FA;;;{me})(A;;0x1301bf;;;AU)").encode_utf16().chain([0]).collect();
+    const READ_CONTROL_AND_WRITE_DAC: u32 = 0x2_0000 | 0x4_0000;
+    let f = fs::OpenOptions::new().access_mode(READ_CONTROL_AND_WRITE_DAC).custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(link).unwrap();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: sddl is NUL-terminated; sd is allocated by the first call and freed after the second; `f` owns the handle
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None)
+            .unwrap();
+        let set = SetKernelObjectSecurity(HANDLE(f.as_raw_handle()), DACL_SECURITY_INFORMATION, sd);
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        set.unwrap();
+    }
 }

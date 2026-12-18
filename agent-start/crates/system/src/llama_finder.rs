@@ -238,7 +238,7 @@ fn link_target(path: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn known_folder(id: &windows::core::GUID) -> Option<String> {
+pub(crate) fn known_folder(id: &windows::core::GUID) -> Option<String> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     // SAFETY: SHGetKnownFolderPath allocates the returned string; it is copied, then freed with CoTaskMemFree.
