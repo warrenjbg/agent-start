@@ -109,13 +109,18 @@ pub(crate) fn parse_launcher(path: &str) -> Result<LauncherInfo, String> {
     launcher_bat::parse_bat_text(&text, path, false, &fs).map_err(|e| e.0)
 }
 
-/// Are the .gguf files a run config names there: (one is missing, one is there)? None: the config names none or
-/// cannot be read.
-pub fn strata_model_there(config_path: &str) -> Option<(bool, bool)> {
+/// The .gguf files a run config names, every part of a split one. None: it cannot be read.
+pub fn strata_model_files(config_path: &str) -> Option<Vec<String>> {
     if std::fs::metadata(config_path).ok()?.len() > launcher_bat::MAX_CONFIG_BYTES {
         return None;
     }
-    let files = strata_tuning::model_parts(&strata_tuning::parse_run_config(&std::fs::read(config_path).ok()?)?).1;
+    Some(strata_tuning::model_parts(&strata_tuning::parse_run_config(&std::fs::read(config_path).ok()?)?).1)
+}
+
+/// Are the .gguf files a run config names there: (one is missing, one is there)? None: the config names none or
+/// cannot be read.
+pub fn strata_model_there(config_path: &str) -> Option<(bool, bool)> {
+    let files = strata_model_files(config_path)?;
     let there = files.iter().filter(|f| Path::new(f).exists()).count();
     (!files.is_empty()).then_some((there < files.len(), there > 0))
 }

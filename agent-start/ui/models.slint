@@ -1,10 +1,11 @@
 // Models: the models each engine can start, one engine at a time (the tabs on top): llama.cpp's .gguf files, Basalt's
 // packs, Strata's launchers. One row each on dividers (the name, then its size and one useful fact, quieter),
-// favourites first. A row's star, Use (the picker's switch; a model of another engine brings its engine) and, for a
-// file, delete appear while the pointer is over it or it has the keyboard's focus; delete asks in place naming the
-// file and its size, and so does a switch that turns a running engine off. "Download" opens a sub-page for a .gguf
-// from a public Hugging Face repo. All behaviour lives in Rust (core::folder_flow, model_files, hf_download;
-// app::models_ctl, models_page, picker_ctl); this file only draws and forwards, through the ModelsData global.
+// favourites first. While the pointer is over a row or it has the keyboard's focus, a strip unfolds under it: Use (the
+// picker's switch; a model of another engine brings its engine), Open folder and delete, or why it has no delete. The
+// delete question takes the strip's place, naming the files and sizes, and so does a switch that turns an engine off.
+// "Download" opens a sub-page for a .gguf from a public Hugging Face repo. All behaviour lives in Rust
+// (core::folder_flow, model_files, hf_download; app::models_ctl, models_page, picker_ctl); this file only draws and
+// forwards, through the ModelsData global.
 import { Theme, Motion } from "theme.slint";
 import { Button, Divider, Link, Badge, Tick, Bar, Segment, SegmentBar } from "widgets.slint";
 import { LineEdit, ScrollView } from "std-widgets.slint";
@@ -20,6 +21,7 @@ export struct FileRow {
     current: bool,      // the model configured (or loaded now): the raised row with the accent bar and a check
     deletable: bool,    // the list: the folder view takes a delete question about it now
     fav: bool,          // the list: a favourite (listed first, its star always shown)
+    kept: string,       // the list: why it has no delete (empty: nothing to say)
     hint: string,       // muted beside the name: what tells two launchers of one model apart ("512K context")
 }
 
@@ -46,6 +48,7 @@ export global ModelsData {
     callback use(string);
     callback delete(string);
     callback star(string);
+    callback open-folder(string);
     callback keep();
     callback confirm();
     callback refresh();
@@ -126,9 +129,10 @@ component IconButton inherits Rectangle {
     }
 }
 
-// One model on a divider: the name, then size and fact, quieter; the "in use" badge. In the list, Use and delete
-// show while the pointer is over the row or it has the focus (Tab; Enter uses it, Delete asks to delete it), and
-// the delete question opens in place. In the download, a tick says the file is picked.
+// One model on a divider: the name, then size and fact, quieter; the "in use" badge. In the list, a strip with Use,
+// Open folder and delete unfolds under it while the pointer is over the row or it has the focus (Tab; Enter uses it, O
+// opens its folder, Delete asks to delete it); a question unfolds in its place. In the download, a tick says the file
+// is picked.
 component ModelRow inherits FocusScope {
     in property <FileRow> item;
     in property <bool> first;
@@ -138,6 +142,7 @@ component ModelRow inherits FocusScope {
     callback use();
     callback delete();
     callback star();
+    callback open-folder();
     property <bool> asking: root.actions && root.item.id == ModelsData.asking && ModelsData.question != "";
     property <bool> show: root.actions && !root.asking && (rt.has-hover || root.has-focus);
     height: lay.preferred-height;
@@ -162,6 +167,7 @@ component ModelRow inherits FocusScope {
         if !root.actions && (e.text == Key.Return || e.text == " ") { root.choose(); return accept; }
         if root.actions && e.text == Key.Return && root.item.usable { root.use(); return accept; }
         if root.actions && e.text == Key.Delete && root.item.deletable { root.delete(); return accept; }
+        if root.actions && (e.text == "o" || e.text == "O") { root.open-folder(); return accept; }
         if root.actions && (e.text == "f" || e.text == "F") { root.star(); return accept; }
         return reject;
     }
@@ -201,7 +207,7 @@ component ModelRow inherits FocusScope {
         lay := VerticalLayout {
             padding-top: 9px;
             padding-bottom: 9px;
-            spacing: 8px;
+            spacing: 0px;
             HorizontalLayout {
                 spacing: 8px;
                 height: max(Theme.hit, names.preferred-height);
@@ -249,9 +255,9 @@ component ModelRow inherits FocusScope {
                     alignment: center;
                     Badge { label: root.item.note; }
                 }
-                // the current model: a check where the other rows' Use sits
+                // the current model: a check beside the star's place
                 if root.actions && root.item.current: Text {
-                    width: 56px;
+                    width: Theme.hit;
                     text: Theme.i-check;
                     font-family: Theme.icon-font;
                     font-size: 13px;
@@ -259,26 +265,7 @@ component ModelRow inherits FocusScope {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                if root.show && root.item.deletable: VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: "\u{E74D}";
-                        tint: Theme.danger;
-                        label: "Delete " + root.item.name;
-                        clicked => { root.delete(); }
-                    }
-                }
-                if root.show && root.item.usable: VerticalLayout {
-                    alignment: center;
-                    Button {
-                        kind: 1;
-                        h: 28px;
-                        label: "Use";
-                        clicked => { root.use(); }
-                    }
-                }
-                // the star: always there on a favourite, else with the row's other buttons. Its place at the right
-                // edge is kept free, so no other button ever appears under a pointer on its way to it
+                // the star: always there on a favourite, else while the strip is open; its place is kept free
                 if root.actions: VerticalLayout {
                     alignment: center;
                     width: Theme.hit;
@@ -290,28 +277,84 @@ component ModelRow inherits FocusScope {
                     }
                 }
             }
-            // the question, in place: the file and its size, or what a switch turns off
-            if root.asking: VerticalLayout {
-                spacing: 8px;
-                Text {
-                    text: ModelsData.question;
-                    color: Theme.text;
-                    font-size: Theme.fs-body;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Button {
-                        kind: ModelsData.confirm-deletes ? 3 : 1;
-                        h: 30px;
-                        label: ModelsData.confirm-label;
-                        clicked => { ModelsData.confirm(); }
+            // the strip: folded away until the row is pointed at or a question is about it. Its parts keep their own
+            // height and are clipped, so they slide into view
+            if root.actions: strip := Rectangle {
+                clip: true;
+                height: root.asking ? question.preferred-height : root.show ? tools.preferred-height : 0px;
+                animate height { duration: Theme.fold; easing: Motion.ease; }
+                tools := VerticalLayout {
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    visible: !root.asking && strip.height > 0;
+                    opacity: root.show ? 1 : 0;
+                    animate opacity { duration: Theme.fold; easing: Motion.ease; }
+                    padding-top: 8px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: Theme.hit;
+                        if root.item.usable: Button {
+                            kind: 1;
+                            h: 28px;
+                            label: "Use";
+                            clicked => { root.use(); }
+                        }
+                        Button {
+                            kind: 1;
+                            h: 28px;
+                            label: "Open folder";
+                            clicked => { root.open-folder(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        // under the star
+                        if root.item.deletable: IconButton {
+                            icon: "\u{E74D}";
+                            tint: Theme.danger;
+                            label: "Delete " + root.item.name;
+                            clicked => { root.delete(); }
+                        }
                     }
-                    Button {
-                        h: 30px;
-                        label: "Keep";
-                        clicked => { ModelsData.keep(); }
+                    if root.item.kept != "": Text {
+                        width: parent.width;
+                        text: root.item.kept;
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        wrap: word-wrap;
+                    }
+                }
+                // the question: the files and their sizes, or what a switch turns off
+                question := VerticalLayout {
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    visible: root.asking;
+                    opacity: root.asking ? 1 : 0;
+                    animate opacity { duration: Theme.fold; easing: Motion.ease; }
+                    padding-top: 8px;
+                    spacing: 8px;
+                    Text {
+                        width: parent.width;
+                        text: root.asking ? ModelsData.question : "";
+                        color: Theme.text;
+                        font-size: Theme.fs-body;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button {
+                            kind: ModelsData.confirm-deletes ? 3 : 1;
+                            h: 30px;
+                            label: ModelsData.confirm-label;
+                            clicked => { ModelsData.confirm(); }
+                        }
+                        Button {
+                            h: 30px;
+                            label: "Keep";
+                            clicked => { ModelsData.keep(); }
+                        }
                     }
                 }
             }
@@ -392,6 +435,7 @@ export component ModelsView inherits Rectangle {
                     use => { ModelsData.use(row.id); }
                     delete => { ModelsData.delete(row.id); }
                     star => { ModelsData.star(row.id); }
+                    open-folder => { ModelsData.open-folder(row.id); }
                 }
             }
             if ModelsData.message != "": Tone {

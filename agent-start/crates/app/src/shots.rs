@@ -205,7 +205,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         id: n.into(),
         name: n.into(), size: s.into(), note: if note == "in use" { "" } else { note }.into(), selectable: sel,
         chosen: ch, usable: sel && note.is_empty() && !n.starts_with("mmproj"), current: note == "in use",
-        deletable: sel && note.is_empty(), fav: false, hint: "".into(),
+        deletable: sel && note.is_empty(), fav: false, hint: "".into(), kept: "".into(),
     };
     let tab = |i: i32| {
         w.set_engines(strs(&["Strata", "llama.cpp", "Basalt"]));
@@ -333,7 +333,10 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_rows(ModelRc::new(VecModel::from(packs("In use", true))));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-basalt-{t}.bmp")));
     hover_shot(win, &ui, (150.0, ROW2_Y - 50.0), &dir.join(format!("models-basalt-hover-{t}.bmp")));
-    w.set_rows(ModelRc::new(VecModel::from(packs("Last used", false))));
+    let mut parked = packs("Last used", false);
+    parked[1].kept = "Basalt starts this one next, so it can't be deleted. Use another Basalt model first.".into();
+    w.set_rows(ModelRc::new(VecModel::from(parked)));
+    hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-kept-hover-{t}.bmp")));
     w.set_asking(nano.into());
     w.set_question(format!("Strata is running. Turn it off and switch to {nano}? Its apps come back; Basalt is not \
                             started.").into());
@@ -357,6 +360,44 @@ const MODEL_LEGEND_X: f32 = 150.0;
 /// Where the Models pictures point (logical px): the second row of the list, the refresh button.
 const ROW2_Y: f32 = 162.0;
 const REFRESH_X: f32 = 216.0;
+
+/// The Models strip slides open under the pointer, stays open when the list is read again, and folds away after it.
+fn strip_motion(win: &Rc<MinimalSoftwareWindow>) {
+    use slint::platform::WindowEvent;
+    let ui = AppWindow::new().unwrap();
+    scheme(&ui, false);
+    ui.global::<Theme>().set_motion(true);
+    ui.set_view(1);
+    let w = ui.global::<ModelsData>();
+    let rows = |size: &str| -> Vec<FileRow> {
+        ["a", "b", "c"].map(|n| FileRow { id: n.into(), name: n.into(), size: size.into(), selectable: true,
+                                          usable: true, deletable: true, ..FileRow::default() }).to_vec()
+    };
+    w.set_rows(ModelRc::new(VecModel::from(rows("1 GB"))));
+    win.set_size(slint::PhysicalSize::new(330, 500));
+    ui.show().unwrap();
+    // how far down the list reaches, `ms` later (the bottom bar is not looked at)
+    let reach = |ms: u64| {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+        let mut buf = vec![Rgb565Pixel(0); 330 * 500];
+        win.request_redraw();
+        win.draw_if_needed(|r| { r.render(&mut buf, 330); });
+        (0..430).rev().find(|y| (20..300).any(|x| buf[y * 330 + x] != buf[y * 330 + 2])).unwrap()
+    };
+    let closed = reach(300);
+    win.dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(150.0, ROW2_Y) });
+    reach(0);
+    let part = reach(30);
+    let open = reach(400);
+    assert!(closed < part && part < open, "it slides: {closed}, {part}, {open}");
+    assert!(crate::set_rows_in_place(w.get_rows(), rows("2 GB")).is_none());
+    assert_eq!((reach(0), reach(30), reach(300)), (open, open, open), "the row under the pointer stays open");
+    win.dispatch_event(WindowEvent::PointerExited);
+    reach(0);
+    assert_eq!(reach(400), closed, "and folds away");
+    ui.hide().unwrap();
+}
 
 /// The window with the pointer resting at `at` (hover only, nothing pressed), drawn, then the pointer gone.
 fn hover_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), path: &std::path::Path) {
@@ -1164,6 +1205,7 @@ fn window_pictures() {
     let dir = std::path::PathBuf::from(dir);
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(win.clone()))).unwrap();
+    strip_motion(&win);
     for light in [false, true] {
         overview(&win, &dir, light);
         stats_drag(&win, &dir, light);

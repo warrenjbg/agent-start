@@ -502,6 +502,24 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
     }
 }
 
+/// The list's rows changed in place: a row keeps its element, and with it the pointer's hover and the open strip.
+fn set_rows_in_place(old: ModelRc<FileRow>, rows: Vec<FileRow>) -> Option<ModelRc<FileRow>> {
+    let Some(m) = old.as_any().downcast_ref::<VecModel<FileRow>>() else {
+        return Some(ModelRc::new(VecModel::from(rows)));
+    };
+    while m.row_count() > rows.len() {
+        m.remove(m.row_count() - 1);
+    }
+    for (i, r) in rows.into_iter().enumerate() {
+        match m.row_data(i) {
+            Some(was) if was == r => {}
+            Some(_) => m.set_row_data(i, r),
+            None => m.push(r),
+        }
+    }
+    None
+}
+
 fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
     let w = ui.global::<ModelsData>();
     let engine = c.engine();
@@ -563,12 +581,15 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
             usable: r.usable,
             current: r.current,
             deletable: r.deletable,
+            kept: r.kept.into(),
             fav: r.fav,
             hint: r.hint.into(),
             ..FileRow::default()
         })
         .collect();
-    w.set_rows(ModelRc::new(VecModel::from(rows)));
+    if let Some(new) = set_rows_in_place(w.get_rows(), rows) {
+        w.set_rows(new);
+    }
     w.set_asking(v.asking.into());
     w.set_question(v.question.into());
     w.set_confirm_label(v.confirm.into());
@@ -669,6 +690,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     }
     on!(on_pick_tab, |m, i: i32| m.set_tab(i.max(0) as usize));
     on!(on_delete, |m, id: SharedString| m.ask_delete(&id));
+    on!(on_open_folder, |m, id: SharedString| m.open_folder(&id));
     on!(on_star, |m, id: SharedString| m.toggle_favourite(&id));
     on!(on_keep, |m| m.keep());
     on!(on_refresh, |m| m.refresh());

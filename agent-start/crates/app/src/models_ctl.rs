@@ -130,6 +130,20 @@ enum HfMsg {
     Sizes(Vec<(String, Option<u64>)>),
     /// an engine's models (picker_ctl::shelf), and whether it is set up
     Shelf(&'static str, Vec<ShelfRow>, bool),
+    /// was a model's folder opened?
+    Shown(bool),
+}
+
+/// The file that shows where the model of a list row is: the first of a Strata run config's model files that is there,
+/// else the launcher itself (`id`).
+fn place_of(id: &str, of: Option<&SizeOf>) -> PathBuf {
+    match of {
+        Some(SizeOf::RunConfig(c)) => agent_start_system::launchers::strata_model_files(c)
+            .and_then(|files| files.into_iter().map(PathBuf::from).find(|f| f.is_file()))
+            .unwrap_or_else(|| id.into()),
+        Some(SizeOf::File(p)) => p.into(),
+        None => id.into(),
+    }
 }
 
 /// What the window shows (a snapshot taken after each change).
@@ -186,6 +200,8 @@ pub struct ModelsCtl {
     switch_ask: Option<(String, String)>,
     /// why a pick was refused
     note: String,
+    /// shows a file in its folder (open_folder::show; a test's recorder)
+    show_file: Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>,
     dirty: Rc<Cell<bool>>,
     hub: Hub,
     hf_tx: Sender<HfMsg>,
@@ -263,6 +279,22 @@ impl ModelsCtl {
         *self.shelf_read.borrow_mut() = None;
         self.note.clear();
         self.read_free();
+    }
+
+    /// Open the folder a listed model is in, with its file selected (on a worker; the model itself is never opened).
+    pub fn open_folder(&mut self, id: &str) {
+        self.note.clear();
+        let listed = self.shelf().and_then(|(s, _)| s.iter().find(|s| s.id == id));
+        let file = self.files().and_then(|f| f.rows().iter().find(|r| ntpath::normcase(&r.file.path) == id));
+        let of = match (file, listed) {
+            (Some(f), _) => Some(SizeOf::File(f.file.path.clone())),
+            (None, Some(s)) => s.size_of.clone(),
+            (None, None) => return, // no longer in the list
+        };
+        let (tx, show, id) = (self.hf_tx.clone(), self.show_file.clone(), id.to_string());
+        let _ = std::thread::Builder::new().name("models-show".into()).spawn(move || {
+            let _ = tx.send(HfMsg::Shown(show(&place_of(&id, of.as_ref()))));
+        });
     }
 
     /// The folders' free space, read on a worker (a slow drive never holds the window); poll() takes it.
@@ -490,6 +522,7 @@ impl ModelsCtl {
             strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
             unseen: false,
             switch_ask: None, note: String::new(), pack_free: None,
+            show_file: Arc::new(agent_start_system::open_folder::show),
             cfg_path, flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx,
             listing: None, hf_picked: Vec::new(), batch: Vec::new(),
             batch_total: 0, part_bytes: 0, ua: String::new(),
@@ -691,6 +724,10 @@ impl ModelsCtl {
                     }
                     self.shelves.insert(engine, new);
                 }
+                HfMsg::Shown(ok) => {
+                    self.note = if ok { String::new() } else { "The model's folder could not be opened.".into() };
+                    self.dirty.set(true);
+                }
                 HfMsg::Sizes(s) => {
                     self.sizes.extend(s);
                     self.dirty.set(true);
@@ -863,6 +900,39 @@ mod tests {
         let other = files.iter().find(|f| f.name == "other.gguf").unwrap();
         assert_eq!(disk.delete(other, &dir, &none), Ok(4));
         assert_eq!(disk.list_folder(&dir).len(), 2, "only that one went");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// Open folder: the model's own file, not the launcher's, and only for a model in the list.
+    #[test]
+    fn open_folder_shows_the_models_file() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-show-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (gguf, gone) = (tmp.join("b.gguf"), tmp.join("a.gguf"));
+        std::fs::write(&gguf, b"x").unwrap();
+        let run = tmp.join("run.json");
+        std::fs::write(&run, serde_json::json!({"args": ["--native", gone, "--ple-gguf", gguf]}).to_string()).unwrap();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        let (tx, shown) = channel();
+        let tx = std::sync::Mutex::new(tx);
+        m.show_file = Arc::new(move |p| { let _ = tx.lock().unwrap().send(p.to_path_buf()); false });
+        let of = Some(SizeOf::RunConfig(run.to_string_lossy().into_owned()));
+        let row = ShelfRow { id: r"c:\l\run-a.bat".into(), name: "a".into(), detail: String::new(), hint: String::new(),
+                             current: false, size_of: of.clone(), missing: true, left: true };
+        m.shelves.insert("strata", (vec![row], true));
+        m.open_folder(r"c:\l\run-other.bat");
+        m.open_folder(r"c:\l\run-a.bat");
+        let wait = std::time::Duration::from_secs(5);
+        assert_eq!(shown.recv_timeout(wait).unwrap(), gguf, "the first file that is there; a row not listed: nothing");
+        let t0 = Instant::now();
+        while m.view().message.is_empty() && t0.elapsed() < wait {
+            m.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(m.view().message.contains("could not be opened"));
+        std::fs::remove_file(&gguf).unwrap();
+        assert_eq!(place_of(r"c:\l\run-a.bat", of.as_ref()), PathBuf::from(r"c:\l\run-a.bat"), "no file left");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

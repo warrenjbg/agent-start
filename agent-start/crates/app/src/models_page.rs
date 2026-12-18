@@ -69,6 +69,8 @@ pub struct PageRow {
     pub current: bool,
     pub usable: bool,
     pub deletable: bool,
+    /// why it has no delete, when that is not plain to see ("": nothing to say)
+    pub kept: String,
     pub fav: bool,
 }
 
@@ -86,6 +88,14 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             _ => "",
         };
         let size = size.map(fmt_size).unwrap_or_default();
+        let engine = crate::picker_ctl::ENGINES.iter().find(|(e, _)| *e == p.engine).map_or("", |(_, n)| *n);
+        let kept = if state == "In use" {
+            "In use now, so it can't be deleted.".to_string()
+        } else if chosen && shelf.is_some_and(|s| s.left) {
+            format!("{engine} starts this one next, so it can't be deleted. Use another {engine} model first.")
+        } else {
+            String::new()
+        };
         let missing = if shelf.is_some_and(|s| s.missing) { "Model files missing" } else { "" };
         let parts = [state, missing, &size, fact];
         let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -101,6 +111,7 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
                 Some(f) => f.selectable,
                 None => p.engine == "strata" && shelf.is_some_and(|s| s.left),
             },
+            kept,
             fav: p.favs.contains(&fav_key(p.engine, &id)),
             id,
         }
@@ -168,10 +179,13 @@ mod tests {
         let r = rows(&page("basalt", false, &sh, &fs, &none, &[]));
         assert_eq!(r[0].second, "Last used · 58.0 GB");
         assert!(!r[0].current && r[0].usable && !r[0].deletable);
+        assert_eq!(r[0].kept, "Basalt starts this one next, so it can't be deleted. Use another Basalt model first.");
+        assert!(r[1].deletable && r[1].kept.is_empty(), "nothing to explain");
         // a pack some running Basalt has open
         let fs = [file(1, a, 58, true), file(2, b, 40, false)];
         let r = rows(&page("basalt", true, &sh, &fs, &none, &[]));
         assert!(!r[1].deletable && r[1].second.starts_with("In use"));
+        assert_eq!(r[1].kept, "In use now, so it can't be deleted.");
         // nothing while a question or a delete is open, or the engine starts
         let mut p = page("basalt", true, &sh, &fs, &none, &[]);
         (p.can_delete, p.enabled) = (false, false);
