@@ -116,7 +116,10 @@ in the group; all pinned: no header. Dragging a stat across the header pins or u
 and the speeds keep their header with a muted "—" (Context also an empty bar), not a sentence.
 
 Warnings (GPU fit, errors, update available) appear as one line under the engine block in `warn` / `danger`
-text with a word, not as banners or extra boxes.
+text with a word, not as banners or extra boxes. Low-RAM mode is not one of them: the block's corner and its amber dot
+name it, and Memory's open list says why (and the fix the engine log names). What a start closed ("Closed Discord ·
+freed 2.4 GB") shows while it loads and goes once it serves. Settings > Turning on > "Ignore Low-RAM mode" hides the
+corner's words, the amber dot and the "may read from SSD" line (state.json `ignore_low_ram`).
 
 **Pins:** each stat's label row carries a pin at the right, `muted`, `accent` when pinned, hit area at least 28 px.
 It shows only while the pointer is over that stat or the stat has the keyboard's focus (a 150 ms fade, none with

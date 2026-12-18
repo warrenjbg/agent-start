@@ -212,6 +212,9 @@ component MemorySection inherits Section {
     in property <string> ram-caption;
     in property <string> ram-total;
     in property <[SegRow]> ram-rows;
+    in property <string> slow-line;
+    in property <string> slow-why;
+    in property <string> slow-fix;
     in-out property <bool> ram-open;
     in property <bool> pinned;
     // the pin shows while the stat is under the pointer or has the focus
@@ -340,6 +343,32 @@ component MemorySection inherits Section {
                 font-size: Theme.fs-label;
                 vertical-alignment: center;
             }
+        }
+    }
+    // serving in Strata's Low-RAM mode: what that is, why, and the fix its log names
+    if root.ram-open && root.slow-line != "": VerticalLayout {
+        padding-top: 10px;
+        spacing: 2px;
+        Text {
+            text: root.slow-line;
+            color: Theme.text-2;
+            font-size: Theme.fs-label;
+            wrap: word-wrap;
+        }
+        if root.slow-why != "": Text {
+            text: root.slow-why;
+            color: Theme.muted;
+            font-size: Theme.fs-label;
+            wrap: word-wrap;
+        }
+        // the fix as text the user can select and copy (Agent Start never edits Strata's config)
+        if root.slow-fix != "": TextInput {
+            text: root.slow-fix;
+            read-only: true;
+            color: Theme.text-2;
+            selection-background-color: Theme.hover;
+            font-size: Theme.fs-label;
+            wrap: word-wrap;
         }
     }
     if root.ram-open: SegList { caption: root.ram-caption; total: root.ram-total; rows: root.ram-rows; }
@@ -678,9 +707,11 @@ export component AppWindow inherits Window {
     // one warning line (GPU fit, a nearly full context): its own words, in the warn colour
     in property <string> warning;
     in property <string> warning-body;
-    // under the Low-RAM warning: why the engine log says it went slow, and the fix it names (selectable, to copy)
-    in property <string> warning-why;
-    in property <string> warning-fix;
+    // Memory's open list, serving in Low-RAM mode: that it reads from the SSD, why the engine log says it went slow,
+    // and the fix it names (selectable, to copy)
+    in property <string> slow-line;
+    in property <string> slow-why;
+    in property <string> slow-fix;
     // while off, with Memory folded away: a model that does not fit says so under the engine block ("~4.0 GB short
     // of RAM" / "May read from SSD", warn); empty when it fits or is unknown
     in property <string> fit-line;
@@ -1134,7 +1165,7 @@ export component AppWindow inherits Window {
             // error or a note), a warning, the update
             if (root.memory-folded && root.fit-line != "") || root.message != "" || root.message-link != ""
                 || root.apps-closed-text != ""
-                || root.warning != "" || root.warning-why != "" || root.warning-fix != "" || root.update-note != ""
+                || root.warning != "" || root.update-note != ""
                 || root.pending-line != "": VerticalLayout {
                 padding-top: 12px;
                 padding-bottom: 2px;
@@ -1164,28 +1195,10 @@ export component AppWindow inherits Window {
                     link: root.message-link;
                     link-clicked => { root.open-log(); }
                 }
-                if root.warning != "" || root.warning-why != "" || root.warning-fix != "": VerticalLayout {
-                    spacing: 2px;
-                    Notice {
-                        head: root.warning;
-                        body: root.warning-body;
-                        tone: 1;
-                    }
-                    if root.warning-why != "": Text {
-                        text: root.warning-why;
-                        color: Theme.muted;
-                        font-size: Theme.fs-label;
-                        wrap: word-wrap;
-                    }
-                    // the fix as text the user can select and copy (Agent Start never edits Strata's config)
-                    if root.warning-fix != "": TextInput {
-                        text: root.warning-fix;
-                        read-only: true;
-                        color: Theme.text-2;
-                        selection-background-color: Theme.hover;
-                        font-size: Theme.fs-label;
-                        wrap: word-wrap;
-                    }
+                if root.warning != "": Notice {
+                    head: root.warning;
+                    body: root.warning-body;
+                    tone: 1;
                 }
                 if root.update-note != "": Notice {
                     head: root.update-note;
@@ -1408,6 +1421,8 @@ export component AppWindow inherits Window {
                                         segs: root.ram-segs; segs-open: root.ram-segs-open;
                                         ram-caption: root.ram-caption; ram-total: root.ram-total;
                                         ram-rows: root.ram-rows;
+                                        slow-line: root.slow-line; slow-why: root.slow-why;
+                                        slow-fix: root.slow-fix;
                                         ram-open <=> root.ram-open;
                                         pinned: slot.pinned; pin-shown: slot.pin-shown;
                                         toggle-pin => { root.toggle-pin(slot.key); }

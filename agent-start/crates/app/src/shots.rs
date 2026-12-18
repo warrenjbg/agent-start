@@ -1266,22 +1266,24 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-loading-lowram-{t}.bmp")));
     ui.set_load_frac(-1.0);
     ui.set_load_warn(false);
-    // serving in Low-RAM mode: amber dot, the warning line
+    // serving in Low-RAM mode: an amber dot and the corner say it
     ui.set_busy(false);
     ui.set_serving(true);
     ui.set_state_title("Serving".into());
     ui.set_status_detail("Strata · Low-RAM mode".into());
-    crate::show_warning(&ui, "Reading from SSD (slower) · ~3.2 GB short");
+    ui.set_slow_line("Reading from SSD (slower) · ~4.4 GB short".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-{t}.bmp")));
-    // why: the engine log's reason, and the fix it names as text to copy
-    crate::show_warning(&ui, "Reading from SSD (slower) · ~4.4 GB short");
-    ui.set_warning_why("Strata locked a 10.7 GB lookup table in RAM first".into());
-    ui.set_warning_fix("Fix: set STRATA_PLE_AUTO_RAM=0 for this model".into());
+    // Memory's open list says why: the engine log's reason, and the fix it names as text to copy
+    ui.set_ram_open(true);
+    ui.set_slow_why("Strata locked a 10.7 GB lookup table in RAM first".into());
+    ui.set_slow_fix("Fix: set STRATA_PLE_AUTO_RAM=0 for this model".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-why-{t}.bmp")));
-    ui.set_warning_fix("".into());
-    ui.set_warning_why("Other apps use 28 GB".into());
+    ui.set_slow_fix("".into());
+    ui.set_slow_why("Other apps use 28 GB".into());
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-lowram-apps-{t}.bmp")));
-    ui.set_warning_why("".into());
+    ui.set_slow_why("".into());
+    ui.set_slow_line("".into());
+    ui.set_ram_open(false);
     // the polls keep failing: the speeds say so
     ui.set_metrics_down(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-nometrics-{t}.bmp")));

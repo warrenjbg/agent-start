@@ -11,6 +11,7 @@ mod fit_probe;
 mod fit_read;
 mod hermes_poll;
 mod load_watch;
+mod low_ram;
 mod models_ctl;
 mod models_page;
 mod strata_delete;
@@ -1082,6 +1083,8 @@ struct AppHooks {
     open_history: Rc<dyn Fn()>,
     /// "Show Hermes' context breakdown" (state.json hermes_context, on by default) and its reader
     hermes: Rc<RefCell<hermes_poll::HermesCtx>>,
+    /// "Ignore Low-RAM mode" (low_ram.rs, off by default)
+    ignore_low_ram: Rc<Cell<bool>>,
 }
 
 /// The update line's link and Settings' install button: Install (refused, with a note, while the engine starts or
@@ -1196,6 +1199,7 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_alias_supported(b.alias_supported);
     w.set_hermes_default(ctl.hermes_default.pref);
     w.set_hermes_context(hooks.hermes.borrow().on);
+    w.set_ignore_low_ram(hooks.ignore_low_ram.get());
     w.set_alias(b.alias);
     let found = agent_start_core::hermes_alias::find_hermes(
         &std::env::vars().collect::<Vec<_>>(),
@@ -1519,6 +1523,14 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
             let state = agent_start_system::engine_sys::data_dir().join("state.json");
             let v = agent_start_core::pyjson::PyValue::Bool(on);
             let _ = agent_start_core::config_store::save_state(&state, &[(HERMES_CONTEXT_KEY, v)]);
+            rd();
+        });
+    }
+    {
+        let (hooks, rd) = (hooks.clone(), redraw.clone());
+        w.on_ignore_low_ram_toggled(move |on| {
+            hooks.ignore_low_ram.set(on);
+            low_ram::save(&agent_start_system::engine_sys::data_dir().join("state.json"), on);
             rd();
         });
     }
@@ -2116,6 +2128,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // the Python app saved them)
     let state_path = agent_start_system::engine_sys::data_dir().join("state.json");
     let saved = agent_start_core::config_store::load_state(&state_path);
+    let ignore_low_ram = Rc::new(Cell::new(low_ram::ignored_of(&saved)));
     // Settings > Theme: Light or Dark fixed; System (the default) leaves the window following Windows
     let theme = settings_ctl::theme_of(&saved);
     if theme != 0 {
@@ -2415,6 +2428,7 @@ fn main() -> Result<(), slint::PlatformError> {
         tray_on: tray_on.clone(),
         set_tray,
         hermes: hermes.clone(),
+        ignore_low_ram: ignore_low_ram.clone(),
         open_history: {
             let nav_cell = nav_cell.clone();
             Rc::new(move || {
@@ -2571,6 +2585,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let cur_model = cur_model.clone();
         let ctl = ctl.clone();
+        let ignore_low_ram = ignore_low_ram.clone();
         let mut last_scan_ask: Option<Instant> = None;
         // the RAM list across a start or stop: the count of settled ones, when the last settled, the state seen
         // last tick (core::breakdowns::scan_due / current_scan)
@@ -2669,7 +2684,12 @@ fn main() -> Result<(), slint::PlatformError> {
             .unwrap_or_else(|| name.clone());
             ui.set_model_name(short(&model, 40).into());
             let mut warning = String::new();
-            let load = c.load_view();
+            let ignored = ignore_low_ram.get();
+            let load = c.load_view().map(|mut l| {
+                low_ram::load(&mut l.label, &mut l.line, &mut l.warn, ignored);
+                l
+            });
+            let slow = c.low_ram_line(); // "Reading from SSD (slower) · ~3.2 GB short": in Memory's open list
             match &load {
                 Some(l) => {
                     ui.set_load_frac(l.frac);
@@ -2706,8 +2726,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         };
                         (t, if act.kind == "queued" { 2 } else { 1 }, format!("· {s}"))
                     }
-                    // Strata's slower Low-RAM mode: an amber dot, its name, and the warning line says why
-                    None if c.low_ram_line().is_some() => ("Serving", 2, "· Low-RAM mode".to_string()),
+                    // Strata's slower Low-RAM mode: an amber dot and its name; Memory's open list says why
+                    None if slow.is_some() && !ignored => ("Serving", 2, "· Low-RAM mode".to_string()),
                     // a launcher saved while it runs waits for the next start
                     None if c.applies_next.is_some() => {
                         ("Serving", 1, format!("· {} applies next start", short(c.applies_next.as_deref().unwrap_or(""), 28)))
@@ -2730,9 +2750,6 @@ fn main() -> Result<(), slint::PlatformError> {
             if c.gpu_fit_loading() {
                 // the GPU-fit pre-check: this start will not fully fit on the graphics card
                 warning = fit_probe::GPU_FIT_LOADING.to_string();
-            }
-            if let Some(l) = c.low_ram_line() {
-                warning = l; // "Reading from SSD (slower) · ~3.2 GB short"
             }
             if c.gpu_fit_slow() {
                 // the live GPU-fit check: generating with the card full and the engine busy on the CPU
@@ -2764,12 +2781,14 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let closed_now = c.closed_row();
             let message = loose_line(message, closed_now.as_ref().map(|r| r.0.as_str()), is_error);
+            let message = if is_error { message } else { low_ram::start_note(message, c.ui == Ui::Serving, ignored) };
             show_message(&ui, &message);
             // a failed start: its own log opens from the line under it
             let has_log = c.problem_log().is_some();
             let (why, fix) = c.slow_why();
-            ui.set_warning_why(why.unwrap_or_default().into());
-            ui.set_warning_fix(fix.unwrap_or_default().into());
+            ui.set_slow_line(slow.unwrap_or_default().into());
+            ui.set_slow_why(why.unwrap_or_default().into());
+            ui.set_slow_fix(fix.unwrap_or_default().into());
             // the Apps section while off: what Turn on would close, what the last turn-off closed (Reopen)
             let closed = c.closed_row();
             ui.set_apps_closed_text(closed.as_ref().map(|r| r.0.clone()).unwrap_or_default().into());
@@ -2987,7 +3006,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     None => ui.set_model_width(-1.0),
                 }
                 // under the engine block when Memory is folded away: only a model that does not fit says so
-                let short = match &fit {
+                let short = match fit.as_ref().filter(|_| !ignored) {
                     Some(f @ Fit::Short(_)) => format!("{} of RAM", f.word()),
                     Some(Fit::Ssd | Fit::Maybe) => "May read from SSD".to_string(),
                     _ => String::new(),

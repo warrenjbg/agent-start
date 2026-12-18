@@ -20,6 +20,7 @@ export global SettingsData {
     in-out property <[ChoiceRow]> choices;
     in-out property <bool> reopen-after;
     in-out property <bool> skip-sweep;
+    in-out property <bool> ignore-low-ram;
     in-out property <bool> crash-restart;
     in-out property <bool> reply-toast;
     in-out property <bool> autostart;
@@ -89,6 +90,7 @@ export global SettingsData {
     callback choice(int, int);
     callback reopen-toggled(bool);
     callback skip-sweep-toggled(bool);
+    callback ignore-low-ram-toggled(bool);
     callback crash-restart-toggled(bool);
     callback reply-toast-toggled(bool);
     callback autostart-toggled(bool);
@@ -716,6 +718,12 @@ export component SettingsView inherits Rectangle {
                         hint: "Skipped when the model clearly fits";
                         checked: !SettingsData.skip-sweep;
                         toggled(on) => { SettingsData.skip-sweep-toggled(!on); }
+                    }
+                    SwitchRow {
+                        label: "Ignore Low-RAM mode";
+                        hint: "No warning when a model reads from the SSD";
+                        checked: SettingsData.ignore-low-ram;
+                        toggled(on) => { SettingsData.ignore-low-ram-toggled(on); }
                     }
                     NavRow {
                         label: "Protected apps";
