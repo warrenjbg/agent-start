@@ -55,7 +55,8 @@ fn exactly_the_files_the_launcher_names_go() {
     assert!(p.also.is_empty());
     assert!(fs.removed.borrow().is_empty(), "asking deletes nothing");
     let q = question(&p);
-    for part in ["Delete 2 files for good? This frees 4.0 GB and cannot be undone.", r"In D:\M\q4:", "• trunk.gguf (3.0 GB)",
+    for part in ["Delete 2 files for good? This frees 4.0 GB and cannot be undone.", r"In D:\M\q4:",
+                 "• trunk.gguf (3.0 GB)",
                  "• Q-00002-of-00002.gguf (1.0 GB)", "run-a.bat stays", "are not checked"] {
         assert!(q.contains(part), "{part}: {q}");
     }
@@ -168,7 +169,8 @@ fn it_stops_at_the_first_file_that_may_not_go() {
 fn files_of_a_run_config() {
     let of = |v: serde_json::Value| files_of(&from_serde(&v));
     let (files, uses) = of(serde_json::json!({
-        "args": ["--pack", r"D:\p", "--native", r"D:\m\S-00001-of-00002.gguf", "--ple-gguf", r"D:/m/S-00001-of-00002.gguf"],
+        "args": ["--pack", r"D:\p", "--native", r"D:\m\S-00001-of-00002.gguf",
+                 "--ple-gguf", r"D:/m/S-00001-of-00002.gguf"],
         "env": {"X": r"D:\m\draft.gguf;D:\m\b.gguf"}, "model_name": "just-a-name.gguf"}))
     .unwrap();
     assert_eq!(files[0], r"D:\m\S-00001-of-00002.gguf");

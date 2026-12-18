@@ -86,15 +86,21 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             _ => "",
         };
         let size = size.map(fmt_size).unwrap_or_default();
-        let second = [state, &size, fact].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let missing = if shelf.is_some_and(|s| s.missing) { "Model files missing" } else { "" };
+        let parts = [state, missing, &size, fact];
+        let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         PageRow {
             name,
             second,
             hint: shelf.map(|s| s.hint.clone()).unwrap_or_default(),
             current: chosen && p.active,
-            usable: p.enabled && shelf.is_some() && !(chosen && p.active),
+            usable: p.enabled && shelf.is_some_and(|s| !s.missing) && !(chosen && p.active),
             // the model an engine is set to start stays, parked or not (for a pack delete_pack refuses it too)
-            deletable: p.can_delete && file.is_some_and(|f| f.selectable) && !chosen,
+            // a Strata launcher with model files: core::strata_delete decides when it is asked
+            deletable: p.can_delete && !chosen && match file {
+                Some(f) => f.selectable,
+                None => p.engine == "strata" && shelf.is_some_and(|s| s.left),
+            },
             fav: p.favs.contains(&fav_key(p.engine, &id)),
             id,
         }
@@ -140,7 +146,7 @@ mod tests {
 
     fn shelf(path: &str, name: &str, current: bool) -> ShelfRow {
         ShelfRow { id: ntpath::normcase(path), name: name.into(), detail: String::new(),
-                   hint: String::new(), current, size_of: None }
+                   hint: String::new(), current, size_of: None, missing: false, left: true }
     }
 
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],
@@ -173,14 +179,26 @@ mod tests {
     }
 
     #[test]
-    fn strata_launchers_show_their_size_and_are_never_deletable() {
+    fn strata_launchers_show_their_size_and_the_selected_one_is_never_deletable() {
         let mut sh = [shelf(r"C:\L\run-a.bat", "Qwen", true), shelf(r"C:\L\run-b.bat", "GLM", false)];
         sh[0].detail = "run-a.bat".into();
         let sizes = HashMap::from([(sh[0].id.clone(), Some(34 * GIB)), (sh[1].id.clone(), None)]);
         let r = rows(&page("strata", true, &sh, &[], &sizes, &[]));
         assert_eq!(r[0].second, "In use · 34.0 GB · run-a.bat");
         assert_eq!(r[1].second, "", "a size that cannot be read is not guessed");
-        assert!(r.iter().all(|r| !r.deletable));
+        assert!(!r[0].deletable && r[1].deletable);
+        // parked behind another engine it stays just the same
+        assert!(!rows(&page("strata", false, &sh, &[], &sizes, &[]))[0].deletable);
+        // one file gone: cannot be used, the rest may still go; all gone: nothing left to delete
+        sh[1].missing = true;
+        let r = rows(&page("strata", true, &sh, &[], &sizes, &[]));
+        assert_eq!(r[1].second, "Model files missing");
+        assert!(!r[1].usable && r[1].deletable);
+        sh[1].left = false;
+        assert!(!rows(&page("strata", true, &sh, &[], &sizes, &[]))[1].deletable);
+        // a question is up already, or a switch is on its way
+        sh[1].left = true;
+        assert!(!rows(&PageIn { can_delete: false, ..page("strata", true, &sh, &[], &sizes, &[]) })[1].deletable);
     }
 
     #[test]

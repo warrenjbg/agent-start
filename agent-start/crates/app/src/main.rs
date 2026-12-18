@@ -13,6 +13,7 @@ mod hermes_poll;
 mod load_watch;
 mod models_ctl;
 mod models_page;
+mod strata_delete;
 mod panels;
 mod picker_ctl;
 mod settings_ctl;
@@ -526,7 +527,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl) {
         shelf,
         files: c.files().map_or(&[], |f| f.rows()),
         // not before the list says which model is set to start
-        can_delete: read.is_some() && c.files().is_some_and(|f| f.can_choose()) && !ctl.switch_waiting(),
+        can_delete: read.is_some() && c.can_ask_delete() && !ctl.switch_waiting(),
         sizes: c.sizes(),
         favs: c.favourites(),
     });

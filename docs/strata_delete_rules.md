@@ -1,6 +1,6 @@
-# Deleting a Strata model: proposed rules
+# Deleting a Strata model: the rules
 
-Status: proposed, not built. The owner approves these before any code is written.
+Status: approved by the owner and built (`strata_delete.rs` in core, system and app).
 
 ## Why it needs its own rules
 
@@ -14,7 +14,7 @@ names several things:
 Launchers share files. Of the 8 run configs on this PC, the Q4 and the Q8 model are each started by two launchers (the
 normal one and the 512K one).
 
-## Proposed rules
+## Rules
 
 1. **Only the `.gguf` files the launcher's run config names are deleted,** plus the other parts of a split file when
    it names the first one (the two Swift launchers name part 1 of 2). That is nearly all of the space the launcher uses.
@@ -23,11 +23,14 @@ normal one and the 512K one).
    it, which breaks the app's rule of removing only files the user was shown. The launcher then shows "Model files
    missing" and can't be used until the files are back.
 3. **The question lists everything:** each file with its size and folder, the total, and every other launcher that
-   uses any of them ("Also used by run-...-512k.bat, which will stop working").
+   uses any of them ("Also used by run-...-512k.bat, which will stop working"). A file whose data has another name on
+   disk (a hard link: the Q6 and Q8 models share their part 2 that way) is marked as freeing nothing, and a launcher
+   that uses the other name is not listed: it keeps working.
 4. **Refused, with nothing deleted, when:**
    - any launcher that uses one of the files is the one Strata is set to start, in use or parked
    - any Strata is running (its command line names a run config, not the files, so every file counts as in use)
-   - a launcher or run config in the Strata folders can't be read (it might use the files too)
+   - a launcher or run config in the Strata folders can't be read (it might use the files too); one that does not
+     exist, on a drive that is there, can start nothing and does not count
    - a file is named by a relative path, is a link, is read-only, or has changed since the question was shown
    - a file is in the llama.cpp models folder (delete it on that tab)
 5. **All files are checked before the first is deleted,** and each is checked again right before its own removal, with

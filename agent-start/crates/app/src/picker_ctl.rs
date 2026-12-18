@@ -800,6 +800,9 @@ pub struct ShelfRow {
     /// the model this engine is set to (in use, or parked while another engine is)
     pub current: bool,
     pub size_of: Option<SizeOf>,
+    /// Strata: a model file its run config names is not there / at least one is
+    pub missing: bool,
+    pub left: bool,
 }
 
 /// config.json as it would be with `engine` in use: that engine's parked launch settings come back
@@ -820,7 +823,7 @@ pub fn shelf(cfg: &PyValue, engine: &str) -> (Vec<ShelfRow>, bool) {
         "llama_cpp" => llama_models::configured_program(&there).is_some(),
         _ => !model_menu::strata_folders(&there).is_empty(),
     };
-    (shelf_rows(&list_rows(&there).1), ready)
+    (shelf_rows(&all_rows(&there).1), ready)
 }
 
 /// A row's id, its quiet detail, and where its size comes from. None: it names no model file.
@@ -851,7 +854,12 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
             let key = tray_key(&r.label);
             let name = key.split_once(" · ").map_or(key.as_str(), |p| p.0).trim().to_string();
             let (id, detail, size_of) = shelf_id(&r.pick)?;
-            Some(ShelfRow { id, name, detail, hint, current: r.current, size_of })
+            let there = match &size_of {
+                Some(SizeOf::RunConfig(c)) => launchers::strata_model_there(c),
+                _ => None,
+            };
+            let (missing, left) = there.unwrap_or_default();
+            Some(ShelfRow { id, name, detail, hint, current: r.current, size_of, missing, left })
         })
         .collect()
 }
@@ -865,7 +873,7 @@ pub fn shelf_write(cfg: &PyValue, engine: &str, id: &str) -> Option<(ConfigWrite
 fn shelf_write_from(cfg: &PyValue, engine: &str, id: &str, rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>))
     -> Option<(ConfigWrite, String)> {
     let mut p = PickerCtl::from_cfg(cfg_for(cfg, engine), rows_of);
-    let i = p.rows.iter().position(|r| shelf_id(&r.pick).is_some_and(|(x, ..)| x == id))?;
+    let i = p.rows.iter().position(|r| shelf_id(&r.pick).is_some_and(|(x, ..)| x == id) && !files_gone(r))?;
     p.choose(i);
     if backend_of(&cfg.to_serde()) == engine {
         return p.write();
@@ -979,7 +987,25 @@ fn basalt_rows(cfg: &PyValue, packs: &[String]) -> Vec<Row> {
 }
 
 /// The rows for the engine in `cfg`, and where they come from.
+/// The models to choose from: a Strata launcher whose model files are gone is left out (the Models page still shows
+/// it), unless it is the one in use.
 fn list_rows(cfg: &PyValue) -> (String, Vec<Row>) {
+    let (source, mut rows) = all_rows(cfg);
+    rows.retain(|r| r.current || !files_gone(r));
+    (source, rows)
+}
+
+/// A Strata launcher whose run config names a model file that is not there: it cannot start.
+fn files_gone(r: &Row) -> bool {
+    match &r.pick {
+        Pick::Strata { info, .. } => {
+            info.config_path.as_deref().and_then(launchers::strata_model_there).is_some_and(|(missing, _)| missing)
+        }
+        _ => false,
+    }
+}
+
+fn all_rows(cfg: &PyValue) -> (String, Vec<Row>) {
     let json = cfg.to_serde();
     if backend_of(&json) == "basalt" {
         let folder = crate::settings_ctl::basalt_folder(&json);

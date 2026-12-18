@@ -26,6 +26,7 @@ use agent_start_system::hf_download::{self as hf, DownloadOpts};
 use agent_start_system::model_files::{WinModelFs, basalt_servers, llama_servers};
 
 use crate::models_page;
+use crate::strata_delete::{DiskStrata, StrataDelete};
 use crate::picker_ctl::{ENGINES, ShelfRow, SizeOf};
 
 /// config.json as it is now, read right before a delete; unreadable: the delete is refused.
@@ -171,6 +172,10 @@ pub struct ModelsCtl {
     answers: Receiver<Answer>,
     packs: FolderFlow,
     pack_answers: Receiver<Answer>,
+    /// Delete on the Strata tab
+    strata: StrataDelete,
+    /// the page was left while a Strata delete ran: it closes after it
+    closing: bool,
     cfg_path: PathBuf,
     state_path: PathBuf,
     favs: Vec<String>,
@@ -247,6 +252,8 @@ impl ModelsCtl {
         let files = Arc::new(DiskPacks { cfg_path: self.cfg_path.clone() });
         (self.packs, self.pack_answers) = Self::make_flow(packs, files, &self.dirty);
         self.switch_ask = None;
+        self.closing = false;
+        self.strata.clear_message();
         self.refresh();
     }
 
@@ -381,6 +388,10 @@ impl ModelsCtl {
     pub fn ask_delete(&mut self, id: &str) {
         self.note.clear();
         self.switch_ask = None;
+        if self.engine() == "strata" {
+            self.strata.ask(id);
+            self.dirty.set(true);
+        }
         let Some(f) = self.files_mut() else { return };
         let row = f.rows().iter().find(|r| ntpath::normcase(&r.file.path) == id).map(|r| r.id);
         if row.is_some() && f.choose(row) {
@@ -399,6 +410,7 @@ impl ModelsCtl {
     /// Keep: whatever question is open goes, nothing happens.
     pub fn keep(&mut self) {
         self.switch_ask = None;
+        self.strata.keep();
         if let Some(f) = self.files_mut() {
             f.keep();
         }
@@ -407,7 +419,12 @@ impl ModelsCtl {
 
     /// A question is open (or its delete runs): nothing else is picked until it is answered.
     pub fn asking(&self) -> bool {
-        self.switch_ask.is_some() || self.files().is_some_and(|f| f.asked().is_some())
+        self.switch_ask.is_some() || !self.strata.idle() || self.files().is_some_and(|f| f.asked().is_some())
+    }
+
+    /// The tab shown takes a delete question now.
+    pub fn can_ask_delete(&self) -> bool {
+        self.strata.idle() && self.files().is_none_or(|f| f.can_choose())
     }
 
     /// Yes: a delete starts here, unless a switch is on its way (`switching`: the file may be the model it goes to); a
@@ -421,6 +438,10 @@ impl ModelsCtl {
             self.keep();
             self.refuse("Not deleted: a switch of models is under way. Try again after it.".into());
             return None;
+        }
+        if self.engine() == "strata" {
+            self.strata.confirm();
+            self.dirty.set(true);
         }
         if let Some(f) = self.files_mut() {
             f.confirm();
@@ -436,13 +457,17 @@ impl ModelsCtl {
     /// Something here would be cut short by the app exiting for an update: a download, a delete, or the delete
     /// question waiting for an answer.
     pub fn holds_exit(&self) -> bool {
-        self.downloading || [&self.flow, &self.packs].iter().any(|f| f.busy() || f.asked().is_some())
+        self.downloading
+            || !self.strata.idle()
+            || [&self.flow, &self.packs].iter().any(|f| f.busy() || f.asked().is_some())
     }
 
     /// A close that waited for a delete may go ahead now.
     pub fn close_pending_done(&mut self) -> bool {
         let waited = |f: &mut FolderFlow| f.closing() && !f.closed() && f.can_close() && f.close();
-        let done = waited(&mut self.flow) | waited(&mut self.packs);
+        let strata = self.closing && !self.strata.deleting();
+        self.closing &= !strata;
+        let done = waited(&mut self.flow) | waited(&mut self.packs) | strata;
         done && self.closed()
     }
 
@@ -458,9 +483,11 @@ impl ModelsCtl {
         let (hf_tx, hf_rx) = channel();
         let mut me = ModelsCtl {
             shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
-            tab: 0, packs, pack_answers, cfg_path, state_path, favs, sizes: HashMap::new(), sized: RefCell::default(),
+            tab: 0, packs, pack_answers, state_path, favs, sizes: HashMap::new(), sized: RefCell::default(),
+            strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
             switch_ask: None, note: String::new(), pack_free: None,
-            flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx, listing: None, hf_picked: Vec::new(), batch: Vec::new(),
+            cfg_path, flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx,
+            listing: None, hf_picked: Vec::new(), batch: Vec::new(),
             batch_total: 0, part_bytes: 0, ua: String::new(),
             listing_busy: false, downloading: false, stop: Arc::new(AtomicBool::new(false)), dl_status: String::new(),
             dl_tone: 0, dl_frac: -1.0, progress: DownloadProgress::default(), t0: Instant::now(), free: None,
@@ -469,9 +496,9 @@ impl ModelsCtl {
         me
     }
 
-    /// Both folder views are closed (the page was left).
+    /// Both folder views are closed and no Strata delete runs (the page was left).
     pub fn closed(&self) -> bool {
-        self.flow.closed() && self.packs.closed()
+        !self.strata.deleting() && self.flow.closed() && self.packs.closed()
     }
 
     pub fn list_files(&mut self, repo: &str, ua: &str) {
@@ -610,6 +637,14 @@ impl ModelsCtl {
         while let Ok(a) = self.pack_answers.try_recv() {
             self.packs.answer(a);
         }
+        let (changed, ended) = self.strata.poll();
+        if changed {
+            self.dirty.set(true);
+        }
+        if ended {
+            // what is there, its size and the free space again; the outcome's line stays
+            self.refresh();
+        }
         while let Ok(m) = self.hf_rx.try_recv() {
             match m {
                 HfMsg::Listed(r) => {
@@ -691,13 +726,13 @@ impl ModelsCtl {
 
     pub fn view(&self) -> View {
         let f = self.files();
-        let (message, t) = f.map_or(("", 0), |f| (f.message().0, tone(f.message().1)));
+        let (message, t) = f.map_or_else(|| self.strata.message(), |f| (f.message().0, tone(f.message().1)));
         let (message, t) = if self.note.is_empty() { (message, t) } else { (self.note.as_str(), 2) };
         let asked = f.and_then(|f| f.asked().filter(|_| !f.question().is_empty()).map(|a| (a, f.question())));
         let (asking, question) = match (&self.switch_ask, asked) {
             (Some((id, q)), _) => (id.clone(), q.clone()),
             (None, Some((a, q))) => (ntpath::normcase(&a.path), q.to_string()),
-            _ => Default::default(),
+            _ => self.strata.question().unwrap_or_default(),
         };
         let hf_rows = self.listing.as_ref().map_or_else(Vec::new, |l| {
             l.files.iter().enumerate().map(|(i, h)| {
@@ -732,8 +767,10 @@ impl ModelsCtl {
     /// The window closes: a running delete keeps the window (false); a download keeps running to its end.
     pub fn close(&mut self) -> bool {
         self.switch_ask = None;
+        self.strata.keep();
+        self.closing = self.strata.deleting();
         let (a, b) = (self.flow.close(), self.packs.close());
-        a && b
+        a && b && !self.closing
     }
 }
 
@@ -893,6 +930,51 @@ mod tests {
         assert_eq!(m2.favourites(), [models_page::fav_key("basalt", &b)]);
         assert!(m.close() && m.closed());
         drop(m2);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// Delete on the Strata tab: asked in place, gone with Keep or another tab, and the page waits for a delete.
+    #[test]
+    fn a_strata_delete_is_asked_first_and_holds_the_page() {
+        let (tmp, ..) = pack_home("strata");
+        let mut m = ModelsCtl::new("", "", &tmp);
+        let fake = Arc::new(crate::strata_delete::tests::FakeStrata::default());
+        m.strata = StrataDelete::new(fake.clone());
+        let strata = ENGINES.iter().position(|(id, _)| *id == "strata").unwrap();
+        m.set_tab(strata);
+        let until = |m: &mut ModelsCtl, what: &dyn Fn(&ModelsCtl) -> bool| {
+            let t0 = Instant::now();
+            while !what(m) {
+                m.poll();
+                assert!(t0.elapsed().as_secs() < 20);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let asked = |m: &ModelsCtl| !m.view().question.is_empty();
+        m.ask_delete("a");
+        until(&mut m, &asked);
+        assert!(m.view().asking == "a" && m.view().deletes && m.asking() && m.holds_exit() && !m.can_ask_delete());
+        m.set_tab((strata + 1) % ENGINES.len());
+        assert!(!asked(&m) && !m.asking(), "another tab answers Keep");
+        m.set_tab(strata);
+        m.ask_delete("a");
+        until(&mut m, &asked);
+        assert_eq!(m.confirm(true), None);
+        assert!(!asked(&m) && m.view().message.contains("Not deleted"), "a switch is on its way");
+        assert!(fake.ran.lock().unwrap().is_empty());
+        m.ask_delete("a");
+        until(&mut m, &asked);
+        assert_eq!(m.confirm(false), None);
+        assert!(!m.close() && !m.closed() && m.holds_exit(), "the page waits for it");
+        let t0 = Instant::now();
+        while !m.close_pending_done() {
+            m.poll();
+            assert!(t0.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(m.closed());
+        assert_eq!(*fake.ran.lock().unwrap(), ["a"]);
+        assert!(m.view().message.contains("Deleted a.gguf"));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

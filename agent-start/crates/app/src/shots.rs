@@ -284,13 +284,14 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     let q = "qwen4-35b-a3b-ud-q4_k_xl";
     let no_delete = |r: FileRow| FileRow { deletable: false, ..r };
     let twin = |s: &str, note: &str, hint: &str| {
-        no_delete(FileRow { id: s.into(), hint: hint.into(), ..row(q, s, note, true, false) })
+        FileRow { id: s.into(), hint: hint.into(), ..row(q, s, note, true, false) }
     };
     w.set_rows(ModelRc::new(VecModel::from(vec![
         twin("In use · 34.0 GB · run-qwen4-35b-512k.bat", "in use", "512K context"),
         twin("34.0 GB · run-qwen4-35b.bat", "", "256K context"),
-        no_delete(row("GLM-4.5-Air", "61.2 GB · run-glm.bat", "", true, true)),
-        no_delete(row("gpt-oss-120b", "run-oss.bat", "", true, false)),
+        row("GLM-4.5-Air", "61.2 GB · run-glm.bat", "", true, true),
+        FileRow { usable: false,
+                  ..no_delete(row("gpt-oss-120b", "Model files missing · run-oss.bat", "", true, false)) },
     ])));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-{t}.bmp")));
     // off: the current launcher "Selected"
@@ -301,6 +302,21 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-off-{t}.bmp")));
     w.set_serving(true);
     hover_shot(win, &ui, (150.0, ROW2_Y), &dir.join(format!("models-strata-hover-{t}.bmp")));
+    // delete on a Strata launcher: every file, and the other launcher that stops working
+    let file = |n: &str, gib: u64| agent_start_core::model_files::ModelFile {
+        path: format!(r"C:\Users\someone\Downloads\Strata-main\Strata-data\models\swift-IQ3_XXS\{n}"),
+        name: n.into(), size: gib << 30, mtime_ns: 0 };
+    let plan = agent_start_core::strata_delete::Plan {
+        id: String::new(),
+        launcher: "run-qwen4-35b.bat".into(),
+        files: vec![file("trunk40.gguf", 22), file("Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf", 11)],
+        linked: vec![false, true],
+        also: vec!["run-qwen4-35b-512k.bat".into()],
+    };
+    w.set_asking("34.0 GB · run-qwen4-35b.bat".into());
+    w.set_question(agent_start_core::strata_delete::question(&plan).into());
+    shoot(win, &ui, 330, 900, &dir.join(format!("models-strata-delete-{t}.bmp")));
+    w.set_question("".into());
     // Basalt's packs: a favourite first, the one in use; then looked at while another engine runs, the switch asked
     tab(2);
     w.set_title("nano".into());

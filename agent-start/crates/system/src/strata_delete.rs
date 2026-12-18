@@ -27,8 +27,11 @@ fn surely_gone(path: &str) -> bool {
     gone(path) && Path::new(&format!("{drive}{root}")).is_dir()
 }
 
+/// (to delete, used anywhere): core::strata_delete::files_of
+type Files = (Vec<String>, Vec<String>);
+
 /// The run config's files (to delete, used anywhere); Ok(None): it does not exist. Err: part of a sentence.
-fn config_files(path: &str) -> Result<Option<(Vec<String>, Vec<String>)>, String> {
+fn config_files(path: &str) -> Result<Option<Files>, String> {
     if !ntpath::isabs(path) {
         return Err("is named without its full path".into());
     }

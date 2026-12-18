@@ -68,6 +68,7 @@ PROTECTED: tuple[tuple[str, str], ...] = (
     ("agent-start/crates/*/hf_download.rs", "writes, resumes and deletes files in a folder the user also uses"),
     ("agent-start/crates/*/model_files.rs", "deletes model files the user picked"),
     ("agent-start/crates/*/folder_flow.rs", "decides which file is handed to the model files delete, and when"),
+    ("agent-start/crates/*/strata_delete.rs", "decides which files of a Strata launcher may be deleted"),
     ("agent-start/crates/*/hermes_alias.rs", "decides what is written to Hermes' configuration"),
     ("agent-start/crates/system/src/hermes.rs", "the one place that runs hermes.exe"),
     ("agent-start/crates/system/src/hermes_link.rs", "holds a Hermes ticket and talks to Hermes' gateway"),
