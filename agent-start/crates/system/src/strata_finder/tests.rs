@@ -288,7 +288,8 @@ fn make_managed(parent: &Path) -> PathBuf {
     let version = home.join("terminal").join("0.1.83");
     fs::create_dir_all(home.join("install")).unwrap();
     fs::create_dir_all(version.join("serve")).unwrap();
-    fs::create_dir_all(version.join("python").join("Lib")).unwrap();
+    fs::create_dir_all(version.join("python").join("Lib").join("site-packages")).unwrap();
+    fs::create_dir_all(version.join("python").join("DLLs")).unwrap();
     fs::write(version.join("serve").join("server.py"), "").unwrap();
     fs::write(version.join("python").join("python.exe"), "").unwrap();
     fs::write(version.join("python").join("python312.dll"), "").unwrap();
@@ -337,6 +338,8 @@ fn the_installers_own_layout_is_found() {
 fn another_accounts_plant_in_the_installers_layout_is_refused() {
     let parts = ["", "install", r"install\run-a.bat", r"install\strata-a.json", "terminal", r"terminal\current",
                  r"terminal\current\python", r"terminal\current\python\python.exe", r"terminal\current\python\Lib",
+                 r"terminal\current\python\Lib\site-packages", r"terminal\current\python\DLLs",
+                 r"terminal\current\python\python312.dll",
                  r"terminal\0.1.83", r"terminal\0.1.83\serve", r"terminal\0.1.83\serve\server.py",
                  r"terminal\0.1.83\python", r"terminal\0.1.83\python\python.exe"];
     let t = tmp("managed-plant");
@@ -393,6 +396,56 @@ fn links_and_servers_outside_the_installers_folder_are_refused() {
     moved_behind_link(e.clone(), t.0.join("e").join("real"));
     none(&e, "the whole folder is a link");
     none(&t.0.join("nowhere"), "not there");
+    // a folder Python loads from, or one on the way to python.exe, is a link
+    for (i, part) in ["python", r"python\Lib", r"python\Lib\site-packages", r"python\DLLs"].iter().enumerate() {
+        let f = make_managed(&t.0.join(format!("f{i}")));
+        moved_behind_link(f.join("terminal").join("0.1.83").join(part), f.join("moved"));
+        none(&f, part);
+    }
+    // terminal\current reaches the version through another link
+    let g = make_managed(&t.0.join("g"));
+    fs::remove_dir(g.join("terminal").join("current")).unwrap();
+    junction(&g.join("terminal").join("mid"), &g.join("terminal").join("0.1.83"));
+    junction(&g.join("terminal").join("current"), &g.join("terminal").join("mid"));
+    none(&g, "a link to a link");
+}
+
+/// terminal\current may lead to another version than the server's: that version's folders count as well.
+#[cfg(windows)]
+#[test]
+fn the_version_behind_the_link_is_checked_too() {
+    let t = tmp("managed-two");
+    let home = make_managed(&t.0);
+    let (versions, link) = (home.join("terminal"), home.join("terminal").join("current"));
+    let newer = versions.join("0.1.84");
+    fs::create_dir_all(&newer).unwrap();
+    fs::rename(versions.join("0.1.83").join("python"), newer.join("python")).unwrap();
+    fs::remove_dir(&link).unwrap();
+    junction(&link, &newer);
+    assert_eq!(managed_search(&home, trusting()).len(), 1, "found when all is well");
+    for part in ["", "python", r"python\python.exe"] {
+        let target = k(&if part.is_empty() { newer.clone() } else { newer.join(part) });
+        let trust: Arc<TrustFn> =
+            Arc::new(move |p: &str| (ntpath::normcase(&ntpath::normpath(p)) == target).then(|| "planted".into()));
+        assert!(managed_search(&home, trust).is_empty(), "{part:?}");
+    }
+}
+
+/// The check right before a launcher is adopted asks for the same shape as the search: here serve\ became a link in
+/// between.
+#[cfg(windows)]
+#[test]
+fn the_installers_layout_is_checked_again_before_adoption() {
+    let t = tmp("managed-again");
+    let home = make_managed(&t.0);
+    let found = managed_search(&home, trusting());
+    let bat = best_launcher(&found[0]);
+    assert!(vet_launcher_with(&bat, trusting().as_ref()).is_ok());
+    let serve = home.join("terminal").join("0.1.83").join("serve");
+    fs::rename(&serve, t.0.join("elsewhere")).unwrap();
+    junction(&serve, &t.0.join("elsewhere"));
+    let err = vet_launcher_with(&bat, trusting().as_ref()).unwrap_err();
+    assert!(err.contains("not a plain folder"), "{err}");
 }
 
 /// The link's own permission list counts, not only that of the folder it leads to.
@@ -415,7 +468,9 @@ fn everyone_may_write(link: &Path) {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
-    use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
     use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity};
     use windows::core::PCWSTR;
     let me = sec::current_user_sid().unwrap();
