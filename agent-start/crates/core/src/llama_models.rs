@@ -660,6 +660,38 @@ pub fn last_model(args: &[String]) -> Option<String> {
     vals.last().map(|v| py_strip(v).to_string())
 }
 
+/// Every .gguf file the settings start an engine with (the model, its vision or draft file), absolute: named in
+/// launch_cmd, in use or parked in any engine profile. A split file's first part brings all its parts. A relative
+/// name counts from launch_cwd and from the program's folder.
+pub fn ggufs_in_settings(cfg: &PyValue) -> Vec<String> {
+    let mut launches = vec![cfg];
+    if let Some(PyValue::Dict(profiles)) = cfg.get(crate::engine_profiles::PROFILES_KEY) {
+        launches.extend(profiles.iter().map(|(_, p)| p));
+    }
+    let mut out = Vec::new();
+    for launch in launches {
+        let cmd = launch_cmd(launch);
+        let cwd = launch.get("launch_cwd").filter(|v| truthy(v)).map(py_str).unwrap_or_default();
+        let prog_dir = cmd.first().map(|p| ntpath::dirname(strip_dq(py_strip(p))).to_string()).unwrap_or_default();
+        for a in &cmd {
+            let v = if a.starts_with('-') { a.split_once('=').map_or("", |(_, v)| v) } else { a.as_str() };
+            let v = strip_dq(py_strip(v));
+            if !v.to_lowercase().ends_with(".gguf") {
+                continue;
+            }
+            for base in [&cwd, &prog_dir] {
+                let p = ntpath::normpath(&ntpath::join(base, v)); // an absolute v stays itself
+                for part in crate::strata_tuning::split_parts(&p) {
+                    if !out.contains(&part) {
+                        out.push(part);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The model file the configured launch loads, absolute (fit_model_path; `launch_cwd` is used when it is a
 /// folder: `is_dir`).
 pub fn current_model_path(cfg: &PyValue, is_dir: &dyn Fn(&str) -> bool) -> Option<String> {

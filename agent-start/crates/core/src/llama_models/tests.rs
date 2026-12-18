@@ -145,3 +145,16 @@ fn golden_labels_and_choices() {
     }
     assert!(n > 20);
 }
+
+#[test]
+fn ggufs_in_settings_are_every_file_a_launch_names() {
+    let cfg = crate::pyjson::from_serde(&serde_json::json!({"backend": "basalt",
+        "launch_cmd": [r"D:\b\basalt.exe", "serve", r"D:\m\A.basalt"],
+        "engine_profiles": {"llama_cpp": {"launch_cwd": r"D:\w", "launch_cmd": [r"C:\l\llama-server.exe",
+            "-m", r"D:\m\S-00001-of-00002.gguf", r"--mmproj=D:\m\v.GGUF", "-md", "draft.gguf", "--port", "1"]}}}));
+    assert_eq!(ggufs_in_settings(&cfg), [r"D:\m\S-00001-of-00002.gguf", r"D:\m\S-00002-of-00002.gguf", r"D:\m\v.GGUF",
+                                         r"D:\w\draft.gguf", r"C:\l\draft.gguf"]);
+    let cfg = crate::pyjson::from_serde(&serde_json::json!({"launch_cmd": ["l.exe", "-m", "\"D:\\m\\a.gguf\""]}));
+    assert_eq!(ggufs_in_settings(&cfg), [r"D:\m\a.gguf"]);
+    assert!(ggufs_in_settings(&crate::pyjson::from_serde(&serde_json::json!({}))).is_empty());
+}

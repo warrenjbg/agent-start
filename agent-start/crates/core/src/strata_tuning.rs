@@ -246,7 +246,7 @@ pub fn model_parts(run_cfg: &PyValue) -> (Vec<String>, Vec<String>) {
 }
 
 /// Every part of a split .gguf named by its first one; any other path is itself.
-fn split_parts(path: &str) -> Vec<String> {
+pub(crate) fn split_parts(path: &str) -> Vec<String> {
     let whole = || vec![path.to_string()];
     let Some(cut) = path.len().checked_sub("-00001-of-00002.gguf".len()) else { return whole() };
     let Some((stem, tail)) = path.split_at_checked(cut) else { return whole() };

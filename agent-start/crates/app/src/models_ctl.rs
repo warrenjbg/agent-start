@@ -28,8 +28,20 @@ use agent_start_system::model_files::{WinModelFs, basalt_servers, llama_servers}
 use crate::models_page;
 use crate::picker_ctl::{ENGINES, ShelfRow, SizeOf};
 
-/// model_files on the real disk. delete is model_files::delete and nothing else.
-pub struct DiskFiles;
+/// config.json as it is now, read right before a delete; unreadable: the delete is refused.
+fn settings_now(cfg_path: &std::path::Path, file: &ModelFile) -> Result<PyValue, ModelFileError> {
+    config_store::load_config(cfg_path).map_err(|_| ModelFileError {
+        kind: FileKind::Failed,
+        message: format!("The settings could not be read, so {} was not deleted.", model_files::label(file)),
+    })
+}
+
+/// model_files on the real disk. delete is model_files::delete and nothing else, after one more refusal: a file the
+/// settings start an engine with (in use or parked, every part of a split one), as config.json at `cfg_path` says
+/// right before it.
+pub struct DiskFiles {
+    pub cfg_path: PathBuf,
+}
 
 impl FolderFiles for DiskFiles {
     fn list_folder(&self, dest: &str) -> Vec<ModelFile> {
@@ -42,6 +54,19 @@ impl FolderFiles for DiskFiles {
         model_files::is_served(path, keys, &WinModelFs)
     }
     fn delete(&self, file: &ModelFile, folder: &str, serving: &BTreeSet<String>) -> Result<u64, ModelFileError> {
+        let cfg = settings_now(&self.cfg_path, file)?;
+        let mut selected = BTreeSet::new();
+        for p in agent_start_core::llama_models::ggufs_in_settings(&cfg) {
+            selected.extend(agent_start_system::model_files::realpath(&p).map(|r| ntpath::normcase(&r)));
+            selected.insert(ntpath::normcase(&p));
+        }
+        if model_files::is_served(&file.path, &selected, &WinModelFs) {
+            return Err(ModelFileError {
+                kind: FileKind::Selected,
+                message: format!("{} belongs to the model an engine is set to start; choose another model first, then \
+                                  delete it.", model_files::label(file)),
+            });
+        }
         model_files::delete(file, folder, serving, &WinModelFs)
     }
 }
@@ -69,12 +94,7 @@ impl FolderFiles for DiskPacks {
         "No .basalt packs in this folder."
     }
     fn delete(&self, file: &ModelFile, folder: &str, serving: &BTreeSet<String>) -> Result<u64, ModelFileError> {
-        let Ok(cfg) = config_store::load_config(&self.cfg_path) else {
-            return Err(ModelFileError {
-                kind: FileKind::Failed,
-                message: format!("The settings could not be read, so {} was not deleted.", model_files::label(file)),
-            });
-        };
+        let cfg = settings_now(&self.cfg_path, file)?;
         let selected = agent_start_core::basalt_launch::packs_in_settings(&cfg).into_iter().collect();
         model_files::delete_pack(file, folder, serving, &selected, &WinModelFs)
     }
@@ -98,6 +118,8 @@ pub fn download_dir(cfg: &serde_json::Value) -> String {
     ntpath::join(&ntpath::join(&home, "Downloads"), "llama-models")
 }
 
+/// A read of the list that has not answered for this long (a dead network folder) no longer holds back the next.
+const SHELF_STUCK: std::time::Duration = std::time::Duration::from_secs(60);
 /// How often the list of models is read again while the page is shown.
 const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -157,7 +179,7 @@ pub struct ModelsCtl {
     sized: RefCell<HashSet<String>>,
     /// each engine's models as last read on a worker; the read under way or last made (its engine, settings, time)
     shelves: HashMap<&'static str, (Vec<ShelfRow>, bool)>,
-    shelf_busy: Cell<bool>,
+    shelf_busy: RefCell<HashMap<&'static str, Instant>>,
     shelf_read: RefCell<Option<(&'static str, PyValue, Instant)>>,
     /// a model of another engine picked while this one runs: (its row id, the question) waits for an answer
     switch_ask: Option<(String, String)>,
@@ -218,7 +240,10 @@ impl ModelsCtl {
     /// and with it the folder it writes to.
     pub fn reopen(&mut self, dest: &str, packs: &str) {
         let dest = if self.downloading { self.flow.dest_dir().to_string() } else { dest.to_string() };
-        (self.flow, self.answers) = Self::make_flow(&dest, Arc::new(DiskFiles), &self.dirty);
+        (self.flow, self.answers) = {
+            let files = Arc::new(DiskFiles { cfg_path: self.cfg_path.clone() });
+            Self::make_flow(&dest, files, &self.dirty)
+        };
         let files = Arc::new(DiskPacks { cfg_path: self.cfg_path.clone() });
         (self.packs, self.pack_answers) = Self::make_flow(packs, files, &self.dirty);
         self.switch_ask = None;
@@ -271,13 +296,14 @@ impl ModelsCtl {
     }
 
     /// Read the tab's models on a worker (folders and launchers may sit on a slow drive): at once for another tab or
-    /// changed settings, else again every few seconds. One read at a time; poll() takes it.
+    /// changed settings, else again every few seconds. One read at a time for each engine; poll() takes it.
     pub fn want_shelf(&self, cfg: &PyValue) {
         let engine = self.engine();
         let fresh = self.shelf_read.borrow().as_ref().is_some_and(|(e, c, at)| {
             *e == engine && c == cfg && at.elapsed() < SHELF_EVERY
         });
-        if fresh || self.shelf_busy.get() {
+        let busy = self.shelf_busy.borrow().get(engine).is_some_and(|at| at.elapsed() < SHELF_STUCK);
+        if fresh || busy {
             return;
         }
         *self.shelf_read.borrow_mut() = Some((engine, cfg.clone(), Instant::now()));
@@ -286,7 +312,9 @@ impl ModelsCtl {
             let (rows, ready) = crate::picker_ctl::shelf(&cfg, engine);
             let _ = tx.send(HfMsg::Shelf(engine, rows, ready));
         });
-        self.shelf_busy.set(spawned.is_ok());
+        if spawned.is_ok() {
+            self.shelf_busy.borrow_mut().insert(engine, Instant::now());
+        }
     }
 
     /// The tab's models as last read (None: not read yet), and whether its engine is set up.
@@ -421,15 +449,15 @@ impl ModelsCtl {
     /// `dest`: llama.cpp's models folder; `packs`: Basalt's ("" when it has none); `home`: the app's data folder.
     pub fn new(dest: &str, packs: &str, home: &std::path::Path) -> Self {
         let dirty = Rc::new(Cell::new(true));
-        let (flow, answers) = Self::make_flow(dest, Arc::new(DiskFiles), &dirty);
         let cfg_path = home.join("config.json");
+        let (flow, answers) = Self::make_flow(dest, Arc::new(DiskFiles { cfg_path: cfg_path.clone() }), &dirty);
         let state_path = home.join("state.json");
         let (packs, pack_answers) =
             Self::make_flow(packs, Arc::new(DiskPacks { cfg_path: cfg_path.clone() }), &dirty);
         let favs = models_page::favourites_of(&config_store::load_state(&state_path));
         let (hf_tx, hf_rx) = channel();
         let mut me = ModelsCtl {
-            shelves: HashMap::new(), shelf_busy: Cell::new(false), shelf_read: RefCell::default(),
+            shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
             tab: 0, packs, pack_answers, cfg_path, state_path, favs, sizes: HashMap::new(), sized: RefCell::default(),
             switch_ask: None, note: String::new(), pack_free: None,
             flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx, listing: None, hf_picked: Vec::new(), batch: Vec::new(),
@@ -615,7 +643,7 @@ impl ModelsCtl {
                     self.dirty.set(true);
                 }
                 HfMsg::Shelf(engine, rows, ready) => {
-                    self.shelf_busy.set(false);
+                    self.shelf_busy.borrow_mut().remove(engine);
                     let new = (rows, ready);
                     // drawn again only for a change, or to ask for the tab picked meanwhile
                     if self.shelves.get(engine) != Some(&new) || engine != self.engine() {
@@ -760,6 +788,60 @@ mod tests {
         assert_eq!(disk.delete(&files[1], &dir, &none), Ok(6));
         assert!(std::path::Path::new(&a).is_file() && !std::path::Path::new(&b).exists(), "only B went");
         assert!(tmp.join("notes.txt").is_file());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// llama.cpp's delete on a real (temporary) folder, with another engine in use: no part of the model it is set to
+    /// start goes, and nothing goes while the settings cannot be read; another file goes, alone.
+    #[test]
+    fn a_gguf_is_deleted_only_when_the_settings_do_not_start_it() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-gguf-sel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dir = tmp.to_string_lossy().into_owned();
+        for n in ["S-00001-of-00002.gguf", "S-00002-of-00002.gguf", "other.gguf"] {
+            std::fs::write(tmp.join(n), b"aaaa").unwrap();
+        }
+        let first = ntpath::join(&dir, "S-00001-of-00002.gguf").to_uppercase(); // spelled another way
+        let cfg = serde_json::json!({"backend": "strata", "launch_cmd": [], "engine_profiles": {
+            "llama_cpp": {"launch_cmd": [r"D:\l\llama-server.exe", "-m", first]}}});
+        std::fs::write(tmp.join("config.json"), cfg.to_string()).unwrap();
+        std::fs::write(tmp.join("bad.json"), b"{not json").unwrap();
+        let disk = DiskFiles { cfg_path: tmp.join("config.json") };
+        let bad = DiskFiles { cfg_path: tmp.join("bad.json") };
+        let (files, none) = (disk.list_folder(&dir), BTreeSet::new());
+        assert_eq!(files.len(), 3);
+        for f in &files {
+            assert_eq!(bad.delete(f, &dir, &none).unwrap_err().kind, FileKind::Failed);
+            if f.name.starts_with("S-") {
+                assert_eq!(disk.delete(f, &dir, &none).unwrap_err().kind, FileKind::Selected, "{}", f.name);
+            }
+            assert!(std::path::Path::new(&f.path).is_file());
+        }
+        let other = files.iter().find(|f| f.name == "other.gguf").unwrap();
+        assert_eq!(disk.delete(other, &dir, &none), Ok(4));
+        assert_eq!(disk.list_folder(&dir).len(), 2, "only that one went");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// A read of one engine's list that never answers holds back neither another engine's nor, for ever, its own.
+    #[test]
+    fn a_stuck_list_read_does_not_block_the_others() {
+        let (tmp, ..) = pack_home("stuck");
+        let m = ModelsCtl::new("", "", &tmp);
+        let cfg = agent_start_core::pyjson::from_serde(&serde_json::json!({}));
+        let started = |m: &ModelsCtl| m.shelf_read.borrow_mut().take().is_some();
+        m.shelf_busy.borrow_mut().insert("llama_cpp", Instant::now());
+        m.want_shelf(&cfg); // the first tab: Strata
+        assert!(started(&m), "another engine's read does not matter");
+        m.shelf_busy.borrow_mut().insert(m.engine(), Instant::now());
+        m.want_shelf(&cfg);
+        assert!(!started(&m), "its own still runs");
+        if let Some(old) = Instant::now().checked_sub(SHELF_STUCK) {
+            m.shelf_busy.borrow_mut().insert(m.engine(), old);
+            m.want_shelf(&cfg);
+            assert!(started(&m), "given up on");
+        }
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
