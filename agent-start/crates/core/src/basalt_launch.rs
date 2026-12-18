@@ -252,7 +252,7 @@ pub fn extra_problem(extra: &[String]) -> Option<String> {
                 MODEL_FLAG => "Model… (the pack)",
                 _ => "Settings (Agent Start reaches Basalt on 127.0.0.1)",
             };
-            return Some(format!("Set {name} with {place}, not in the extra arguments"));
+            return Some(format!("Use {place} for {name}"));
         }
         if let Some((_, why)) = REFUSED.iter().find(|(f, _)| *f == name) {
             return Some((*why).to_string());

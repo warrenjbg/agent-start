@@ -74,7 +74,7 @@ fn extra_arguments_may_not_hold_managed_or_refused_flags() {
     assert!(extra_problem(&s(&["--conversation-cache-mib", "512"])).is_none());
     for bad in ["--port", "--port=1", "--host", "--max-context", "--vision", "--spec", "--model"] {
         let why = extra_problem(&s(&[bad, "1"])).unwrap_or_default();
-        assert!(why.starts_with("Set "), "{bad}: {why}");
+        assert!(why.starts_with("Use "), "{bad}: {why}");
     }
     for bad in ["--lazy", "--web-port", "--config", "--health-loading"] {
         assert!(extra_problem(&s(&[bad])).is_some(), "{bad}");

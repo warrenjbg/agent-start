@@ -75,7 +75,7 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     overview_figures(&ui);
     serving(&ui);
     let w = ui.global::<PickerData>();
-    w.set_engines(strs(&["Strata", "llama.cpp"]));
+    w.set_engines(strs(&["Strata", "llama.cpp", "Basalt"]));
     w.set_engine_index(1);
     w.set_source(r"Models in C:\…\llama-models".into());
     // each row's fit badge, problems only: needs more (close apps) / the SSD; a fine or unknown fit says nothing
@@ -153,6 +153,25 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         ])));
         w.set_chosen(1);
         shoot(win, &ui, 330, 600, &dir.join(format!("picker-strata-{t}.bmp")));
+        // Basalt: the packs of its folder; context, vision and speculative decoding are in Settings (no controls)
+        let (keep_ctx, keep_vision, keep_source) = (w.get_ctx_labels(), w.get_vision_possible(), w.get_source());
+        w.set_engine_index(2);
+        w.set_source(r"Packs in D:\…\models\nano".into());
+        w.set_rows(ModelRc::new(VecModel::from(vec![
+            pr("NemoChonk-Nano-95B-A7B-MXFP4-MTP-VISION-V2", "Selected", true, ""),
+            pr("NemoChonk-Nano-95B-A7B-MXFP4", "", false, ""),
+        ])));
+        w.set_ctx_labels(strs(&[]));
+        w.set_vision_possible(false);
+        w.set_can_search(false);
+        w.set_current_same(true);
+        w.set_chosen(0);
+        shoot(win, &ui, 330, 600, &dir.join(format!("picker-basalt-{t}.bmp")));
+        w.set_ctx_labels(keep_ctx);
+        w.set_vision_possible(keep_vision);
+        w.set_can_search(true);
+        w.set_current_same(false);
+        w.set_source(keep_source);
         w.set_rows(ModelRc::new(VecModel::from(keep)));
         w.set_engine_index(keep_engine);
         w.set_chosen(keep_chosen);
@@ -384,6 +403,42 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     w.set_engine_locked(true);
     shoot(win, &ui, 330, 900, &dir.join(format!("settings-locked-{t}.bmp")));
     w.set_engine_locked(false);
+    // the engine page for Basalt: basalt.exe, its packs folder, Port, Context, Vision, Speculative decoding, extras
+    {
+        let keep = (w.get_engine_name(), w.get_program(), w.get_models_folder(), w.get_args(), w.get_port_labels(),
+                    w.get_port_index());
+        w.set_is_llama(false);
+        w.set_is_basalt(true);
+        w.set_engine_name("Basalt".into());
+        w.set_program(r"D:\basalt-nano\basalt-nemochonk-nano\bin\basalt.exe".into());
+        w.set_models_folder(r"D:\basalt-nano\models\nano".into());
+        w.set_port_labels(strs(&["Same as Strata · 8080", "Same as llama.cpp · 9931", "Own port · 8090"]));
+        w.set_port_index(2);
+        w.set_ctx_labels(strs(&["16K tokens", "32K tokens", "64K tokens", "128K tokens"]));
+        w.set_ctx_index(1);
+        w.set_vision_on(false);
+        w.set_spec_labels(strs(&["Pack default", "Off (--spec 0)", "Up to 2 tokens (--spec 2)",
+                                 "Up to 3 tokens (--spec 3)", "Up to 4 tokens (--spec 4)"]));
+        w.set_spec_index(0);
+        w.set_args("--conversation-cache-mib 768".into());
+        w.set_page(3);
+        shoot(win, &ui, 330, 900, &dir.join(format!("settings-basalt-{t}.bmp")));
+        // a typed flag that a control owns: refused under the field
+        w.set_last_field("args".into());
+        w.set_message("Use the Context choice for --max-context".into());
+        w.set_message_error(true);
+        shoot(win, &ui, 330, 900, &dir.join(format!("settings-basalt-error-{t}.bmp")));
+        w.set_message("".into());
+        w.set_message_error(false);
+        w.set_is_basalt(false);
+        w.set_is_llama(true);
+        w.set_engine_name(keep.0);
+        w.set_program(keep.1);
+        w.set_models_folder(keep.2);
+        w.set_args(keep.3);
+        w.set_port_labels(keep.4);
+        w.set_port_index(keep.5);
+    }
     // protected apps, "Add a running app" open
     w.set_message("".into());
     w.set_message_error(false);

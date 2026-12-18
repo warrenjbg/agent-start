@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
+use agent_start_core::basalt_launch as bl;
 use agent_start_core::config_store;
 use agent_start_core::engine_profiles;
 use agent_start_core::engines::llama_fit::{self, Largest};
@@ -23,12 +24,14 @@ use agent_start_system::llama_finder::{Found, Search};
 use crate::engine_ctl::ConfigWrite;
 
 /// (id, name) of the engines the Rust app runs (engines.choices()).
-pub const ENGINES: [(&str, &str); 2] = [("strata", "Strata"), ("llama_cpp", "llama.cpp")];
+pub const ENGINES: [(&str, &str); 3] = [("strata", "Strata"), ("llama_cpp", "llama.cpp"), ("basalt", "Basalt")];
 
 enum Pick {
     /// `found`: a launcher the whole-PC search found by itself (nobody picked it): vetted again before it is used
     Strata { info: Box<LauncherInfo>, file: Option<Tuning>, controls: Option<Controls>, found: bool },
     Llama { launch: LlamaLaunch },
+    /// Basalt: basalt.exe and its whole argument list for this pack (the flags Settings set are kept)
+    Basalt { program: String, args: Vec<String> },
 }
 
 struct Row {
@@ -295,7 +298,7 @@ impl PickerCtl {
             .iter()
             .filter_map(|r| match &r.pick {
                 Pick::Strata { info, .. } => Some(ntpath::normcase(&info.bat_path)),
-                Pick::Llama { .. } => None,
+                Pick::Llama { .. } | Pick::Basalt { .. } => None,
             })
             .collect();
         let json = self.cfg.to_serde();
@@ -539,6 +542,7 @@ impl PickerCtl {
                 Pick::Llama { launch } => llama_models::last_model(&launch.args)
                     .filter(|m| agent_start_core::ntpath::isabs(m))
                     .map(|model| Source::Llama { model, args: launch.args.clone() }),
+                Pick::Basalt { .. } => None,
             })
             .collect()
     }
@@ -551,6 +555,10 @@ impl PickerCtl {
         match self.engine_id.as_str() {
             "llama_cpp" if self.found.is_some() => "No .gguf model was found · download one in Models…".into(),
             "llama_cpp" => "No .gguf model in this folder · search this PC, or download one in Models…".into(),
+            "basalt" if bl::configured_program(&self.cfg).is_none() => {
+                "Choose basalt.exe in Settings (Engine) first".into()
+            }
+            "basalt" => "No .basalt pack in this folder · choose the packs folder in Settings (Engine)".into(),
             _ => "No run-*.bat launcher found · set Strata up in the Python app first".into(),
         }
     }
@@ -582,7 +590,7 @@ impl PickerCtl {
                 self.vision_on = c.vision;
                 self.vision_label = "Pictures (vision)".into();
             }
-            Pick::Strata { controls: None, .. } | Pick::Llama { .. } => {}
+            Pick::Strata { controls: None, .. } | Pick::Llama { .. } | Pick::Basalt { .. } => {}
         }
         if let Pick::Strata { info, found: true, .. } = &self.rows[i].pick {
             // found by the search, not picked by the user (main._ask_adopt_found): say what Use this model starts
@@ -596,7 +604,8 @@ impl PickerCtl {
             self.message = m;
         }
         match &self.rows[i].pick {
-            Pick::Strata { .. } => {}
+            // Basalt's context, vision and speculative decoding are set in Settings (Engine), for every pack
+            Pick::Strata { .. } | Pick::Basalt { .. } => {}
             Pick::Llama { launch } => {
                 self.ctx = llama_models::CONTEXT_CHOICES.iter().map(|(l, n)| (l.to_string(), *n)).collect();
                 // "Largest that fits the GPU" second, as in Python's Settings (its reason in the label when it
@@ -733,6 +742,11 @@ impl PickerCtl {
                 let same = llama_models::same_launch(&self.cfg, &info);
                 (Arc::new(move |c: &mut PyValue| llama_models::apply_launch(c, &info)), same)
             }
+            Pick::Basalt { program, args } => {
+                let (program, args) = (program.clone(), args.clone());
+                let same = bl::same_launch(&self.cfg, &program, &args);
+                (Arc::new(move |c: &mut PyValue| bl::apply_launch(c, &program, &args)), same)
+            }
         };
         if same {
             return None;
@@ -740,6 +754,7 @@ impl PickerCtl {
         let name = match &row.pick {
             Pick::Strata { info, .. } => info.model_name.clone(),
             Pick::Llama { launch } => launch.model_name(),
+            Pick::Basalt { args, .. } => bl::pack_of(args).map(|p| bl::pack_label(&p)).unwrap_or_default(),
         };
         Some((write, name))
     }
@@ -782,7 +797,7 @@ fn row_hints(rows: &[Row]) -> Vec<String> {
             Pick::Strata { info, file, .. } => {
                 (info.model_name.clone(), info.file_name(), file.as_ref().and_then(|t| t.context))
             }
-            Pick::Llama { .. } => (format!("\u{0}{i}"), String::new(), None),
+            Pick::Llama { .. } | Pick::Basalt { .. } => (format!("\u{0}{i}"), String::new(), None),
         })
         .collect();
     model_menu::twin_hints(&keys)
@@ -840,9 +855,41 @@ fn llama_rows(cfg: &PyValue, models: &[llama_models::Model], build: Option<&str>
         .collect()
 }
 
+/// Basalt: one row per pack in the folder, plus the pack in use when it lives elsewhere. A pack gets the
+/// configured arguments with the pack swapped (the flags Settings set stay), or a first set-up when no pack is set
+/// yet. No basalt.exe set: no rows (Settings first).
+fn basalt_rows(cfg: &PyValue, packs: &[String]) -> Vec<Row> {
+    let Some(program) = bl::configured_program(cfg) else { return Vec::new() };
+    let args = bl::configured_args(cfg);
+    let cur = bl::pack_of(&args).map(|p| ntpath::normcase(&p));
+    let mut list: Vec<String> = packs.to_vec();
+    if let Some(p) = bl::pack_of(&args).filter(|p| !list.iter().any(|l| ntpath::normcase(l) == ntpath::normcase(p))) {
+        list.insert(0, p);
+    }
+    list.into_iter()
+        .map(|pack| {
+            let current = cur.as_deref() == Some(ntpath::normcase(&pack).as_str());
+            let args = match (&cur, current) {
+                (_, true) => args.clone(),
+                (Some(_), false) => bl::with_pack(&args, &pack),
+                (None, _) => bl::first_setup(&pack, bl::DEFAULT_PORT),
+            };
+            let label = format!("{}{}", bl::pack_label(&pack), if current { "  ✓" } else { "" });
+            Row { label, current, pick: Pick::Basalt { program: program.clone(), args } }
+        })
+        .collect()
+}
+
 /// The rows for the engine in `cfg`, and where they come from.
 fn list_rows(cfg: &PyValue) -> (String, Vec<Row>) {
     let json = cfg.to_serde();
+    if backend_of(&json) == "basalt" {
+        let folder = crate::settings_ctl::basalt_folder(&json);
+        let packs = if folder.is_empty() { Vec::new() } else { launchers::list_basalt_packs(&folder) };
+        let shown = agent_start_core::ui_text::mid_path(&folder, 22);
+        let source = if folder.is_empty() { String::new() } else { format!("Packs in {shown}") };
+        return (source, basalt_rows(cfg, &packs));
+    }
     if backend_of(&json) == "llama_cpp" {
         let folder = crate::settings_ctl::models_folder(&json);
         let models = launchers::list_models(&folder);
@@ -907,6 +954,75 @@ mod tests {
             .map(|(label, launch, current)| Row { label, current, pick: Pick::Llama { launch } })
             .collect();
         ("test".into(), rows)
+    }
+
+    const BEXE: &str = r"D:\B\bin\basalt.exe";
+
+    fn basalt_cfg(args: &[String]) -> PyValue {
+        let mut cmd = vec![BEXE.to_string()];
+        cmd.extend(args.iter().cloned());
+        loads(&format!(r#"{{"backend": "basalt", "launch_cmd": {}, "port": 8090, "ready_timeout_s": 180}}"#,
+                       serde_json::to_string(&cmd).unwrap())).unwrap()
+    }
+
+    fn basalt_packs(cfg: &PyValue) -> (String, Vec<Row>) {
+        ("test".into(), basalt_rows(cfg, &[r"D:\M\a.basalt".into(), r"D:\M\b.basalt".into()]))
+    }
+
+    #[test]
+    fn basalt_lists_packs_and_keeps_the_flags_on_a_switch() {
+        assert!(ENGINES.contains(&("basalt", "Basalt")));
+        let tuned = bl::with_vision(&bl::with_context(&bl::first_setup(r"D:\M\a.basalt", 8090), Some(65536)), true);
+        let cfg = basalt_cfg(&tuned);
+        let mut p = PickerCtl::from_cfg(cfg.clone(), &basalt_packs);
+        let v = p.view();
+        assert_eq!(v.rows, [("a  ✓".to_string(), true), ("b".to_string(), false)]);
+        assert_eq!(v.chosen, 0);
+        assert!(v.current_same && !v.can_apply, "the pack in use, unchanged: nothing to write");
+        assert!(v.ctx_labels.is_empty() && !v.vision_possible, "Basalt's controls live in Settings");
+        p.choose(1);
+        let (write, name) = p.write().expect("another pack");
+        assert_eq!(name, "b");
+        let mut out = cfg.clone();
+        write(&mut out);
+        let args = bl::configured_args(&out);
+        assert_eq!(bl::pack_of(&args).as_deref(), Some(r"D:\M\b.basalt"));
+        assert_eq!(bl::context_of(&args), Some(65536), "Settings' flags go with the pack");
+        assert_eq!(bl::vision_of(&args).as_deref(), Some("dynamic"));
+        assert_eq!(out.get("model_name"), Some(&PyValue::Str("b".into())));
+        assert_eq!(out.get("ready_timeout_s"), Some(&PyValue::Int("1200".into())));
+    }
+
+    #[test]
+    fn basalt_first_pack_and_a_pack_outside_the_folder() {
+        // basalt.exe set, no pack yet: each pack gets the first set-up on 8090
+        let p = PickerCtl::from_cfg(basalt_cfg(&[]), &basalt_packs);
+        assert_eq!(p.view().rows.len(), 2);
+        let mut out = basalt_cfg(&[]);
+        p.write().expect("first set-up").0(&mut out);
+        assert_eq!(bl::configured_args(&out), bl::first_setup(r"D:\M\a.basalt", 8090));
+        // the pack in use lives elsewhere: still listed (first), marked
+        let p = PickerCtl::from_cfg(basalt_cfg(&bl::first_setup(r"E:\X\nano.basalt", 8090)), &basalt_packs);
+        assert_eq!(p.view().rows[0], ("nano  ✓".to_string(), true));
+        assert_eq!(p.view().rows.len(), 3);
+        // no basalt.exe: no rows, Settings first
+        let none = loads(r#"{"backend": "basalt", "launch_cmd": []}"#).unwrap();
+        let p = PickerCtl::from_cfg(none, &basalt_packs);
+        assert!(p.view().rows.is_empty());
+        assert!(p.view().message.contains("basalt.exe"));
+    }
+
+    #[test]
+    fn switching_to_basalt_parks_strata_with_its_wait() {
+        let strata = loads(r#"{"backend": "strata", "launch_cmd": ["C:\\py\\python.exe", "serve\\server.py"],
+                              "port": 8080, "ready_timeout_s": 180}"#).unwrap();
+        let p = PickerCtl::from_cfg(strata.clone(), &|_| (String::new(), Vec::new()));
+        let mut out = strata.clone();
+        p.engine_write("basalt").expect("a switch")(&mut out);
+        assert_eq!(out.get("backend"), Some(&PyValue::Str("basalt".into())));
+        let parked = out.get("engine_profiles").and_then(|t| t.get("strata")).unwrap();
+        assert_eq!(parked.get("launch_cmd"), strata.get("launch_cmd"));
+        assert_eq!(parked.get("ready_timeout_s"), Some(&PyValue::Int("180".into())));
     }
 
     #[test]

@@ -127,7 +127,8 @@ fn probe_reads_basalt_health() {
         st
     };
     let loaded = probe(reply(Some(200), json!({"status": "ok", "service": "basalt", "loaded": true, "model": "nano"})));
-    assert_eq!(loaded, ServiceState { answered: true, is_engine: true, loaded: Some(true), model: Some("nano".into()) });
+    let want = ServiceState { answered: true, is_engine: true, loaded: Some(true), model: Some("nano".into()) };
+    assert_eq!(loaded, want);
     let loading =
         probe(reply(Some(200), json!({"status": "ok", "service": "basalt", "loaded": false, "loading": true})));
     assert_eq!((loading.is_engine, loading.loaded), (true, Some(false)));

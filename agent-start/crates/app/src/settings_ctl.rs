@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use agent_start_core::basalt_launch as bl;
 use agent_start_core::game_watch;
 use agent_start_core::idle_watch;
 use agent_start_core::launcher_bat::{self, LauncherInfo};
@@ -31,6 +32,30 @@ pub fn models_folder(cfg: &serde_json::Value) -> String {
     match state.get(MODELS_FOLDER_KEY) {
         Some(PyValue::Str(s)) if !s.is_empty() && std::path::Path::new(s).is_dir() => s.clone(),
         _ => crate::models_ctl::download_dir(cfg),
+    }
+}
+
+/// state.json key of Basalt's models folder (where Model… looks for .basalt packs; the Rust app's own key).
+pub const BASALT_FOLDER_KEY: &str = "basalt_models_folder";
+
+/// The state.json key of the models folder for this engine.
+pub fn folder_key(engine_id: &str) -> &'static str {
+    if engine_id == "basalt" { BASALT_FOLDER_KEY } else { MODELS_FOLDER_KEY }
+}
+
+/// The folder Model… lists Basalt packs from: the one chosen in Settings while it exists, else the folder of the
+/// pack in use (none: "").
+pub fn basalt_folder(cfg: &serde_json::Value) -> String {
+    let state = agent_start_core::config_store::load_state(
+        &agent_start_system::engine_sys::data_dir().join("state.json"),
+    );
+    basalt_folder_of(&agent_start_core::pyjson::from_serde(cfg), &state, &|p| std::path::Path::new(p).is_dir())
+}
+
+fn basalt_folder_of(cfg: &PyValue, state: &PyValue, is_dir: &dyn Fn(&str) -> bool) -> String {
+    match state.get(BASALT_FOLDER_KEY) {
+        Some(PyValue::Str(s)) if !s.is_empty() && is_dir(s) => s.clone(),
+        _ => bl::pack_of(&bl::configured_args(cfg)).map(|p| ntpath::dirname(&p)).unwrap_or_default(),
     }
 }
 
@@ -80,6 +105,12 @@ pub struct SettingsCtl {
     /// (engine_profiles.port_choices); `cfg` is the config they were read from
     pub args: String,
     pub ports: Vec<(String, u16)>,
+    /// Basalt: the Context choice (its labels and tokens; a value no choice has is added), the Vision switch and
+    /// the Speculative decoding choice, as the configured arguments say
+    pub ctx: Vec<(String, i64)>,
+    pub ctx_index: usize,
+    pub vision_on: bool,
+    pub spec_index: usize,
     cfg: PyValue,
 }
 
@@ -113,6 +144,11 @@ impl Browse {
                 "Choose the Strata launcher (run-*.bat)",
                 files(("Strata launcher", "run-*.bat"), ("Batch files", "*.bat")),
                 dir_of(&c.launcher),
+            ),
+            Browse::Program if c.engine_id == "basalt" => (
+                "Choose basalt.exe",
+                files(("Basalt", "basalt.exe"), ("Programs", "*.exe")),
+                dir_of(&c.program),
             ),
             Browse::Program => (
                 "Choose llama-server.exe",
@@ -281,12 +317,25 @@ impl SettingsCtl {
             serde_json::Value::Object(m) => launcher_bat::configured_bat(m).unwrap_or_default(),
             _ => String::new(),
         };
-        let program = llama_models::configured_program(cfg).unwrap_or_default();
-        let folder = match state.get(MODELS_FOLDER_KEY) {
+        let basalt = engine_id == "basalt";
+        let program = if basalt { bl::configured_program(cfg) } else { llama_models::configured_program(cfg) };
+        let program = program.unwrap_or_default();
+        let folder = match state.get(folder_key(&engine_id)) {
             Some(PyValue::Str(s)) if !s.is_empty() => s.clone(),
+            _ if basalt => basalt_folder_of(cfg, state, &|_| false),
             _ => models_folder,
         };
-        Self {
+        let (args, ports) = if basalt {
+            let installed = [("strata", "Strata", 8080), ("llama_cpp", "llama.cpp", llama_models::DEFAULT_PORT),
+                             ("basalt", "Basalt", bl::DEFAULT_PORT)];
+            (llama_models::join_args(&bl::extra_of(&bl::configured_args(cfg))),
+             agent_start_core::engine_profiles::port_choices(cfg, "basalt", bl::DEFAULT_PORT, &installed))
+        } else {
+            (llama_models::join_args(&llama_args(cfg)),
+             agent_start_core::engine_profiles::port_choices(cfg, "llama_cpp", llama_models::DEFAULT_PORT,
+                &[("strata", "Strata", 8080), ("llama_cpp", "llama.cpp", llama_models::DEFAULT_PORT)]))
+        };
+        let mut me = Self {
             engine_id,
             protected: strs(cfg.get("user_whitelist")),
             not_game: strs(cfg.get("game_exclude")),
@@ -300,18 +349,106 @@ impl SettingsCtl {
             running: None,
             running_job: None,
             browse: None,
-            args: llama_models::join_args(&llama_args(cfg)),
-            ports: agent_start_core::engine_profiles::port_choices(cfg, "llama_cpp", llama_models::DEFAULT_PORT,
-                &[("strata", "Strata", 8080), ("llama_cpp", "llama.cpp", llama_models::DEFAULT_PORT)]),
+            args,
+            ports,
+            ctx: Vec::new(),
+            ctx_index: 0,
+            vision_on: false,
+            spec_index: 0,
             cfg: cfg.clone(),
+        };
+        me.read_basalt_controls();
+        me
+    }
+
+    /// Basalt's controls as the configured arguments set them.
+    fn read_basalt_controls(&mut self) {
+        let args = bl::configured_args(&self.cfg);
+        self.ctx = bl::CONTEXT_CHOICES.iter().map(|(l, n)| (l.to_string(), *n)).collect();
+        let cur = bl::context_of(&args);
+        if let Some(n) = cur.filter(|n| !self.ctx.iter().any(|(_, c)| c == n)) {
+            self.ctx.push((format!("{} tokens (custom)", agent_start_core::text_util::thousands(n)), n));
         }
+        // no --max-context: Basalt's own default (8K), shown as such
+        if cur.is_none() {
+            self.ctx.insert(0, ("Basalt's default (8K tokens)".into(), 0));
+        }
+        self.ctx_index = self.ctx.iter().position(|(_, n)| Some(*n) == cur || (cur.is_none() && *n == 0)).unwrap_or(0);
+        self.vision_on = bl::vision_of(&args).is_some();
+        let spec = bl::spec_of(&args);
+        self.spec_index = bl::SPEC_CHOICES.iter().position(|(_, n)| *n == spec).unwrap_or(0);
+    }
+
+    /// The Context row: its labels and the one showing.
+    pub fn ctx_view(&self) -> (Vec<String>, usize) {
+        (self.ctx.iter().map(|(l, _)| l.clone()).collect(), self.ctx_index)
+    }
+
+    /// The Speculative decoding row: its labels and the one showing (a --spec no choice has: an extra last entry).
+    pub fn spec_view(&self) -> (Vec<String>, usize) {
+        let mut labels: Vec<String> = bl::SPEC_CHOICES.iter().map(|(l, _)| l.to_string()).collect();
+        let spec = bl::spec_of(&bl::configured_args(&self.cfg));
+        if bl::SPEC_CHOICES.iter().any(|(_, n)| *n == spec) {
+            return (labels, self.spec_index);
+        }
+        labels.push(format!("--spec {} (in the arguments)", spec.unwrap_or_default()));
+        let last = labels.len() - 1;
+        (labels, last)
+    }
+
+    /// Basalt: the Context choice picked.
+    pub fn pick_context(&mut self, i: usize, check: LaunchCheck) -> Option<ConfigWrite> {
+        let (label, n) = self.ctx.get(i)?.clone();
+        self.write_basalt(&|a| bl::with_context(a, Some(n).filter(|n| *n > 0)), check, &format!("Context: {label}"))
+    }
+
+    /// Basalt: the Vision switch.
+    pub fn set_vision(&mut self, on: bool, check: LaunchCheck) -> Option<ConfigWrite> {
+        let done = if on { "Vision on (--vision dynamic)" } else { "Vision off" };
+        self.write_basalt(&|a| bl::with_vision(a, on), check, done)
+    }
+
+    /// Basalt: the Speculative decoding choice picked (the extra "in the arguments" entry changes nothing).
+    pub fn pick_spec(&mut self, i: usize, check: LaunchCheck) -> Option<ConfigWrite> {
+        let (label, n) = *bl::SPEC_CHOICES.get(i)?;
+        self.write_basalt(&|a| bl::with_spec(a, n), check, &format!("Speculative decoding: {label}"))
+    }
+
+    /// Basalt: one change to the configured arguments, checked by the engine's own launch check on the result
+    /// before it is written; the controls then show what was saved.
+    fn write_basalt(&mut self, change: &dyn Fn(&[String]) -> Vec<String>, check: LaunchCheck, done: &str)
+        -> Option<ConfigWrite> {
+        let Some(program) = bl::configured_program(&self.cfg) else {
+            self.say("Choose basalt.exe first", true);
+            return None;
+        };
+        if bl::pack_of(&bl::configured_args(&self.cfg)).is_none() {
+            self.say("Choose a pack in Model… first", true);
+            return None;
+        }
+        let args = change(&bl::configured_args(&self.cfg));
+        let mut trial = self.cfg.clone();
+        bl::apply_launch(&mut trial, &program, &args);
+        if let Err(e) = check(&trial) {
+            self.say(e, true);
+            return None;
+        }
+        self.cfg = trial;
+        self.args = llama_models::join_args(&bl::extra_of(&args));
+        self.read_basalt_controls();
+        self.say(done, false);
+        Some(Arc::new(move |c: &mut PyValue| bl::apply_launch(c, &program, &args)))
     }
 
     /// The Port row: its labels and the one showing (a port no choice has, or none: an extra last entry, as
     /// settings_dialog._sync_option_menus shows it).
     pub fn port_view(&self) -> (Vec<String>, usize) {
         let mut labels: Vec<String> = self.ports.iter().map(|(l, _)| l.clone()).collect();
-        let cur = llama_models::port_of(&llama_models::split_args(&self.args));
+        let cur = if self.engine_id == "basalt" {
+            bl::port_of(&bl::configured_args(&self.cfg)).map(u32::from)
+        } else {
+            llama_models::port_of(&llama_models::split_args(&self.args))
+        };
         if let Some(i) = self.ports.iter().position(|(_, p)| cur == Some(u32::from(*p))) {
             return (labels, i);
         }
@@ -323,6 +460,15 @@ impl SettingsCtl {
     /// Advanced > Arguments saved (settings_dialog._command_changed + save): split as Windows users write them
     /// (a list, never a command line), then the engine's own launch check on the result; only then written.
     pub fn set_args(&mut self, text: &str, check: LaunchCheck) -> Option<ConfigWrite> {
+        if self.engine_id == "basalt" {
+            // Basalt: the extra arguments only; the controls' flags may not be typed here
+            let extra = llama_models::split_args(text);
+            if let Some(why) = bl::extra_problem(&extra) {
+                self.say(why, true);
+                return None;
+            }
+            return self.write_basalt(&|a| bl::with_extra(a, &extra), check, "Extra arguments saved");
+        }
         self.write_args(llama_models::split_args(text), check, "Arguments saved")
     }
 
@@ -330,6 +476,9 @@ impl SettingsCtl {
     /// "in the arguments" / "No port set" entry changes nothing.
     pub fn pick_port(&mut self, i: usize, check: LaunchCheck) -> Option<ConfigWrite> {
         let port = self.ports.get(i)?.1;
+        if self.engine_id == "basalt" {
+            return self.write_basalt(&|a| bl::with_port(a, port), check, &format!("Port set to {port}"));
+        }
         let args = llama_models::with_port(&llama_models::split_args(&self.args), port);
         self.write_args(args, check, &format!("Port set to {port}"))
     }
@@ -453,6 +602,9 @@ impl SettingsCtl {
 
     /// llama.cpp: the llama-server.exe to start. Its arguments stay (a Strata command is not llama.cpp's: none).
     pub fn set_program(&mut self, path: &str, is_file: &dyn Fn(&str) -> bool) -> Option<ConfigWrite> {
+        if self.engine_id == "basalt" {
+            return self.set_basalt_program(path, is_file);
+        }
         let prog = path.trim().trim_matches('"').to_string();
         let base = ntpath::basename(&prog).to_lowercase();
         if !ntpath::isabs(&prog) || base != llama_models::SERVER_EXE {
@@ -478,7 +630,34 @@ impl SettingsCtl {
         }))
     }
 
-    /// llama.cpp: the folder Model… and Models… list (saved to state.json).
+    /// Basalt: the basalt.exe to start (an official install later: only this and the pack change). Its arguments
+    /// stay when the config already starts a basalt.exe; another engine's command is not kept.
+    fn set_basalt_program(&mut self, path: &str, is_file: &dyn Fn(&str) -> bool) -> Option<ConfigWrite> {
+        let prog = path.trim().trim_matches('"').to_string();
+        if !ntpath::isabs(&prog) || !ntpath::basename(&prog).eq_ignore_ascii_case(bl::SERVER_EXE) {
+            self.say("Give the full path of basalt.exe", true);
+            return None;
+        }
+        if !is_file(&prog) {
+            self.say(format!("Not found: {prog}"), true);
+            return None;
+        }
+        self.program = prog.clone();
+        self.say("basalt.exe set · pick the pack in Model…", false);
+        Some(Arc::new(move |c: &mut PyValue| {
+            let args = bl::configured_args(c);
+            if args.is_empty() {
+                let mut cmd = vec![PyValue::Str(prog.clone())];
+                cmd.extend(args.into_iter().map(PyValue::Str));
+                c.set("launch_cmd", PyValue::List(cmd));
+                c.set("launch_cwd", PyValue::Str(bl::install_root(&prog)));
+            } else {
+                bl::apply_launch(c, &prog, &args);
+            }
+        }))
+    }
+
+    /// llama.cpp / Basalt: the folder Model… and Models… list (saved to state.json under folder_key).
     pub fn set_models_folder(&mut self, path: &str, is_dir: &dyn Fn(&str) -> bool) -> Option<PyValue> {
         let folder = ntpath::normpath(path.trim().trim_matches('"'));
         if !ntpath::isabs(&folder) || !is_dir(&folder) {
@@ -506,6 +685,116 @@ mod tests {
                           "launch_cmd": ["C:\\L\\llama-server.exe", "-m", "a.gguf", "--port", "9931"]}"#)
             .unwrap();
         SettingsCtl::load(&cfg, &PyValue::Dict(vec![]), r"C:\M".into(), AutostartNow::default())
+    }
+
+    const BEXE: &str = r"D:\B\bin\basalt.exe";
+    const BPACK: &str = r"D:\M\Nano.basalt";
+
+    fn basalt_ctl(cmd: &str) -> SettingsCtl {
+        let cfg = loads(&format!(r#"{{"backend": "basalt", "launch_cmd": {cmd}, "port": 8090,
+                                     "ready_timeout_s": 180, "keep_me": 1}}"#)).unwrap();
+        SettingsCtl::load(&cfg, &PyValue::Dict(vec![]), r"C:\M".into(), AutostartNow::default())
+    }
+
+    fn basalt_set_up() -> SettingsCtl {
+        let mut cmd = vec![BEXE.to_string()];
+        cmd.extend(bl::first_setup(BPACK, 8090));
+        basalt_ctl(&serde_json::to_string(&cmd).unwrap())
+    }
+
+    #[test]
+    fn basalt_controls_show_the_configured_flags() {
+        let c = basalt_set_up();
+        assert_eq!(c.program, BEXE);
+        assert_eq!(c.models_folder, r"D:\M", "the pack's folder until one is chosen");
+        assert_eq!(c.args, "--conversation-cache-mib 768", "only the extra part");
+        let (labels, at) = c.ctx_view();
+        assert_eq!(labels[at], "32K tokens");
+        assert!(!c.vision_on);
+        assert_eq!(c.spec_view(), (bl::SPEC_CHOICES.iter().map(|(l, _)| l.to_string()).collect(), 0));
+        let (ports, at) = c.port_view();
+        assert_eq!(ports, ["Same as Strata · 8080", "Same as llama.cpp · 9931", "Own port · 8090"]);
+        assert_eq!(at, 2);
+    }
+
+    #[test]
+    fn basalt_controls_write_checked_arguments() {
+        let mut c = basalt_set_up();
+        let ok = |_: &PyValue| Ok(());
+        let run = |w: ConfigWrite, cfg: &PyValue| {
+            let mut out = cfg.clone();
+            w(&mut out);
+            out
+        };
+        let base = c.cfg.clone();
+        let w = c.pick_context(2, &ok).expect("64K saved");
+        let out = run(w, &base);
+        assert_eq!(bl::context_of(&bl::configured_args(&out)), Some(65536));
+        assert_eq!(out.get("keep_me"), Some(&PyValue::Int("1".into())), "other keys kept");
+        assert_eq!(out.get("ready_timeout_s"), Some(&PyValue::Int("1200".into())), "Basalt's own ready wait");
+        let w = c.set_vision(true, &ok).unwrap();
+        assert_eq!(bl::vision_of(&bl::configured_args(&run(w, &base))).as_deref(), Some("dynamic"));
+        assert!(c.vision_on);
+        let w = c.pick_spec(1, &ok).unwrap();
+        let out = run(w, &base);
+        let args = bl::configured_args(&out);
+        assert_eq!(bl::spec_of(&args), Some(0));
+        assert_eq!(bl::context_of(&args), Some(65536), "every control kept the others");
+        assert_eq!(bl::vision_of(&args).as_deref(), Some("dynamic"));
+        let w = c.pick_port(0, &ok).unwrap();
+        let out = run(w, &base);
+        assert_eq!(out.get("port"), Some(&PyValue::Int("8080".into())));
+        assert_eq!(out.get("endpoint_url"), Some(&PyValue::Str("http://127.0.0.1:8080/v1".into())));
+        // extra arguments: a managed or refused flag is refused, nothing written
+        assert!(c.set_args("--port 1", &ok).is_none() && c.error && c.message.contains("Port choice"));
+        assert!(c.set_args("--lazy", &ok).is_none() && c.error);
+        let w = c.set_args("--conversation-cache-mib 512 --api-key-file k.txt", &ok).unwrap();
+        let args = bl::configured_args(&run(w, &base));
+        assert_eq!(bl::extra_of(&args), ["--conversation-cache-mib", "512", "--api-key-file", "k.txt"]);
+        assert_eq!(bl::port_of(&args), Some(8080), "the controls' flags stay");
+        // the engine's check refuses: nothing written, the controls unchanged
+        let no = |_: &PyValue| Err("Pack not found".to_string());
+        assert!(c.pick_context(0, &no).is_none() && c.error);
+        let (labels, at) = c.ctx_view();
+        assert_eq!(labels[at], "64K tokens", "still the last saved choice");
+    }
+
+    #[test]
+    fn basalt_needs_its_program_and_a_pack_first() {
+        let ok = |_: &PyValue| Ok(());
+        let mut bare = basalt_ctl("[]");
+        assert!(bare.pick_context(0, &ok).is_none() && bare.message.contains("basalt.exe"));
+        let mut no_pack = basalt_ctl(&serde_json::to_string(&[BEXE]).unwrap());
+        assert!(no_pack.set_vision(true, &ok).is_none() && no_pack.message.contains("pack"));
+        // basalt.exe set on a config holding Strata's command: that command is not kept
+        let mut c = basalt_ctl(r#"["C:\\py\\python.exe", "serve\\server.py"]"#);
+        assert!(c.set_program("llama-server.exe", &|_| true).is_none(), "full path of basalt.exe only");
+        assert!(c.set_program(r"D:\B\bin\other.exe", &|_| true).is_none());
+        assert!(c.set_program(BEXE, &|_| false).is_none(), "missing file");
+        let w = c.set_program(BEXE, &|_| true).unwrap();
+        let mut out = c.cfg.clone();
+        w(&mut out);
+        assert_eq!(bl::launch_cmd(&out), [BEXE]);
+        assert_eq!(out.get("launch_cwd"), Some(&PyValue::Str(r"D:\B".into())));
+        // a configured Basalt keeps its arguments with another basalt.exe (an official install later)
+        let mut c = basalt_set_up();
+        let w = c.set_program(r"E:\Official\bin\basalt.exe", &|_| true).unwrap();
+        let mut out = c.cfg.clone();
+        w(&mut out);
+        assert_eq!(bl::configured_args(&out), bl::first_setup(BPACK, 8090));
+        assert_eq!(Browse::Program.dialog(&c).0, "Choose basalt.exe");
+    }
+
+    #[test]
+    fn basalt_folder_is_its_own_key() {
+        assert_eq!(folder_key("basalt"), BASALT_FOLDER_KEY);
+        assert_eq!(folder_key("llama_cpp"), MODELS_FOLDER_KEY);
+        let cfg = loads(&format!(r#"{{"launch_cmd": {}}}"#,
+                                 serde_json::to_string(&[BEXE, "serve", BPACK]).unwrap())).unwrap();
+        let state = loads(r#"{"basalt_models_folder": "E:\\Packs", "models_folder": "C:\\gguf"}"#).unwrap();
+        assert_eq!(basalt_folder_of(&cfg, &state, &|p| p == r"E:\Packs"), r"E:\Packs");
+        assert_eq!(basalt_folder_of(&cfg, &state, &|_| false), r"D:\M", "a folder gone: the pack's");
+        assert_eq!(basalt_folder_of(&loads("{}").unwrap(), &PyValue::Dict(vec![]), &|_| true), "");
     }
 
     #[test]

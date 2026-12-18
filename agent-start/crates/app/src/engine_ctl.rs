@@ -1480,7 +1480,7 @@ impl EngineCtl {
         if m.engine().is_configured(&self.cfg) {
             return None;
         }
-        Some(if m.engine().id() == "llama_cpp" { "Choose model" } else { "Choose launcher" })
+        Some(if matches!(m.engine().id(), "llama_cpp" | "basalt") { "Choose model" } else { "Choose launcher" })
     }
 
     /// Off and nothing in between (the picker may change the engine itself only then).

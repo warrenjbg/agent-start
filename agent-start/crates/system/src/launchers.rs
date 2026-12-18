@@ -192,6 +192,31 @@ pub fn list_models(folder: &str) -> Vec<Model> {
     out
 }
 
+/// The Basalt packs (*.basalt files) directly in one folder, full paths sorted by name. Only names and kinds are
+/// read: a pack is never opened (a NemoChonk pack is ~59 GiB), cloud placeholders and links are left out.
+pub fn list_basalt_packs(folder: &str) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(folder) else { return Vec::new() };
+    let folder = ntpath::normpath(folder);
+    let mut out: Vec<String> = Vec::new();
+    for e in rd.flatten() {
+        let Ok(m) = e.metadata() else { continue }; // DirEntry::metadata does not follow a link
+        if !m.is_file() {
+            continue;
+        }
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&m) & CLOUD_ONLY != 0 {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        let low = name.to_lowercase();
+        if low.ends_with(agent_start_core::basalt_launch::PACK_EXT) && low.len() > ".basalt".len() {
+            out.push(ntpath::join(&folder, &name));
+        }
+    }
+    out.sort_by_key(|p| p.to_lowercase());
+    out
+}
+
 /// The vision projector files beside a model (llama_finder.vision_files).
 pub fn vision_files(model_path: &str) -> Vec<(String, String)> {
     llama_models::vision_files(model_path, &file_names(&ntpath::dirname(&ntpath::normpath(model_path))))
@@ -206,6 +231,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn basalt_packs_of_a_folder() {
+        let d = tmp("packs");
+        for n in ["B.basalt", "a.BASALT", ".basalt", "notes.txt", "x.basalt.part"] {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        std::fs::create_dir_all(d.join("dir.basalt")).unwrap();
+        let folder = d.to_string_lossy().into_owned();
+        let names: Vec<String> = list_basalt_packs(&folder).iter().map(|p| ntpath::basename(p)).collect();
+        assert_eq!(names, ["a.BASALT", "B.basalt"]);
+        assert!(list_basalt_packs(&format!("{folder}\\missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

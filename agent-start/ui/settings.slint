@@ -33,6 +33,13 @@ export global SettingsData {
     in-out property <[string]> not-game;
     in-out property <string> engine-name;
     in-out property <bool> is-llama;
+    in-out property <bool> is-basalt;
+    // Basalt: Context, Vision and Speculative decoding (flags in its command line, for every pack)
+    in-out property <[string]> ctx-labels;
+    in-out property <int> ctx-index;
+    in-out property <bool> vision-on;
+    in-out property <[string]> spec-labels;
+    in-out property <int> spec-index;
     in-out property <string> launcher;
     in-out property <string> program;
     in-out property <string> models-folder;
@@ -95,6 +102,9 @@ export global SettingsData {
     callback save-program(string);
     callback save-args(string);
     callback pick-port(int);
+    callback pick-ctx(int);
+    callback vision-toggled(bool);
+    callback pick-spec(int);
     callback save-models(string);
     callback browse-launcher();
     callback browse-program();
@@ -835,7 +845,7 @@ export component SettingsView inherits Rectangle {
                         font-size: Theme.fs-label;
                         wrap: word-wrap;
                     }
-                    if !SettingsData.is-llama: SavedField {
+                    if !SettingsData.is-llama && !SettingsData.is-basalt: SavedField {
                         line: false;
                         enabled: !SettingsData.engine-locked;
                         label: "Launcher (run-*.bat, read but never run)";
@@ -846,28 +856,30 @@ export component SettingsView inherits Rectangle {
                         save(t) => { SettingsData.save-launcher(t); }
                         browse-clicked => { SettingsData.browse-launcher(); }
                     }
-                    if SettingsData.is-llama: SavedField {
+                    if SettingsData.is-llama || SettingsData.is-basalt: SavedField {
                         line: false;
                         enabled: !SettingsData.engine-locked;
-                        label: "llama-server.exe";
+                        label: SettingsData.is-basalt ? "basalt.exe" : "llama-server.exe";
                         field: "program";
                         value <=> SettingsData.program;
-                        placeholder: "C:\\llama.cpp\\llama-server.exe";
+                        placeholder: SettingsData.is-basalt ? "C:\\Basalt\\bin\\basalt.exe"
+                            : "C:\\llama.cpp\\llama-server.exe";
                         browsing: SettingsData.browsing;
                         save(t) => { SettingsData.save-program(t); }
                         browse-clicked => { SettingsData.browse-program(); }
                     }
-                    if SettingsData.is-llama: SavedField {
+                    if SettingsData.is-llama || SettingsData.is-basalt: SavedField {
                         enabled: !SettingsData.engine-locked;
-                        label: "Models folder";
+                        label: SettingsData.is-basalt ? "Packs folder (.basalt files)" : "Models folder";
                         field: "models";
                         value <=> SettingsData.models-folder;
-                        placeholder: "C:\\Users\\me\\Downloads\\llama-models";
+                        placeholder: SettingsData.is-basalt ? "D:\\basalt\\models"
+                            : "C:\\Users\\me\\Downloads\\llama-models";
                         browsing: SettingsData.browsing;
                         save(t) => { SettingsData.save-models(t); }
                         browse-clicked => { SettingsData.browse-models(); }
                     }
-                    if SettingsData.is-llama: Choice {
+                    if SettingsData.is-llama || SettingsData.is-basalt: Choice {
                         enabled: !SettingsData.engine-locked;
                         label: "Port";
                         field: "port";
@@ -875,14 +887,43 @@ export component SettingsView inherits Rectangle {
                         index: SettingsData.port-index;
                         chosen(k) => { SettingsData.pick-port(k); }
                     }
-                    if SettingsData.is-llama: FieldError { field: "port"; }
-                    if SettingsData.is-llama: SavedField {
+                    if SettingsData.is-llama || SettingsData.is-basalt: FieldError { field: "port"; }
+                    if SettingsData.is-basalt: Choice {
                         enabled: !SettingsData.engine-locked;
-                        label: "Arguments (checked before they are saved)";
+                        label: "Context";
+                        hint: "More context leaves fewer experts on the GPU";
+                        field: "ctx";
+                        choices: SettingsData.ctx-labels;
+                        index: SettingsData.ctx-index;
+                        chosen(k) => { SettingsData.pick-ctx(k); }
+                    }
+                    if SettingsData.is-basalt: FieldError { field: "ctx"; }
+                    if SettingsData.is-basalt: SwitchRow {
+                        enabled: !SettingsData.engine-locked;
+                        label: "Pictures (vision)";
+                        hint: "The image encoder is staged in RAM";
+                        checked: SettingsData.vision-on;
+                        toggled(on) => { SettingsData.vision-toggled(on); }
+                    }
+                    if SettingsData.is-basalt: Choice {
+                        enabled: !SettingsData.engine-locked;
+                        label: "Speculative decoding";
+                        hint: "The pack's default suits packs with MTP";
+                        field: "spec";
+                        choices: SettingsData.spec-labels;
+                        index: SettingsData.spec-index;
+                        chosen(k) => { SettingsData.pick-spec(k); }
+                    }
+                    if SettingsData.is-basalt: FieldError { field: "spec"; }
+                    if SettingsData.is-llama || SettingsData.is-basalt: SavedField {
+                        enabled: !SettingsData.engine-locked;
+                        label: SettingsData.is-basalt ? "Extra arguments (checked before they are saved)"
+                            : "Arguments (checked before they are saved)";
                         field: "args";
                         browse: false;
                         value <=> SettingsData.args;
-                        placeholder: "-m model.gguf --port 9931";
+                        placeholder: SettingsData.is-basalt ? "--conversation-cache-mib 768"
+                            : "-m model.gguf --port 9931";
                         save(t) => { SettingsData.save-args(t); }
                     }
                 }

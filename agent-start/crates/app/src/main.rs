@@ -478,7 +478,8 @@ fn switch_enabled(c: &EngineCtl) -> bool {
     matches!(c.ui, Ui::Idle | Ui::Serving) && c.sweep.is_none() && !c.update_installing.get()
 }
 
-/// The Models view lists Strata's launchers (not .gguf files): the engine config.json names now.
+/// The Models view lists Strata's launchers (not .gguf files): the engine config.json names now. Basalt uses the
+/// same list view: its rows are the picker's packs (tray_list), switched with Use exactly as a launcher is.
 fn models_strata(ctl: &EngineCtl) -> bool {
     agent_start_core::engines::backend_of(ctl.cfg()) != "llama_cpp"
 }
@@ -1093,7 +1094,9 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
         .into(),
     );
     let file = |p: &str| std::path::Path::new(p).file_name().map(|f| f.to_string_lossy().into_owned());
-    let engine_file = if c.engine_id == "llama_cpp" { file(&c.program) } else { file(&c.launcher) };
+    let engine_file = if matches!(c.engine_id.as_str(), "llama_cpp" | "basalt") { file(&c.program) } else {
+        file(&c.launcher)
+    };
     w.set_sum_engine(format!("{} · {}", b.engine, engine_file.unwrap_or_else(|| "not set up".into())).into());
     let rows: Vec<ChoiceRow> = behaviour
         .into_iter()
@@ -1137,6 +1140,14 @@ fn draw_settings(ui: &AppWindow, c: &settings_ctl::SettingsCtl, ctl: &EngineCtl,
     w.set_not_game(strings(c.not_game.clone()));
     w.set_engine_name(b.engine.into());
     w.set_is_llama(c.engine_id == "llama_cpp");
+    w.set_is_basalt(c.engine_id == "basalt");
+    let (labels, at) = c.ctx_view();
+    w.set_ctx_labels(strings(labels));
+    w.set_ctx_index(at as i32);
+    w.set_vision_on(c.vision_on);
+    let (labels, at) = c.spec_view();
+    w.set_spec_labels(strings(labels));
+    w.set_spec_index(at as i32);
     w.set_launcher(c.launcher.clone().into());
     w.set_program(c.program.clone().into());
     w.set_args(c.args.clone().into());
@@ -1244,7 +1255,7 @@ fn save_path(
             let value = cc.borrow_mut().set_models_folder(path, &|p| std::path::Path::new(p).is_dir());
             if let Some(v) = value {
                 let state = agent_start_system::engine_sys::data_dir().join("state.json");
-                let key = settings_ctl::MODELS_FOLDER_KEY;
+                let key = settings_ctl::folder_key(&engine);
                 if let Err(e) = agent_start_core::config_store::save_state(&state, &[(key, v)]) {
                     let mut c = cc.borrow_mut();
                     (c.message, c.error) = (format!("Save failed: {e}"), true);
@@ -1633,7 +1644,8 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
             }
             let write = cc.borrow_mut().set_args(&text, &launch_check);
             if let Some(write) = write {
-                settings_write(&ctl, &cc, write, Some("llama_cpp".into()));
+                let engine = cc.borrow().engine_id.clone();
+                settings_write(&ctl, &cc, write, Some(engine));
             }
             rd();
         });
@@ -1650,11 +1662,38 @@ fn open_settings(ui: &AppWindow, slot: &SettingsSlot, ctl: &Rc<RefCell<EngineCtl
             }
             let write = cc.borrow_mut().pick_port(i.max(0) as usize, &launch_check);
             if let Some(write) = write {
-                settings_write(&ctl, &cc, write, Some("llama_cpp".into()));
+                let engine = cc.borrow().engine_id.clone();
+                settings_write(&ctl, &cc, write, Some(engine));
             }
             rd();
         });
     }
+    // Basalt: Context, Vision and Speculative decoding, each a change to its command line checked by plan_launch
+    macro_rules! basalt_cb {
+        ($set:ident, |$c:ident, $arg:ident| $call:expr) => {{
+            let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+            w.$set(move |$arg| {
+                if engine_settings_locked(&ctl.borrow()) {
+                    let mut c = cc.borrow_mut();
+                    (c.message, c.error) = (ENGINE_LOCKED.into(), true);
+                    drop(c);
+                    rd();
+                    return;
+                }
+                let write = {
+                    let mut $c = cc.borrow_mut();
+                    $call
+                };
+                if let Some(write) = write {
+                    settings_write(&ctl, &cc, write, Some("basalt".into()));
+                }
+                rd();
+            });
+        }};
+    }
+    basalt_cb!(on_pick_ctx, |c, i| c.pick_context(i.max(0) as usize, &launch_check));
+    basalt_cb!(on_vision_toggled, |c, on| c.set_vision(on, &launch_check));
+    basalt_cb!(on_pick_spec, |c, i| c.pick_spec(i.max(0) as usize, &launch_check));
     save_cb!(on_save_launcher, settings_ctl::Browse::Launcher);
     save_cb!(on_save_program, settings_ctl::Browse::Program);
     save_cb!(on_save_models, settings_ctl::Browse::ModelsFolder);
