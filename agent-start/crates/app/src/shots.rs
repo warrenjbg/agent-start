@@ -318,6 +318,12 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     ])));
     hover_shot(win, &ui, (150.0, 250.0), &dir.join(format!("models-sorted-{t}.bmp")));
     press_shot(win, &ui, (60.0, 118.0), &dir.join(format!("models-sort-menu-{t}.bmp")));
+    // the open menu from the keys: from Drive up twice to Speed, Enter picks it
+    let picked = Rc::new(std::cell::Cell::new(-1));
+    let p = picked.clone();
+    w.on_pick_sort(move |i| p.set(i));
+    menu_keys(win, &ui, (60.0, 118.0));
+    assert_eq!(picked.get(), 2, "the open sort menu takes the keys");
     w.set_rows(ModelRc::new(VecModel::from(off)));
     w.set_sort(0);
     // delete on a Strata launcher: every file, and the other launcher that stops working
@@ -427,6 +433,23 @@ fn hover_shot(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32), p
     frame(win, w, h, path);
     win.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
+    ui.hide().unwrap();
+}
+
+/// A click at `at` opens a menu; then Up, Up, Enter.
+fn menu_keys(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, at: (f32, f32)) {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    ui.show().unwrap();
+    let position = slint::LogicalPosition::new(at.0, at.1);
+    win.dispatch_event(WindowEvent::PointerMoved { position });
+    win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    for k in [Key::UpArrow, Key::UpArrow, Key::Return] {
+        win.dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+        win.dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+        slint::platform::update_timers_and_animations();
+    }
+    win.dispatch_event(WindowEvent::PointerExited);
     ui.hide().unwrap();
 }
 

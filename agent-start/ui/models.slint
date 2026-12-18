@@ -142,7 +142,7 @@ component IconButton inherits Rectangle {
 }
 
 // The list's order: a button that names it and opens a menu of the others (the picked one ticked). With the keyboard's
-// focus Enter opens the menu, Up and Down change the order.
+// focus Enter opens the menu (there Up and Down move, Enter picks, Esc closes); closed, Up and Down change the order.
 component SortMenu inherits FocusScope {
     width: face.preferred-width;
     height: 30px;
@@ -204,6 +204,20 @@ component SortMenu inherits FocusScope {
         y: root.height + 4px;
         width: 216px;
         height: ModelsData.sorts.length * 32px + 8px;
+        keys := FocusScope {
+            property <int> at: ModelsData.sort;
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if e.text == Key.DownArrow { keys.at = min(keys.at + 1, ModelsData.sorts.length - 1); return accept; }
+                if e.text == Key.UpArrow { keys.at = max(keys.at - 1, 0); return accept; }
+                if e.text == Key.Return || e.text == " " {
+                    ModelsData.pick-sort(keys.at);
+                    menu.close();
+                    return accept;
+                }
+                return reject;
+            }
+        }
         Rectangle {
             background: Theme.surface;
             border-radius: Theme.radius-button;
@@ -214,7 +228,7 @@ component SortMenu inherits FocusScope {
                 for name[i] in ModelsData.sorts: Rectangle {
                     height: 32px;
                     border-radius: 6px;
-                    background: it.pressed ? Theme.press : it.has-hover ? Theme.hover : transparent;
+                    background: it.pressed ? Theme.press : it.has-hover || keys.at == i ? Theme.hover : transparent;
                     accessible-role: button;
                     accessible-label: "Sort by " + name + ", " + ModelsData.sort-notes[i];
                     accessible-action-default => { ModelsData.pick-sort(i); menu.close(); }

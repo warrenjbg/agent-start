@@ -86,7 +86,7 @@ pub fn compare(by: SortBy, a: &Facts, b: &Facts) -> Ordering {
 
 /// The heading a model is listed under: one run of the order has one heading ("": the name order has none).
 pub fn group(by: SortBy, f: &Facts) -> String {
-    /// "Over 60 GB", "30 to 60 GB", …, "Under 10 GB" (`steps`: the largest first)
+    /// "60 GB and more", "30 to 60 GB", …, "Under 10 GB" (`steps`: the largest first)
     fn band(v: f64, steps: [u32; 3], unit: &str) -> String {
         let [a, b, c] = steps;
         match v {
@@ -95,6 +95,10 @@ pub fn group(by: SortBy, f: &Facts) -> String {
             v if v >= f64::from(c) => format!("{c} to {b} {unit}"),
             _ => format!("Under {c} {unit}"),
         }
+    }
+    // as the row writes it ("30.0 GB", "100 tok/s"), so a row never contradicts its heading
+    fn shown(v: f64, parts: f64) -> f64 {
+        (v * parts).round() / parts
     }
     if by == SortBy::Name {
         return String::new();
@@ -105,9 +109,9 @@ pub fn group(by: SortBy, f: &Facts) -> String {
     match by {
         SortBy::Name => String::new(),
         SortBy::Size => {
-            f.size.map_or("Size unknown".into(), |n| band(n as f64 / f64::from(1 << 30), [60, 30, 10], "GB"))
+            f.size.map_or("Size unknown".into(), |n| band(shown(n as f64 / f64::from(1 << 30), 10.0), [60, 30, 10], "GB"))
         }
-        SortBy::Speed => f.speed.map_or("No speed yet".into(), |v| band(v, [100, 50, 20], "tok/s")),
+        SortBy::Speed => f.speed.map_or("No speed yet".into(), |v| band(shown(v, 1.0), [100, 50, 20], "tok/s")),
         SortBy::Quant => f.bits.map_or("Quant unknown".into(), |b| format!("{b}-bit")),
         SortBy::Drive if f.drive.is_empty() => "Drive unknown".into(),
         SortBy::Drive => format!("{} drive", f.drive),
@@ -198,7 +202,7 @@ mod tests {
         let gib = 1u64 << 30;
         let mut list = vec![Facts { name: "x".into(), ..Facts::default() }];
         for (i, (size, speed, bits, drive)) in
-            [(80, 179.0, 4, "E:"), (60, 100.0, 8, "C:"), (59, 99.9, 4, "E:"), (12, 30.0, 3, "C:"), (9, 5.0, 8, "E:")]
+            [(80, 179.0, 4, "E:"), (60, 100.0, 8, "C:"), (59, 99.0, 4, "E:"), (12, 30.0, 3, "C:"), (9, 5.0, 8, "E:")]
                 .into_iter().enumerate()
         {
             list.push(m(&format!("m{i}"), size * gib, speed, bits, drive));
@@ -217,6 +221,9 @@ mod tests {
                                                   "Under 20 tok/s", "No speed yet"]);
         assert_eq!(heads(SortBy::Quant, &list), ["8-bit", "4-bit", "3-bit", "Quant unknown"]);
         assert_eq!(heads(SortBy::Drive, &list), ["C: drive", "E: drive", "Drive unknown"]);
+        let near = Facts { size: Some(30 * gib - gib / 50), speed: Some(99.6), ..Facts::default() };
+        assert_eq!(group(SortBy::Size, &near), "30 to 60 GB", "the row says 30.0 GB");
+        assert_eq!(group(SortBy::Speed, &near), "100 tok/s and more", "the row says 100 tok/s");
         list[4].fav = true;
         assert_eq!(heads(SortBy::Drive, &list), ["Favourites", "C: drive", "E: drive", "Drive unknown"]);
     }
