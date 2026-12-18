@@ -367,9 +367,11 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         key(k.into());
     }
     assert_eq!(picked.get(), 3, "its menu has the keys");
+    // past the second row, whose strip has just unfolded: its Context is no stop on the way to the third
+    key(Key::Tab.into());
     key(Key::Tab.into());
     key("c".into());
-    assert_eq!(asked.borrow().as_str(), "59.8 GB · repetition penalty 1.07", "the next Tab is the next row");
+    assert_eq!(asked.borrow().as_str(), "59.8 GB · no repetition penalty", "each Tab is the next row");
     key(Key::Escape.into());
     ui.hide().unwrap();
     w.set_rows(ModelRc::new(VecModel::from(off)));

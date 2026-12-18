@@ -207,10 +207,13 @@ pub fn context_label(tokens: Option<i64>) -> String {
     }
 }
 
+/// One setting that differs: its path, and its value on each side.
+type Difference = (String, Option<Value>, Option<Value>);
+
 /// What tells two run configs apart once the context is left out: the settings besides "args" that differ, each by
 /// its path with both values ([`apart`]). None: the engine arguments differ too, or one cannot be read.
 /// "log" (each launcher's own file) and Strata's "args_written" do not count.
-fn differences(a: &PyValue, b: &PyValue) -> Option<Vec<(String, Option<Value>, Option<Value>)>> {
+fn differences(a: &PyValue, b: &PyValue) -> Option<Vec<Difference>> {
     tuning_of(Some(a))?.context?;
     tuning_of(Some(b))?.context?;
     let flat = |c: &PyValue| {
