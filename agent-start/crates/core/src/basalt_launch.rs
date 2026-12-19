@@ -126,6 +126,26 @@ pub fn context_of(args: &[String]) -> Option<i64> {
     (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())).then(|| v.parse::<i64>().ok()).flatten().filter(|n| *n > 0)
 }
 
+/// Basalt's context menu entries and selected index. A missing size is `None`, not zero.
+pub fn context_choices(args: &[String]) -> (Vec<(String, Option<i64>)>, usize) {
+    let current = context_of(args);
+    let mut choices: Vec<(String, Option<i64>)> = CONTEXT_CHOICES
+        .iter()
+        .map(|(label, tokens)| ((*label).to_string(), Some(*tokens)))
+        .collect();
+    let custom = current.filter(|tokens| {
+        !choices.iter().any(|(_, choice)| *choice == Some(*tokens))
+    });
+    if let Some(tokens) = custom {
+        choices.push((format!("{} tokens (custom)", crate::text_util::thousands(tokens)), Some(tokens)));
+    }
+    if current.is_none() {
+        choices.insert(0, ("Basalt's default (8K tokens)".to_string(), None));
+    }
+    let index = choices.iter().position(|(_, choice)| *choice == current).unwrap_or(0);
+    (choices, index)
+}
+
 /// The vision mode the arguments set ("dynamic", "cpu", a GPU number), or None when it is off.
 pub fn vision_of(args: &[String]) -> Option<String> {
     // `--vision` alone (argparse's const "") means on with the engine's own choice

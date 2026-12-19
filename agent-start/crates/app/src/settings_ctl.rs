@@ -378,16 +378,9 @@ impl SettingsCtl {
     /// Basalt's controls as the configured arguments set them.
     fn read_basalt_controls(&mut self) {
         let args = bl::configured_args(&self.cfg);
-        self.ctx = bl::CONTEXT_CHOICES.iter().map(|(l, n)| (l.to_string(), *n)).collect();
-        let cur = bl::context_of(&args);
-        if let Some(n) = cur.filter(|n| !self.ctx.iter().any(|(_, c)| c == n)) {
-            self.ctx.push((format!("{} tokens (custom)", agent_start_core::text_util::thousands(n)), n));
-        }
-        // no --max-context: Basalt's own default (8K), shown as such
-        if cur.is_none() {
-            self.ctx.insert(0, ("Basalt's default (8K tokens)".into(), 0));
-        }
-        self.ctx_index = self.ctx.iter().position(|(_, n)| Some(*n) == cur || (cur.is_none() && *n == 0)).unwrap_or(0);
+        let (ctx, ctx_index) = bl::context_choices(&args);
+        self.ctx = ctx.into_iter().map(|(label, tokens)| (label, tokens.unwrap_or(0))).collect();
+        self.ctx_index = ctx_index;
         self.vision_on = bl::vision_of(&args).is_some();
         self.saver_on = bl::saver_of(&args);
         let spec = bl::spec_of(&args);

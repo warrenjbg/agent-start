@@ -649,8 +649,16 @@ impl PickerCtl {
             self.message = m;
         }
         match &self.rows[i].pick {
-            // Basalt's context, vision and speculative decoding are set in Settings (Engine), for every pack
-            Pick::Strata { .. } | Pick::Basalt { .. } => {}
+            // Speculative decoding stays in Settings; Basalt's context and pictures are handled here.
+            Pick::Strata { .. } => {}
+            Pick::Basalt { args, .. } => {
+                let (ctx, ctx_index) = bl::context_choices(args);
+                self.ctx = ctx;
+                self.ctx_index = ctx_index;
+                self.vision_possible = true;
+                self.vision_on = bl::vision_of(args).is_some();
+                self.vision_label = "Pictures (vision)".into();
+            }
             Pick::Llama { launch } => {
                 self.ctx = llama_models::CONTEXT_CHOICES.iter().map(|(l, n)| (l.to_string(), *n)).collect();
                 // "Largest that fits the GPU" second, as in Python's Settings (its reason in the label when it
@@ -799,7 +807,14 @@ impl PickerCtl {
                 (Arc::new(move |c: &mut PyValue| llama_models::apply_launch(c, &info)), same)
             }
             Pick::Basalt { program, args } => {
-                let (program, args) = (program.clone(), args.clone());
+                let mut args = args.clone();
+                if ctx != bl::context_of(&args) {
+                    args = bl::with_context(&args, ctx);
+                }
+                if self.vision_on != bl::vision_of(&args).is_some() {
+                    args = bl::with_vision(&args, self.vision_on);
+                }
+                let program = program.clone();
                 let same = bl::same_launch(&self.cfg, &program, &args);
                 (Arc::new(move |c: &mut PyValue| bl::apply_launch(c, &program, &args)), same)
             }
@@ -1374,7 +1389,7 @@ mod tests {
         assert_eq!(v.rows, [("a  ✓".to_string(), true), ("b".to_string(), false)]);
         assert_eq!(v.chosen, 0);
         assert!(v.current_same && !v.can_apply, "the pack in use, unchanged: nothing to write");
-        assert!(v.ctx_labels.is_empty() && !v.vision_possible, "Basalt's controls live in Settings");
+        assert!(!v.ctx_labels.is_empty() && v.vision_possible, "Basalt's controls are in the switcher");
         p.choose(1);
         let (write, name) = p.write().expect("another pack");
         assert_eq!(name, "b");
@@ -1386,6 +1401,76 @@ mod tests {
         assert_eq!(bl::vision_of(&args).as_deref(), Some("dynamic"));
         assert_eq!(out.get("model_name"), Some(&PyValue::Str("b".into())));
         assert_eq!(out.get("ready_timeout_s"), Some(&PyValue::Int("1200".into())));
+    }
+
+    #[test]
+    fn basalt_context_is_shown_and_writes_only_the_picked_size() {
+        let pack = r"D:\M\a.basalt";
+        let args = bl::with_context(&bl::first_setup(pack, 8090), Some(262144));
+        let cfg = basalt_cfg(&args);
+        let mut p = PickerCtl::from_cfg(cfg.clone(), &basalt_packs);
+        let v = p.view();
+        assert_eq!(v.ctx_labels.get(v.ctx_index as usize).map(String::as_str), Some("256K tokens"));
+        let i = p.ctx.iter().position(|(_, n)| *n == Some(131072)).unwrap();
+        p.set_context(i, false);
+        let (write, _) = p.write().expect("context changed");
+        let mut out = cfg.clone();
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::context_of(&written), Some(131072));
+        assert_eq!(written, bl::with_context(&args, Some(131072)), "other arguments kept");
+
+        let custom = bl::with_context(&bl::first_setup(pack, 8090), Some(100000));
+        let p = PickerCtl::from_cfg(basalt_cfg(&custom), &basalt_packs);
+        assert_eq!(p.ctx.get(p.ctx_index).map(|(_, n)| *n), Some(Some(100000)));
+        assert!(p.view().ctx_labels[p.ctx_index as usize].ends_with("tokens (custom)"));
+        assert!(p.write().is_none(), "a custom size already in place writes nothing");
+
+        let missing = bl::with_context(&bl::first_setup(pack, 8090), None);
+        let p = PickerCtl::from_cfg(basalt_cfg(&missing), &basalt_packs);
+        assert_eq!(p.ctx.first().map(|(_, n)| *n), Some(None));
+        assert_eq!(p.view().ctx_labels.first().map(String::as_str), Some("Basalt's default (8K tokens)"));
+        assert!(p.write().is_none(), "a missing size already in place writes nothing");
+    }
+
+    #[test]
+    fn basalt_pictures_toggle_writes_only_when_vision_changes() {
+        let pack = r"D:\M\a.basalt";
+        let base = bl::first_setup(pack, 8090);
+        let mut p = PickerCtl::from_cfg(basalt_cfg(&base), &basalt_packs);
+        assert!(p.view().vision_possible);
+        assert!(!p.view().vision_on);
+        p.set_vision(true);
+        let (write, _) = p.write().expect("vision turned on");
+        let mut out = basalt_cfg(&base);
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::vision_of(&written).as_deref(), Some("dynamic"));
+        assert_eq!(written, bl::with_vision(&base, true), "other arguments kept");
+
+        let dynamic = bl::with_vision(&base, true);
+        let mut p = PickerCtl::from_cfg(basalt_cfg(&dynamic), &basalt_packs);
+        assert!(p.view().vision_on);
+        p.set_vision(false);
+        let (write, _) = p.write().expect("vision turned off");
+        let mut out = basalt_cfg(&dynamic);
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::vision_of(&written), None);
+        assert_eq!(written, bl::with_vision(&dynamic, false), "other arguments kept");
+
+        let mut cpu = base.clone();
+        cpu.extend([bl::VISION_FLAG.to_string(), "cpu".to_string()]);
+        let mut p = PickerCtl::from_cfg(basalt_cfg(&cpu), &basalt_packs);
+        assert!(p.view().vision_on);
+        assert!(p.write().is_none(), "an untouched custom mode writes nothing");
+        p.choose(1);
+        let (write, _) = p.write().expect("another pack");
+        let mut out = basalt_cfg(&cpu);
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::vision_of(&written).as_deref(), Some("cpu"));
+        assert_eq!(written, bl::with_pack(&cpu, r"D:\M\b.basalt"), "the custom mode and other arguments kept");
     }
 
     #[test]
