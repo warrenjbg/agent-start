@@ -1180,6 +1180,16 @@ def test_installer_per_user():
           "reopens the installer by path" in doc and "PrivilegesRequired=lowest" in doc, doc[-200:])
 
 
+def test_installer_opens_the_app_through_explorer():
+    section("the Rust installer never starts the app itself (it would inherit Setup's RedirectionGuard)")
+    iss = (ROOT / "installer" / "AgentStartRust.iss").read_text(encoding="utf-8")
+    block = iss.split("[Run]", 1)[1].split("\n[", 1)[0] if "[Run]" in iss else ""
+    entries = [ln.strip() for ln in block.splitlines() if ln.strip() and not ln.lstrip().startswith(";")]
+    start = r'Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; '
+    check("both [Run] entries (after an in-app update, and the Launch box) open the app with Explorer",
+          len(entries) == 2 and all(e.startswith(start) for e in entries), "\n".join(entries))
+
+
 def test_installer_legacy_cleanup():
     section("the installer removes only the old Hermes Controller's own files, never the whole folder")
     iss = (ROOT / "installer" / "AgentStart.iss").read_text(encoding="utf-8")
@@ -1344,7 +1354,8 @@ def main() -> int:
     try:
         for fn in (test_versions, test_due, test_url_ok, lambda: test_check(base), lambda: test_download(base),
                    lambda: test_signature(base), test_cleanup, test_default_dir, test_launch,
-                   test_installer_per_user, test_installer_legacy_cleanup, test_real_inno):
+                   test_installer_per_user, test_installer_opens_the_app_through_explorer,
+                   test_installer_legacy_cleanup, test_real_inno):
             try:
                 fn()
             except Exception:

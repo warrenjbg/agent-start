@@ -80,9 +80,13 @@ Root: HKCU; Subkey: "Software\Classes\agentstart\DefaultIcon"; ValueType: string
 Root: HKCU; Subkey: "Software\Classes\agentstart\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 
 [Run]
+; The app is opened by Explorer, never by Setup itself. Setup runs under Windows' RedirectionGuard (on by default in
+; Inno Setup), every process it starts inherits that, and so does every engine the app starts later: a junction made
+; without admin rights cannot be followed, uv's Python is reached through one, and Basalt stopped with "uv trampoline
+; failed to spawn Python child process". The guard stays on for Setup.
 ; In-app update (the updater passes /RELAUNCH=1): start the new version when the silent install ends.
-Filename: "{app}\{#AppExe}"; Flags: nowait; Check: ShouldRelaunch
-Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Flags: nowait; Check: ShouldRelaunch
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
 
 ; Settings, usage history and logs live in %APPDATA%\AgentStart and are kept on install, upgrade and uninstall.
 
