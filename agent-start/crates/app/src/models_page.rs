@@ -102,6 +102,8 @@ pub struct PageRow {
     /// whether pictures can be set for this row, and the state the toggle shows
     pub vision: bool,
     pub vision_on: bool,
+    /// llama.cpp: the projector file pictures use, said under the switch ("": nothing to say)
+    pub projector: String,
     /// its sampling values can be set ("Tuning")
     pub tunable: bool,
     /// the model in use with another context or sampling value picked: the button that puts it in place ("": nothing
@@ -203,6 +205,7 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             ctx: picked.map(ctx_word).unwrap_or_default(),
             vision: vision_now.is_some(),
             vision_on: vision_on.unwrap_or(false),
+            projector: shelf.map(|s| s.projector.clone()).unwrap_or_default(),
             apply: apply.into(),
             tunable: set.is_some(),
             name,
@@ -278,7 +281,8 @@ mod tests {
     fn shelf(path: &str, name: &str, current: bool) -> ShelfRow {
         ShelfRow { id: ntpath::normcase(path), name: name.into(), detail: String::new(),
                    hint: String::new(), current, size_of: None, missing: false, left: true, drive: "E:".into(),
-                   folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None, vision_possible: false, vision_on: false,
+                   folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None,
+                   vision_possible: false, vision_on: false, projector: String::new(),
                    sampling: None }
     }
 
@@ -377,12 +381,14 @@ mod tests {
         let mut sh = [shelf(r"C:\\L\\run-a.bat", "a", true), shelf(r"C:\\L\\run-b.bat", "b", false)];
         sh[0].vision_possible = true;
         sh[0].vision_on = false;
+        sh[0].projector = "mmproj-a.gguf".into();
         let picks: HashMap<String, bool> = HashMap::from([(sh[0].id.clone(), true)]);
         let sizes = HashMap::new();
         let p = PageIn { vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
         let r = rows(&p);
         assert!(r[0].vision && r[0].vision_on, "the picked state is shown");
         assert_eq!(r[0].apply, "Restart");
+        assert_eq!((r[0].projector.as_str(), r[1].projector.as_str()), ("mmproj-a.gguf", ""), "the file is named");
         assert!(!r[1].vision, "no projector, no pictures control");
         let p = PageIn { serving: false, vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
         assert_eq!(rows(&p)[0].apply, "Save");

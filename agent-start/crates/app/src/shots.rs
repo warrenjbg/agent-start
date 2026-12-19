@@ -215,6 +215,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         chosen: ch, usable: sel && note.is_empty() && !n.starts_with("mmproj"), current: note == "in use",
         deletable: sel && note.is_empty(), fav: false, hint: "".into(), kept: "".into(),
         group: "".into(), group_note: "".into(), ctx: "".into(), vision: false, vision_on: false,
+        projector: "".into(),
         apply: "".into(), tunable: false,
     };
     let tab = |i: i32| {
@@ -439,9 +440,20 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     shoot(win, &ui, 330, 900, &dir.join(format!("models-switch-{t}.bmp")));
     w.set_question("".into());
     restart_row(win, &ui, dir, t);
-    // empty
+    // llama.cpp with pictures off on the model in use: the switch is seen on the raised row, its projector is named
     tab(1);
     w.set_title("llama-models".into());
+    w.set_facts("2 models · 24.1 GB · 212 GB free".into());
+    let eyes = |r: FileRow, file: &str| FileRow { ctx: "Auto".into(), vision: true, projector: file.into(), ..r };
+    w.set_rows(ModelRc::new(VecModel::from(vec![
+        eyes(row("gemma-3-12b-it-Q4_K_M.gguf", "In use · 6.8 GB · 4-bit (Q4_K_M)", "in use", false, false),
+             "mmproj-gemma-3-12b-f16.gguf"),
+        eyes(row("Qwen2.5-VL-32B-Instruct-Q4_K_M.gguf", "17.3 GB · 4-bit (Q4_K_M)", "", true, false),
+             "mmproj-Qwen2.5-VL-32B-Instruct-with-a-long-name-f16.gguf"),
+    ])));
+    hover_shot(win, &ui, (150.0, 160.0), &dir.join(format!("models-pictures-off-{t}.bmp")));
+    hover_shot(win, &ui, (150.0, ROW2_Y + 10.0), &dir.join(format!("models-pictures-long-{t}.bmp")));
+    // empty
     w.set_facts("0 models · 0.0 GB · 212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
     w.set_hint("No .gguf files in this folder yet · Download one".into());

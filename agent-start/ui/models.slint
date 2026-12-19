@@ -25,6 +25,7 @@ export struct FileRow {
     ctx: string,        // the list: the context it starts with ("512K"; empty: not chosen here)
     vision: bool,       // the list: pictures can be set for this row (a projector or Basalt)
     vision-on: bool,    // the list: the picked or current pictures state shown by the toggle
+    projector: string,  // the list: the projector file pictures use, said under the toggle (empty: nothing to say)
     apply: string,      // the model in use with another context picked: "Restart" / "Save" (empty: nothing to do)
     tunable: bool,      // the list: its sampling values can be set (Tuning)
     group: string,      // the list: the heading above this row (empty: none), and how many models are under it
@@ -771,10 +772,18 @@ component ModelRow inherits FocusScope {
                                     : root.item.current ? Theme.surface : Theme.neutral-fill;
                                 border-width: 1px;
                                 border-color: self.checked ? Theme.border : Theme.muted;
-                                accessible-label: "Pictures (vision) " + root.item.name;
+                                accessible-label: "Pictures (vision) " + root.item.name
+                                    + (root.item.projector != "" ? ", " + root.item.projector : "");
                                 toggled(on) => { ModelsData.pick-vision(root.item.id, on); }
                             }
                         }
+                    }
+                    if root.item.vision && root.item.projector != "": Text {
+                        width: parent.width;
+                        text: "Pictures use " + root.item.projector;
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        wrap: word-wrap;
                     }
                     if root.tuning: VerticalLayout {
                         padding-top: 4px;

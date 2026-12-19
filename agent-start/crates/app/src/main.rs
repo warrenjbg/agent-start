@@ -625,6 +625,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
             ctx: r.ctx.into(),
             vision: r.vision,
             vision_on: r.vision_on,
+            projector: r.projector.into(),
             apply: if restarting { SharedString::default() } else { r.apply.into() },
             tunable: r.tunable,
             fav: r.fav,

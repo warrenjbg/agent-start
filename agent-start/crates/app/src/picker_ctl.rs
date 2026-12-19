@@ -910,6 +910,8 @@ pub struct ShelfRow {
     /// Whether this row's model can read pictures, and whether they are on now.
     pub vision_possible: bool,
     pub vision_on: bool,
+    /// llama.cpp: the file name of the projector its pictures use ("": none, or another engine)
+    pub projector: String,
     /// Strata: its sampling values (None: not set here)
     pub sampling: Option<Sampling>,
 }
@@ -960,7 +962,7 @@ fn llama_vision(args: &[String]) -> (Option<String>, bool, bool) {
     let model = llama_models::last_model(args).unwrap_or_default();
     let named = llama_models::vision_of(args);
     let files = launchers::vision_files(model.trim_matches('"'));
-    let projector = named.clone().or_else(|| files.first().map(|(_, p)| p.clone()));
+    let projector = named.clone().or_else(|| llama_models::projector_for(model.trim_matches('"'), &files));
     let possible = projector.is_some();
     let on = named.is_some();
     (projector, possible, on)
@@ -986,7 +988,7 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
             };
             let drive = drive.map(|p| agent_start_core::model_sort::drive(&p)).unwrap_or_default();
             let (mut folded, mut note, mut ctx, mut ctx_now) = (Vec::new(), String::new(), Vec::new(), None);
-            let (mut vision_possible, mut vision_on) = (false, false);
+            let (mut vision_possible, mut vision_on, mut projector) = (false, false, String::new());
             let (mut hint, mut words) = (hint, None);
             match &r.pick {
                 Pick::Strata { controls, twins, sampling, .. } => {
@@ -1007,7 +1009,8 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                 Pick::Llama { launch } => {
                     ctx = llama_models::CONTEXT_CHOICES.iter().map(|(_, n)| *n).collect();
                     ctx_now = llama_models::context_of(&launch.args);
-                    let (_, possible, on) = llama_vision(&launch.args);
+                    let (file, possible, on) = llama_vision(&launch.args);
+                    projector = file.map(|p| ntpath::basename(&p)).unwrap_or_default();
                     vision_possible = possible;
                     vision_on = on;
                     if !ctx.contains(&ctx_now) {
@@ -1024,7 +1027,7 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                 }
             }
             Some(ShelfRow { id, name, detail, hint, current: r.current, size_of, missing, left, drive, folded, note,
-                            ctx, ctx_now, vision_possible, vision_on, sampling: words })
+                            ctx, ctx_now, vision_possible, vision_on, projector, sampling: words })
         })
         .collect()
 }
@@ -1721,6 +1724,7 @@ mod tests {
         }).to_string()).unwrap();
         let rows = shelf_rows(&rows_of(&cfg).1);
         assert!(rows[0].vision_possible && !rows[0].vision_on, "{rows:?}");
+        assert_eq!(rows[0].projector, "mmproj-a.gguf", "the row can say which file it is");
         let id = rows[0].id.clone();
         assert!(PickerCtl::from_cfg(cfg.clone(), &rows_of).write().is_none(),
                 "an already-off launch is unchanged, including --no-mmproj");
@@ -1738,6 +1742,31 @@ mod tests {
         write(&mut off);
         assert_eq!(llama_models::vision_of(&llama_models::launch_cmd(&off)[1..]), None);
         assert!(shelf_write_from(&off, "llama_cpp", &id, None, None, Some(false), &rows_of).is_none());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn llama_pictures_take_the_models_own_projector_in_a_shared_folder() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-vision-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        for n in ["gemma-3-Q4.gguf", "qwen-vl-Q4.gguf", "mmproj-gemma-3-f16.gguf", "mmproj-qwen-vl-f16.gguf"] {
+            std::fs::write(tmp.join(n), b"x").unwrap();
+        }
+        let path = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let models = [model(&path("gemma-3-Q4.gguf")), model(&path("qwen-vl-Q4.gguf"))];
+        let rows_of = |c: &PyValue| ("test".into(), llama_rows(c, &models, None));
+        let cfg = loads(&serde_json::json!({
+            "backend": "llama_cpp", "launch_cmd": [r"C:\L\llama-server.exe", "-m", path("gemma-3-Q4.gguf")]
+        }).to_string()).unwrap();
+        let rows = shelf_rows(&rows_of(&cfg).1);
+        let qwen = rows.iter().find(|r| !r.current).unwrap();
+        assert_eq!(qwen.projector, "mmproj-qwen-vl-f16.gguf", "{rows:?}");
+        let (write, _) = shelf_write_from(&cfg, "llama_cpp", &qwen.id, None, None, Some(true), &rows_of).unwrap();
+        let mut on = cfg.clone();
+        write(&mut on);
+        assert_eq!(llama_models::vision_of(&llama_models::launch_cmd(&on)[1..]), Some(path("mmproj-qwen-vl-f16.gguf")),
+                   "what is written is what the row named");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

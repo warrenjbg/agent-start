@@ -158,3 +158,20 @@ fn ggufs_in_settings_are_every_file_a_launch_names() {
     assert_eq!(ggufs_in_settings(&cfg), [r"D:\m\a.gguf"]);
     assert!(ggufs_in_settings(&crate::pyjson::from_serde(&serde_json::json!({}))).is_empty());
 }
+
+#[test]
+fn the_projector_offered_is_the_one_named_after_the_model() {
+    let pick = |model: &str, names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let model = format!(r"C:\M\{model}");
+        projector_for(&model, &vision_files(&model, &names)).map(|p| ntpath::basename(&p))
+    };
+    let both = ["mmproj-gemma-3-12b-f16.gguf", "mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf"];
+    assert_eq!(pick("Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf", &both).as_deref(), Some(both[1]), "not the first by name");
+    assert_eq!(pick("gemma-3-12b-it-Q4_K_M.gguf", &both).as_deref(), Some(both[0]));
+    let sizes = ["mmproj-gemma-3-4b-f16.gguf", "mmproj-gemma-3-12b-f16.gguf"];
+    assert_eq!(pick("gemma-3-4b-it-Q4_K_M.gguf", &sizes).as_deref(), Some(sizes[0]), "another size is another model");
+    assert_eq!(pick("gemma-3-12b-it-Q4_K_M.gguf", &["mmproj-F16.gguf", sizes[1]]).as_deref(), Some(sizes[1]));
+    assert_eq!(pick("Llama-4-Q4_K_M.gguf", &["mmproj-F16.gguf"]).as_deref(), Some("mmproj-F16.gguf"), "the only one");
+    assert_eq!(pick("a.gguf", &["b.gguf"]), None);
+}

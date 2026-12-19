@@ -1188,7 +1188,8 @@ mod tests {
         let of = Some(SizeOf::RunConfig(run.to_string_lossy().into_owned()));
         let row = ShelfRow { id: r"c:\l\run-a.bat".into(), name: "a".into(), detail: String::new(), hint: String::new(),
                              current: false, size_of: of.clone(), missing: true, left: true, drive: String::new(),
-                             folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None, vision_possible: false, vision_on: false,
+                             folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None,
+                             vision_possible: false, vision_on: false, projector: String::new(),
                              sampling: None };
         m.shelves.insert("strata", (vec![row], true));
         m.open_folder(r"c:\l\run-other.bat");
@@ -1214,7 +1215,8 @@ mod tests {
         let row = |id: &str, now: i64| ShelfRow {
             id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
             missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
-            ctx: vec![Some(1), Some(2)], ctx_now: Some(now), vision_possible: false, vision_on: false,
+            ctx: vec![Some(1), Some(2)], ctx_now: Some(now),
+            vision_possible: false, vision_on: false, projector: String::new(),
             sampling: None };
         m.shelves.insert("strata", (vec![row("a", 1), row("b", 1)], true));
         m.open_context("a");
@@ -1245,7 +1247,8 @@ mod tests {
         let row = |id: &str, now: bool, possible: bool| ShelfRow {
             id: id.into(), name: id.into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
             missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
-            ctx: Vec::new(), ctx_now: None, vision_possible: possible, vision_on: now, sampling: None };
+            ctx: Vec::new(), ctx_now: None, vision_possible: possible, vision_on: now,
+            projector: String::new(), sampling: None };
         m.shelves.insert("strata", (vec![row("a", false, true), row("b", false, false)], true));
         m.pick_vision("a", true);
         assert_eq!(m.vision_picks().get("a"), Some(&true));
@@ -1301,7 +1304,8 @@ mod tests {
         let row = |now: Values, ctx: i64| ShelfRow {
             id: "a".into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
             missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
-            ctx: vec![Some(1), Some(2)], ctx_now: Some(ctx), vision_possible: false, vision_on: false,
+            ctx: vec![Some(1), Some(2)], ctx_now: Some(ctx),
+            vision_possible: false, vision_on: false, projector: String::new(),
             sampling: Some(Sampling { file: Values::default(), now, keys: vec![4], card: None }) };
         m.shelves.insert("strata", (vec![row(now, 1)], true));
         m.open_context("a");
@@ -1347,7 +1351,8 @@ mod tests {
             ShelfRow {
                 id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true,
                 size_of: None, missing: false, left: true, drive: String::new(), folded: vec![folded.into()],
-                note: String::new(), ctx: Vec::new(), ctx_now: None, vision_possible: false, vision_on: false,
+                note: String::new(), ctx: Vec::new(), ctx_now: None,
+                vision_possible: false, vision_on: false, projector: String::new(),
                 sampling: Some(Sampling { file, now, keys: vec![0, 4], card: None }) }
         };
         m.shelves.insert("strata", (vec![row("a", "b", Some(1.07))], true));
@@ -1410,7 +1415,8 @@ mod tests {
         let row = |id: &str, file: Values, card| ShelfRow {
             id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true,
             size_of: None, missing: false, left: true, drive: String::new(), folded: Vec::new(),
-            note: String::new(), ctx: Vec::new(), ctx_now: None, vision_possible: false, vision_on: false,
+            note: String::new(), ctx: Vec::new(), ctx_now: None,
+            vision_possible: false, vision_on: false, projector: String::new(),
             sampling: Some(Sampling { file, now: file, keys: vec![0, 4, 8], card }) };
         let mut m = ModelsCtl::new("", "", &tmp);
         let rows = vec![row("a", file, card), row("b", Values::default(), None), row("c", Values::default(), card)];
