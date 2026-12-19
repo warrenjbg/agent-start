@@ -311,6 +311,23 @@ pub fn list_basalt_packs(folder: &str) -> Vec<String> {
     out
 }
 
+/// Whether a Basalt pack can read pictures: only its first 64 KiB are read, and nothing of a cloud placeholder.
+/// None: it cannot be read, or is not a layout known here.
+pub fn basalt_has_vision(pack: &str) -> Option<bool> {
+    use agent_start_core::basalt_launch as bl;
+    let m = std::fs::metadata(pack).ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&m) & CLOUD_ONLY != 0 {
+        return None;
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(pack).ok()?.take(bl::PACK_HEAD_BYTES as u64).read_to_end(&mut head).ok()?;
+    bl::pack_has_vision(&head)
+}
+
 /// The vision projector files beside a model (llama_finder.vision_files).
 pub fn vision_files(model_path: &str) -> Vec<(String, String)> {
     llama_models::vision_files(model_path, &file_names(&ntpath::dirname(&ntpath::normpath(model_path))))

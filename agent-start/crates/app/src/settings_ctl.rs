@@ -412,6 +412,11 @@ impl SettingsCtl {
 
     /// Basalt: the Vision switch.
     pub fn set_vision(&mut self, on: bool, check: LaunchCheck) -> Option<ConfigWrite> {
+        let pack = bl::pack_of(&bl::configured_args(&self.cfg));
+        if on && pack.is_some_and(|p| agent_start_system::launchers::basalt_has_vision(&p) == Some(false)) {
+            self.say("This pack cannot read pictures: it has no vision part", true);
+            return None;
+        }
         let done = if on { "Vision on (--vision dynamic)" } else { "Vision off" };
         self.write_basalt(&|a| bl::with_vision(a, on), check, done)
     }

@@ -35,7 +35,8 @@ enum Pick {
              sampling: Option<Box<Sampling>> },
     Llama { launch: LlamaLaunch },
     /// Basalt: basalt.exe and its whole argument list for this pack (the flags Settings set are kept)
-    Basalt { program: String, args: Vec<String> },
+    /// `vision`: its pictures can be set (the pack has a vision part, or it is not known, or pictures are on)
+    Basalt { program: String, args: Vec<String>, vision: bool },
 }
 
 /// A run config's sampling values: the file's own, and those a start uses (the user's choice over them).
@@ -651,11 +652,11 @@ impl PickerCtl {
         match &self.rows[i].pick {
             // Speculative decoding stays in Settings; Basalt's context and pictures are handled here.
             Pick::Strata { .. } => {}
-            Pick::Basalt { args, .. } => {
+            Pick::Basalt { args, vision, .. } => {
                 let (ctx, ctx_index) = bl::context_choices(args);
                 self.ctx = ctx;
                 self.ctx_index = ctx_index;
-                self.vision_possible = true;
+                self.vision_possible = *vision;
                 self.vision_on = bl::vision_of(args).is_some();
                 self.vision_label = "Pictures (vision)".into();
             }
@@ -806,7 +807,7 @@ impl PickerCtl {
                 let same = llama_models::same_launch(&self.cfg, &info);
                 (Arc::new(move |c: &mut PyValue| llama_models::apply_launch(c, &info)), same)
             }
-            Pick::Basalt { program, args } => {
+            Pick::Basalt { program, args, .. } => {
                 let mut args = args.clone();
                 if ctx != bl::context_of(&args) {
                     args = bl::with_context(&args, ctx);
@@ -1018,11 +1019,11 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                         ctx.sort();
                     }
                 }
-                Pick::Basalt { args, .. } => {
+                Pick::Basalt { args, vision, .. } => {
                     let (choices, index) = bl::context_choices(args);
                     ctx_now = choices[index].1;
                     ctx = choices.into_iter().map(|(_, tokens)| tokens).collect();
-                    vision_possible = true;
+                    vision_possible = *vision;
                     vision_on = bl::vision_of(args).is_some();
                 }
             }
@@ -1168,7 +1169,8 @@ fn llama_rows(cfg: &PyValue, models: &[llama_models::Model], build: Option<&str>
 
 /// Basalt: one row per pack in the folder, plus the pack in use when it lives elsewhere. A pack gets the
 /// configured arguments with the pack swapped (the flags Settings set stay), or a first set-up when no pack is set
-/// yet. No basalt.exe set: no rows (Settings first).
+/// yet. No basalt.exe set: no rows (Settings first). Pictures are off for another pack that cannot read them: Basalt
+/// would refuse to start.
 fn basalt_rows(cfg: &PyValue, packs: &[String]) -> Vec<Row> {
     let Some(program) = bl::configured_program(cfg) else { return Vec::new() };
     let args = bl::configured_args(cfg);
@@ -1180,13 +1182,17 @@ fn basalt_rows(cfg: &PyValue, packs: &[String]) -> Vec<Row> {
     list.into_iter()
         .map(|pack| {
             let current = cur.as_deref() == Some(ntpath::normcase(&pack).as_str());
+            let no_vision = launchers::basalt_has_vision(&pack) == Some(false);
             let args = match (&cur, current) {
                 (_, true) => args.clone(),
+                (Some(_), false) if no_vision => bl::with_vision(&bl::with_pack(&args, &pack), false),
                 (Some(_), false) => bl::with_pack(&args, &pack),
                 (None, _) => bl::first_setup(&pack, bl::DEFAULT_PORT),
             };
             let label = format!("{}{}", bl::pack_label(&pack), if current { "  ✓" } else { "" });
-            Row { label, current, pick: Pick::Basalt { program: program.clone(), args } }
+            // on for a pack that cannot (set elsewhere): the switch stays, to turn them off
+            let vision = !no_vision || bl::vision_of(&args).is_some();
+            Row { label, current, pick: Pick::Basalt { program: program.clone(), args, vision } }
         })
         .collect()
 }
@@ -1466,6 +1472,52 @@ mod tests {
         let rows = shelf_rows(&basalt_packs(&on).1);
         assert!(rows[0].vision_possible);
         assert!(rows[0].vision_on);
+    }
+
+    #[test]
+    fn a_basalt_pack_without_vision_never_starts_with_pictures() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-pack-vision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pack = |name: &str, section: &str| {
+            let mut h = b"BASALTMF".to_vec();
+            h.extend([3u8, 0, 0, 0, 1, 0, 0, 0]);
+            h.resize(64, 0);
+            h.extend(section.as_bytes());
+            h.resize(64 + 72, 0);
+            h.push(1);
+            h.resize(64 + 128, 0);
+            std::fs::write(tmp.join(name), h).unwrap();
+            tmp.join(name).to_string_lossy().into_owned()
+        };
+        let (eyes, blind) = (pack("eyes.basalt", "vision/mmproj"), pack("blind.basalt", "meta"));
+        let rows_of = |c: &PyValue| ("test".into(), basalt_rows(c, &[eyes.clone(), blind.clone()]));
+        let on = bl::with_vision(&bl::first_setup(&eyes, 8090), true);
+        let cfg = basalt_cfg(&on);
+        let s = shelf_rows(&rows_of(&cfg).1);
+        assert!(s[0].vision_possible && s[0].vision_on && !s[1].vision_possible && !s[1].vision_on, "{s:?}");
+        // the switch from one to the other takes --vision out, and nothing else
+        let (write, _) = shelf_write_from(&cfg, "basalt", &s[1].id, None, None, None, &rows_of).unwrap();
+        let mut out = cfg.clone();
+        write(&mut out);
+        assert_eq!(bl::configured_args(&out), bl::with_pack(&bl::with_vision(&on, false), &blind));
+        let s = shelf_rows(&rows_of(&out).1);
+        assert!(s[1].current && !s[1].vision_possible, "{s:?}");
+        assert!(shelf_write_from(&out, "basalt", &s[1].id, None, None, Some(true), &rows_of).is_none());
+        // on for the pack in use all the same: what is set is shown, and can be turned off
+        let cfg = basalt_cfg(&bl::with_vision(&bl::first_setup(&blind, 8090), true));
+        let s = shelf_rows(&rows_of(&cfg).1);
+        assert!(s[1].current && s[1].vision_possible && s[1].vision_on, "{s:?}");
+        let (write, _) = shelf_write_from(&cfg, "basalt", &s[1].id, None, None, Some(false), &rows_of).unwrap();
+        let mut out = cfg.clone();
+        write(&mut out);
+        assert!(!shelf_rows(&rows_of(&out).1)[1].vision_possible, "then there is nothing left to set");
+        // Settings' switch says why instead
+        let mut c = crate::settings_ctl::SettingsCtl::load(&out, &PyValue::Dict(vec![]), String::new(),
+                                                           Default::default());
+        assert!(c.set_vision(true, &|_| Ok(())).is_none(), "nothing is written");
+        assert!(c.message.contains("cannot read pictures"), "{}", c.message);
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

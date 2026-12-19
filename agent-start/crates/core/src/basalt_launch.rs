@@ -146,6 +146,28 @@ pub fn context_choices(args: &[String]) -> (Vec<(String, Option<i64>)>, usize) {
     (choices, index)
 }
 
+/// A pack's header and section table: they lie in its first 64 KiB (Basalt's src/core/model_file.h, versions 2 and 3).
+pub const PACK_HEAD_BYTES: usize = 64 << 10;
+const PACK_MAGIC: &[u8] = b"BASALTMF";
+const PACK_HEADER: usize = 64;
+const PACK_SECTION: usize = 128;
+/// The section the vision encoder is in: without it Basalt refuses to start with --vision.
+const VISION_SECTION: &[u8] = b"vision/mmproj";
+
+/// Whether a pack can read pictures, from its first [`PACK_HEAD_BYTES`]. None: not a layout known here.
+pub fn pack_has_vision(head: &[u8]) -> Option<bool> {
+    let u32_at = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    if !head.starts_with(PACK_MAGIC) || !matches!(u32_at(8)?, 2 | 3) {
+        return None;
+    }
+    let len = usize::try_from(u32_at(12)?).ok()?.checked_mul(PACK_SECTION)?;
+    let table = head.get(PACK_HEADER..PACK_HEADER.checked_add(len)?)?;
+    // name (64 bytes, NUL-padded), offset (8), bytes (8), ...; an empty section counts as absent, as in Basalt
+    Some(table.as_chunks::<PACK_SECTION>().0.iter().any(|s| {
+        s[..64].split(|b| *b == 0).next() == Some(VISION_SECTION) && s[72..80].iter().any(|b| *b != 0)
+    }))
+}
+
 /// The vision mode the arguments set ("dynamic", "cpu", a GPU number), or None when it is off.
 pub fn vision_of(args: &[String]) -> Option<String> {
     // `--vision` alone (argparse's const "") means on with the engine's own choice
