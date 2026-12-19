@@ -913,18 +913,32 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
                                 "512K tokens"]));
         w.set_ctx_index(4);
         w.set_vision_on(false);
-        w.set_saver_on(false);
+        let setups = agent_start_core::basalt_launch::MEMORY_SETUPS;
+        w.set_memory_labels(strs(&setups.map(|m| m.label)));
+        w.set_memory_index(0);
+        w.set_memory_hint(setups[0].hint.into());
         w.set_spec_labels(strs(&["Pack default", "Off (--spec 0)", "Up to 2 tokens (--spec 2)",
                                  "Up to 3 tokens (--spec 3)", "Up to 4 tokens (--spec 4)"]));
         w.set_spec_index(0);
         w.set_args("--conversation-cache-mib 768".into());
         w.set_page(3);
         shoot(win, &ui, 330, 900, &dir.join(format!("settings-basalt-{t}.bmp")));
-        // Memory saver on: Speculative decoding shows Off and waits for the switch
-        w.set_saver_on(true);
+        // each tuned Memory setup, then a mix of the user's own ("Custom")
         w.set_spec_index(1);
-        shoot(win, &ui, 330, 900, &dir.join(format!("settings-basalt-saver-{t}.bmp")));
-        w.set_saver_on(false);
+        for (i, name) in [(1, "full"), (2, "room")] {
+            w.set_memory_index(i as i32);
+            w.set_memory_hint(setups[i].hint.into());
+            shoot(win, &ui, 330, 900, &dir.join(format!("settings-basalt-memory-{name}-{t}.bmp")));
+        }
+        let mut labels = setups.map(|m| m.label).to_vec();
+        labels.push("Custom");
+        w.set_memory_labels(strs(&labels));
+        w.set_memory_index(3);
+        w.set_memory_hint("Your own memory flags · picking a setup replaces them".into());
+        shoot(win, &ui, 330, 900, &dir.join(format!("settings-basalt-memory-custom-{t}.bmp")));
+        w.set_memory_labels(strs(&setups.map(|m| m.label)));
+        w.set_memory_index(0);
+        w.set_memory_hint(setups[0].hint.into());
         w.set_spec_index(0);
         // a typed flag that a control owns: refused under the field
         w.set_last_field("args".into());

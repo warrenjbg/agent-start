@@ -121,8 +121,8 @@ pub struct SettingsCtl {
     pub ctx: Vec<(String, i64)>,
     pub ctx_index: usize,
     pub vision_on: bool,
-    /// Basalt's Memory saver: speculative decoding off and a VRAM reserve
-    pub saver_on: bool,
+    /// Basalt's Memory setup: its place in `bl::MEMORY_SETUPS`, None for another mix of its flags
+    pub memory_setup: Option<usize>,
     pub spec_index: usize,
     cfg: PyValue,
 }
@@ -367,7 +367,7 @@ impl SettingsCtl {
             ctx: Vec::new(),
             ctx_index: 0,
             vision_on: false,
-            saver_on: false,
+            memory_setup: None,
             spec_index: 0,
             cfg: cfg.clone(),
         };
@@ -389,7 +389,7 @@ impl SettingsCtl {
         }
         self.ctx_index = self.ctx.iter().position(|(_, n)| Some(*n) == cur || (cur.is_none() && *n == 0)).unwrap_or(0);
         self.vision_on = bl::vision_of(&args).is_some();
-        self.saver_on = bl::saver_of(&args);
+        self.memory_setup = bl::memory_setup_of(&args);
         let spec = bl::spec_of(&args);
         self.spec_index = bl::SPEC_CHOICES.iter().position(|(_, n)| *n == spec).unwrap_or(0);
     }
@@ -423,20 +423,26 @@ impl SettingsCtl {
         self.write_basalt(&|a| bl::with_vision(a, on), check, done)
     }
 
-    /// Basalt: the Memory saver switch (speculative decoding off and 512 MiB of VRAM kept free, or both back to
-    /// Basalt's own defaults).
-    pub fn set_saver(&mut self, on: bool, check: LaunchCheck) -> Option<ConfigWrite> {
-        let done = if on { "Memory saver on (--spec 0, --vram-reserve-mib)" } else { "Memory saver off" };
-        self.write_basalt(&|a| bl::with_saver(a, on), check, done)
+    /// The Memory setup row: its labels, the one showing and its hint (no setup matches: an extra last entry).
+    pub fn memory_view(&self) -> (Vec<String>, usize, &'static str) {
+        let mut labels: Vec<String> = bl::MEMORY_SETUPS.iter().map(|m| m.label.to_string()).collect();
+        if let Some(i) = self.memory_setup {
+            return (labels, i, bl::MEMORY_SETUPS[i].hint);
+        }
+        labels.push("Custom".into());
+        let last = labels.len() - 1;
+        (labels, last, "Your own memory flags · picking a setup replaces them")
     }
 
-    /// Basalt: the Speculative decoding choice picked (the extra "in the arguments" entry changes nothing). The
-    /// Memory saver owns it while on.
+    /// Basalt: the Memory setup picked (the extra "Custom" entry changes nothing).
+    pub fn pick_memory(&mut self, i: usize, check: LaunchCheck) -> Option<ConfigWrite> {
+        let m = bl::MEMORY_SETUPS.get(i)?;
+        self.write_basalt(&|a| bl::with_memory_setup(a, m), check, &format!("Memory setup: {}", m.label))
+    }
+
+    /// Basalt: the Speculative decoding choice picked (the extra "in the arguments" entry changes nothing). A
+    /// Memory setup that had another one then shows as custom.
     pub fn pick_spec(&mut self, i: usize, check: LaunchCheck) -> Option<ConfigWrite> {
-        if self.saver_on {
-            self.say("Turn Memory saver off to choose speculative decoding", true);
-            return None;
-        }
         let (label, n) = *bl::SPEC_CHOICES.get(i)?;
         self.write_basalt(&|a| bl::with_spec(a, n), check, &format!("Speculative decoding: {label}"))
     }
@@ -795,31 +801,37 @@ mod tests {
     }
 
     #[test]
-    fn basalt_memory_saver_is_off_at_first_and_owns_speculative_decoding_while_on() {
+    fn basalt_memory_setups_write_their_flags_and_show_custom_for_any_other_mix() {
         let mut c = basalt_set_up();
         let ok = |_: &PyValue| Ok(());
-        let run = |w: ConfigWrite, cfg: &PyValue| {
-            let mut out = cfg.clone();
-            w(&mut out);
-            out
-        };
-        assert!(!c.saver_on, "a first set-up keeps the pack's speculative decoding");
         let base = c.cfg.clone();
-        let w = c.set_saver(true, &ok).expect("saved");
-        let args = bl::configured_args(&run(w, &base));
+        let written = |w: ConfigWrite| {
+            let mut out = base.clone();
+            w(&mut out);
+            bl::configured_args(&out)
+        };
+        assert_eq!(c.memory_view().1, 0, "a first set-up keeps Basalt's defaults");
+        let args = written(c.pick_memory(2, &ok).expect("saved"));
+        let value = |a: &[String], f: &str| llama_models::option_value(a, &[f]);
         assert_eq!(bl::spec_of(&args), Some(0));
-        assert_eq!(llama_models::option_value(&args, &[bl::RESERVE_FLAG]).as_deref(), Some("512"));
-        assert!(c.saver_on);
-        assert_eq!(c.spec_view().1, 1, "Speculative decoding shows Off");
-        assert_eq!(c.args, "--conversation-cache-mib 768", "the saver's flags are not extra arguments");
-        assert!(c.pick_spec(2, &ok).is_none() && c.error && c.message.contains("Memory saver"));
-        assert!(c.set_args("--vram-reserve-mib 1024", &ok).is_none() && c.message.contains("Memory saver"));
-        let w = c.set_saver(false, &ok).expect("saved");
-        let args = bl::configured_args(&run(w, &base));
-        assert_eq!(bl::spec_of(&args), None);
-        assert_eq!(llama_models::option_value(&args, &[bl::RESERVE_FLAG]), None);
-        assert!(!c.saver_on);
-        assert!(c.pick_spec(2, &ok).is_some(), "the choice is free again");
+        assert_eq!(value(&args, bl::RESERVE_FLAG).as_deref(), Some("3000"));
+        assert_eq!(value(&args, bl::RAM_RESERVE_FLAG).as_deref(), Some("10240"));
+        assert_eq!((c.memory_view().1, c.spec_view().1), (2, 1), "Speculative decoding shows Off");
+        assert!(c.args.contains("--ram-reserve-mib 10240") && !c.args.contains("--vram-reserve-mib"), "{}", c.args);
+        assert!(c.set_args("--vram-reserve-mib 1024", &ok).is_none() && c.message.contains("Memory setup"));
+        // drafts picked by hand: the setup is custom, and its entry changes nothing
+        assert!(c.pick_spec(2, &ok).is_some());
+        let (labels, at, _) = c.memory_view();
+        assert_eq!((labels.len(), labels[at].as_str()), (4, "Custom"));
+        assert!(c.pick_memory(at, &ok).is_none());
+        let args = written(c.pick_memory(1, &ok).expect("saved"));
+        assert_eq!((bl::memory_setup_of(&args), c.memory_view().0.len()), (Some(1), 3), "Custom is gone again");
+        let args = written(c.pick_memory(0, &ok).expect("saved"));
+        assert_eq!(args, bl::configured_args(&base), "back to the first set-up");
+        // the engine's check refuses: nothing written, the row unchanged
+        let no = |_: &PyValue| Err("Pack not found".to_string());
+        assert!(c.pick_memory(1, &no).is_none() && c.error);
+        assert_eq!(c.memory_view().1, 0);
     }
 
     #[test]

@@ -41,7 +41,9 @@ export global SettingsData {
     in-out property <[string]> ctx-labels;
     in-out property <int> ctx-index;
     in-out property <bool> vision-on;
-    in-out property <bool> saver-on;
+    in-out property <[string]> memory-labels;
+    in-out property <int> memory-index;
+    in-out property <string> memory-hint;
     in-out property <[string]> spec-labels;
     in-out property <int> spec-index;
     in-out property <string> launcher;
@@ -110,7 +112,7 @@ export global SettingsData {
     callback pick-port(int);
     callback pick-ctx(int);
     callback vision-toggled(bool);
-    callback saver-toggled(bool);
+    callback pick-memory(int);
     callback pick-spec(int);
     callback save-models(string);
     callback browse-launcher();
@@ -924,18 +926,20 @@ export component SettingsView inherits Rectangle {
                         checked: SettingsData.vision-on;
                         toggled(on) => { SettingsData.vision-toggled(on); }
                     }
-                    if SettingsData.is-basalt: SwitchRow {
-                        enabled: !SettingsData.engine-locked;
-                        label: "Memory saver";
-                        hint: "Speculative decoding off, 512 MiB of VRAM kept free";
-                        checked: SettingsData.saver-on;
-                        toggled(on) => { SettingsData.saver-toggled(on); }
-                    }
                     if SettingsData.is-basalt: Choice {
-                        enabled: !SettingsData.engine-locked && !SettingsData.saver-on;
+                        enabled: !SettingsData.engine-locked;
+                        label: "Memory setup";
+                        hint: SettingsData.memory-hint;
+                        field: "memory";
+                        choices: SettingsData.memory-labels;
+                        index: SettingsData.memory-index;
+                        chosen(k) => { SettingsData.pick-memory(k); }
+                    }
+                    if SettingsData.is-basalt: FieldError { field: "memory"; }
+                    if SettingsData.is-basalt: Choice {
+                        enabled: !SettingsData.engine-locked;
                         label: "Speculative decoding";
-                        hint: SettingsData.saver-on ? "Off while Memory saver is on"
-                            : "The pack's default suits packs with MTP";
+                        hint: "Faster with some packs, but uses more RAM";
                         field: "spec";
                         choices: SettingsData.spec-labels;
                         index: SettingsData.spec-index;

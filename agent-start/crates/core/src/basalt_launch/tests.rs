@@ -18,7 +18,7 @@ fn first_setup_is_the_recommended_command() {
     assert_eq!(context_of(&args), Some(32768));
     assert_eq!(vision_of(&args), None);
     assert_eq!(spec_of(&args), None);
-    assert!(!saver_of(&args), "Memory saver is off until the user turns it on");
+    assert_eq!(memory_setup_of(&args), Some(0), "Basalt's defaults until the user picks a setup");
     assert_eq!(extra_of(&args), s(&["--conversation-cache-mib", "768"]));
 }
 
@@ -86,28 +86,47 @@ fn extra_arguments_may_not_hold_managed_or_refused_flags() {
 }
 
 #[test]
-fn memory_saver_switches_spec_and_reserve_together() {
-    // on: the live test's working command (2026-12-18)
-    let args = with_saver(&first_setup(PACK, 8090), true);
-    assert_eq!(args, s(&["serve", PACK, "--host", "127.0.0.1", "--port", "8090", "--max-context", "32768",
-                         "--conversation-cache-mib", "768", "--spec", "0", "--vram-reserve-mib", "512"]));
-    assert!(saver_of(&args));
-    assert_eq!(extra_of(&args), s(&["--conversation-cache-mib", "768"]), "the saver's flags are not extra");
-    let off = with_saver(&args, false);
-    assert!(!saver_of(&off));
-    assert_eq!((spec_of(&off), option_value(&off, &[RESERVE_FLAG])), (None, None), "both flags gone");
-    assert_eq!(extra_of(&off), extra_of(&args), "the extra part is untouched");
-    assert_eq!(context_of(&off), Some(32768));
-    assert_eq!(off, first_setup(PACK, 8090), "off: back to the first set-up");
-    assert_eq!(with_saver(&off, true), args, "on again: the same command");
-    // a reserve the user set elsewhere is kept; spec 0 alone (no reserve) is not the saver
-    let mine = s(&["serve", PACK, "--vram-reserve-mib=1024"]);
-    assert_eq!(option_value(&with_saver(&mine, true), &[RESERVE_FLAG]).as_deref(), Some("1024"));
-    assert!(!saver_of(&s(&["serve", PACK, "--spec", "0"])));
-    assert!(!saver_of(&s(&["serve", PACK, "--spec", "2", "--vram-reserve-mib", "512"])));
-    // a control change keeps the saver
-    let wider = with_vision(&with_context(&args, Some(65536)), true);
-    assert!(saver_of(&wider));
+fn a_memory_setup_sets_its_three_flags_and_nothing_else() {
+    // the tuned command of 2026-12-20, as it is saved on the PC it was measured on
+    let tuned = s(&["serve", PACK, "--host", "127.0.0.1", "--port", "8090", "--max-context", "262144",
+                    "--conversation-cache-mib", "768", "--spec", "0", "--ram-reserve-mib", "6144", "--kv", "int8",
+                    "--vram-reserve-mib", "256", "--pool-workers", "8", "--vision", "dynamic"]);
+    assert_eq!(memory_setup_of(&tuned), Some(1), "Full speed");
+    let room = with_memory_setup(&tuned, &MEMORY_SETUPS[2]);
+    assert_eq!(memory_setup_of(&room), Some(2));
+    let value = |a: &[String], f: &str| option_value(a, &[f]);
+    assert_eq!((spec_of(&room), value(&room, RESERVE_FLAG).as_deref(), value(&room, RAM_RESERVE_FLAG).as_deref()),
+               (Some(0), Some("3000"), Some("10240")));
+    for (flag, v) in [("--kv", "int8"), ("--pool-workers", "8"), ("--conversation-cache-mib", "768")] {
+        assert_eq!(value(&room, flag).as_deref(), Some(v), "{flag} stays");
+    }
+    assert_eq!((context_of(&room), port_of(&room)), (Some(262144), Some(8090)));
+    assert_eq!(vision_of(&room).as_deref(), Some("dynamic"));
+    assert_eq!(pack_of(&room).as_deref(), Some(PACK));
+    let sorted = |a: &[String]| {
+        let mut a = a.to_vec();
+        a.sort();
+        a
+    };
+    assert_eq!(sorted(&with_memory_setup(&room, &MEMORY_SETUPS[1])), sorted(&tuned), "and back: the same arguments");
+    // the defaults remove the three flags: a first set-up is as it was
+    let first = first_setup(PACK, 8090);
+    for m in &MEMORY_SETUPS[1..] {
+        assert_eq!(with_memory_setup(&with_memory_setup(&first, m), &MEMORY_SETUPS[0]), first, "{}", m.label);
+    }
+}
+
+#[test]
+fn any_other_mix_is_a_custom_memory_setup() {
+    let full = with_memory_setup(&first_setup(PACK, 8090), &MEMORY_SETUPS[1]);
+    assert_eq!(memory_setup_of(&with_spec(&full, None)), None, "drafts on again");
+    assert_eq!(memory_setup_of(&with_option(&full, &[RAM_RESERVE_FLAG], Some("4096"))), None);
+    assert_eq!(memory_setup_of(&with_option(&full, &[RESERVE_FLAG], Some("512"))), None);
+    assert_eq!(memory_setup_of(&s(&["serve", PACK, "--spec", "0", "--vram-reserve-mib", "512"])), None);
+    assert_eq!(memory_setup_of(&s(&["serve", PACK, "--ram-reserve-mib", "lots"])), None, "not a number");
+    assert_eq!(memory_setup_of(&s(&["serve", PACK, "--ram-reserve-mib"])), None, "no value");
+    // a context or picture change keeps the setup
+    assert_eq!(memory_setup_of(&with_vision(&with_context(&full, Some(65536)), true)), Some(1));
 }
 
 #[test]

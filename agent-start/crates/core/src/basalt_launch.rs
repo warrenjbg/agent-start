@@ -47,11 +47,31 @@ pub const SPEC_CHOICES: [(&str, Option<i64>); 5] = [
     ("Up to 4 tokens (--spec 4)", Some(4)),
 ];
 
-/// The Memory saver switch in Settings: speculative decoding off and this much VRAM kept free. The NemoChonk Nano
-/// pack's MTP drafts need ~2 GB more mapped RAM than a 64 GB PC has free (live test, 2026-12-18), and without a
-/// reserve the BF16 trunk can miss VRAM another program took. Off in a first set-up: the user turns it on.
-pub const SAVER_SPEC: i64 = 0;
-pub const SAVER_RESERVE_MIB: &str = "512";
+/// A Memory setup in Settings: how much memory Basalt leaves to the rest of the PC. Each one sets `--spec`,
+/// `--vram-reserve-mib` and `--ram-reserve-mib` together (None: the flag is removed, Basalt's own default) and
+/// touches nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemorySetup {
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub spec: Option<i64>,
+    pub vram_mib: Option<i64>,
+    pub ram_mib: Option<i64>,
+}
+
+/// The two tuned setups were measured with Mistral 5 Nano 95B at 256K context on a 16 GB card and 64 GB of RAM
+/// (2026-12-20). Drafts are off in both: with them on, replies stopped when other programs took 2 to 3 GB of RAM.
+/// 256 is the smallest VRAM reserve Basalt takes on Windows; at a reserve of 4400 the card had no room left to read
+/// long prompts the fast way, at 3000 it did.
+pub const MEMORY_SETUPS: [MemorySetup; 3] = [
+    MemorySetup { label: "Basalt's defaults", hint: "Basalt decides how much memory it leaves free",
+                  spec: None, vram_mib: None, ram_mib: None },
+    MemorySetup { label: "Full speed", hint: "Uses most of the VRAM, loads with 6 GB of RAM left free",
+                  spec: Some(0), vram_mib: Some(256), ram_mib: Some(6144) },
+    MemorySetup { label: "Room for other apps",
+                  hint: "Slower · keeps 3 GB of VRAM free, loads with 10 GB of RAM left free",
+                  spec: Some(0), vram_mib: Some(3000), ram_mib: Some(10240) },
+];
 
 /// The vision mode the Settings switch turns on: the encoder borrows expert-cache slots while it reads an image.
 pub const VISION_ON: &str = "dynamic";
@@ -63,6 +83,8 @@ pub const VISION_FLAG: &str = "--vision";
 pub const SPEC_FLAG: &str = "--spec";
 pub const MODEL_FLAG: &str = "--model";
 pub const RESERVE_FLAG: &str = "--vram-reserve-mib";
+/// Not a managed flag: a Memory setup writes it, and the extra arguments may change it (the setup is then custom).
+pub const RAM_RESERVE_FLAG: &str = "--ram-reserve-mib";
 
 /// Flags Settings owns: typed into the extra arguments they would fight the controls (or the app's checks).
 pub const MANAGED: [&str; 7] = [PORT_FLAG, HOST_FLAG, CTX_FLAG, VISION_FLAG, SPEC_FLAG, MODEL_FLAG, RESERVE_FLAG];
@@ -186,20 +208,24 @@ pub fn with_spec(args: &[String], spec: Option<i64>) -> Vec<String> {
     with_option(args, &[SPEC_FLAG], v.as_deref())
 }
 
-/// Memory saver is on: speculative decoding off AND a VRAM reserve set (any size).
-pub fn saver_of(args: &[String]) -> bool {
-    spec_of(args) == Some(SAVER_SPEC) && option_value(args, &[RESERVE_FLAG]).is_some()
+/// The [`MEMORY_SETUPS`] entry the arguments match, or None: another mix of the three flags (custom).
+pub fn memory_setup_of(args: &[String]) -> Option<usize> {
+    // a flag without a whole number after it matches no setup, not "flag missing"
+    let read = |flag: &str| match option_value(args, &[flag]) {
+        None if args.iter().any(|a| flag_name(a) == flag) => Err(()),
+        None => Ok(None),
+        Some(v) => py_strip(&v).parse::<i64>().map(Some).map_err(|_| ()),
+    };
+    let now = (read(SPEC_FLAG).ok()?, read(RESERVE_FLAG).ok()?, read(RAM_RESERVE_FLAG).ok()?);
+    MEMORY_SETUPS.iter().position(|m| (m.spec, m.vram_mib, m.ram_mib) == now)
 }
 
-/// Memory saver on (`--spec 0`, the reserve kept or [`SAVER_RESERVE_MIB`]) or off (both flags removed: the pack's
-/// own speculative decoding and Basalt's own reserve).
-pub fn with_saver(args: &[String], on: bool) -> Vec<String> {
-    if !on {
-        return with_option(&with_spec(args, None), &[RESERVE_FLAG], None);
-    }
-    let reserve = option_value(args, &[RESERVE_FLAG]).filter(|v| !py_strip(v).is_empty());
-    let out = with_spec(args, Some(SAVER_SPEC));
-    with_option(&out, &[RESERVE_FLAG], Some(reserve.as_deref().unwrap_or(SAVER_RESERVE_MIB)))
+/// The arguments with one Memory setup's three flags; everything else as it was.
+pub fn with_memory_setup(args: &[String], m: &MemorySetup) -> Vec<String> {
+    let text = |n: Option<i64>| n.map(|n| n.to_string());
+    let out = with_spec(args, m.spec);
+    let out = with_option(&out, &[RESERVE_FLAG], text(m.vram_mib).as_deref());
+    with_option(&out, &[RAM_RESERVE_FLAG], text(m.ram_mib).as_deref())
 }
 
 /// The arguments with the pack set to `pack` (the first bare word after `serve`; a `--model` goes).
@@ -278,7 +304,7 @@ pub fn extra_problem(extra: &[String]) -> Option<String> {
                 CTX_FLAG => "the Context choice",
                 VISION_FLAG => "the Vision switch",
                 SPEC_FLAG => "the Speculative decoding choice",
-                RESERVE_FLAG => "the Memory saver switch",
+                RESERVE_FLAG => "the Memory setup choice",
                 MODEL_FLAG => "Model… (the pack)",
                 _ => "Settings (Agent Start reaches Basalt on 127.0.0.1)",
             };
