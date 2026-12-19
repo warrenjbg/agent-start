@@ -716,23 +716,6 @@ component ModelRow inherits FocusScope {
                             picked(i) => { ModelsData.pick-context(i); }
                             changed open => { root.menu-open = self.open; }
                         }
-                        if root.item.vision: HorizontalLayout {
-                            spacing: 6px;
-                            cross-axis-alignment: center;
-                            Text {
-                                text: "Pictures";
-                                color: Theme.text;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                            }
-                            Toggle {
-                                checked: root.item.vision-on;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                accessible-label: "Pictures (vision) " + root.item.name;
-                                toggled(on) => { ModelsData.pick-vision(root.item.id, on); }
-                            }
-                        }
                         if root.item.tunable: Rectangle {
                             height: 30px;
                             border-radius: Theme.radius-button;
@@ -770,6 +753,23 @@ component ModelRow inherits FocusScope {
                             fold-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { ModelsData.toggle-tuning(root.item.id); }
+                            }
+                        }
+                        if root.item.vision: HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "Pictures";
+                                color: Theme.text;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
+                            }
+                            Toggle {
+                                checked: root.item.vision-on;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                accessible-label: "Pictures (vision) " + root.item.name;
+                                toggled(on) => { ModelsData.pick-vision(root.item.id, on); }
                             }
                         }
                     }
