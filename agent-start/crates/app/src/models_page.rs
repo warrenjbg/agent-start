@@ -360,8 +360,7 @@ mod tests {
     fn basalt_context_pick_offers_restart_or_save() {
         let cfg = loads(r#"{"backend":"basalt","launch_cmd":["D:\\b\\bin\\basalt.exe","serve","D:\\M\\a.basalt","--max-context","262144"]}"#)
             .unwrap();
-        let (shelf, ready) = crate::picker_ctl::shelf(&cfg, "basalt");
-        assert!(ready);
+        let shelf = crate::picker_ctl::test_basalt::shelf(&cfg);
         let id = shelf.iter().find(|r| r.current).unwrap().id.clone();
         let picks = HashMap::from([(id, Some(131072))]);
         let sizes = HashMap::new();

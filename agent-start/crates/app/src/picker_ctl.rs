@@ -1349,6 +1349,22 @@ fn strata_rows(json: &serde_json::Value, read: Vec<(String, LauncherInfo, Option
         .collect()
 }
 
+/// [`shelf`] and [`shelf_write`] for Basalt with the pack in use alone, for the other modules' tests: no folder is
+/// looked up, so the real data folder is never asked for.
+#[cfg(test)]
+pub(crate) mod test_basalt {
+    use super::*;
+
+    pub(crate) fn shelf(cfg: &PyValue) -> Vec<ShelfRow> {
+        shelf_rows(&basalt_rows(&cfg_for(cfg, "basalt"), &[]))
+    }
+
+    pub(crate) fn write_context(cfg: &PyValue, id: &str, tokens: i64) -> Option<ConfigWrite> {
+        let rows_of = |c: &PyValue| (String::new(), basalt_rows(c, &[]));
+        shelf_write_from(cfg, "basalt", id, Some(Some(tokens)), None, None, &rows_of).map(|(write, _)| write)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
