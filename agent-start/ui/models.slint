@@ -7,7 +7,7 @@
 // lives in Rust (core::folder_flow, model_files, hf_download; app::models_ctl, models_page, picker_ctl); this file only
 // draws and forwards, through the ModelsData global.
 import { Theme, Motion } from "theme.slint";
-import { Button, Divider, Link, Badge, Tick, Bar, Segment, SegmentBar } from "widgets.slint";
+import { Button, Divider, Link, Badge, Tick, Bar, Segment, SegmentBar, Toggle } from "widgets.slint";
 import { LineEdit, ScrollView } from "std-widgets.slint";
 
 export struct FileRow {
@@ -23,6 +23,9 @@ export struct FileRow {
     fav: bool,          // the list: a favourite (listed first, its star always shown)
     kept: string,       // the list: why it has no delete (empty: nothing to say)
     ctx: string,        // the list: the context it starts with ("512K"; empty: not chosen here)
+    vision: bool,       // the list: pictures can be set for this row (a projector or Basalt)
+    vision-on: bool,    // the list: the picked or current pictures state shown by the toggle
+    projector: string,  // the list: the projector file pictures use, said under the toggle (empty: nothing to say)
     apply: string,      // the model in use with another context picked: "Restart" / "Save" (empty: nothing to do)
     tunable: bool,      // the list: its sampling values can be set (Tuning)
     group: string,      // the list: the heading above this row (empty: none), and how many models are under it
@@ -85,7 +88,8 @@ export global ModelsData {
     in-out property <int> ctx-at;
     callback open-context(string);
     callback pick-context(int);
-    // a row's Tuning: the row it is open on (empty: none), and its lines
+    callback pick-vision(string, bool);
+    // a row's Tuning: the row it is open on ("": none), and its lines
     in-out property <string> tuning;
     in-out property <[TuneLine]> tune-lines;
     in-out property <bool> tune-set;        // some line has a value
@@ -484,6 +488,10 @@ component ModelRow inherits FocusScope {
             root.menu-asked += 1;
             return accept;
         }
+        if root.actions && root.item.vision && (e.text == "v" || e.text == "V") {
+            ModelsData.pick-vision(root.item.id, !root.item.vision-on);
+            return accept;
+        }
         if root.actions && root.item.tunable && (e.text == "t" || e.text == "T") {
             ModelsData.toggle-tuning(root.item.id);
             return accept;
@@ -689,9 +697,10 @@ component ModelRow inherits FocusScope {
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.item.ctx != "" || root.item.tunable: HorizontalLayout {
+                    if root.item.ctx != "" || root.item.tunable || root.item.vision: HorizontalLayout {
                         alignment: start;
-                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        spacing: 6px;
                         if root.item.ctx != "": PickMenu {
                             label: "Context";
                             value: root.item.ctx;
@@ -747,6 +756,34 @@ component ModelRow inherits FocusScope {
                                 clicked => { ModelsData.toggle-tuning(root.item.id); }
                             }
                         }
+                        if root.item.vision: HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "Pictures";
+                                color: Theme.text;
+                                font-size: Theme.fs-label;
+                                vertical-alignment: center;
+                            }
+                            Toggle {
+                                checked: root.item.vision-on;
+                                // off, its outline carries it: the track alone is too close to the row's fill
+                                background: self.checked ? Theme.accent
+                                    : root.item.current ? Theme.surface : Theme.neutral-fill;
+                                border-width: 1px;
+                                border-color: self.checked ? Theme.border : Theme.muted;
+                                accessible-label: "Pictures (vision) " + root.item.name
+                                    + (root.item.projector != "" ? ", " + root.item.projector : "");
+                                toggled(on) => { ModelsData.pick-vision(root.item.id, on); }
+                            }
+                        }
+                    }
+                    if root.item.vision && root.item.projector != "": Text {
+                        width: parent.width;
+                        text: "Pictures use " + root.item.projector;
+                        color: Theme.muted;
+                        font-size: Theme.fs-label;
+                        wrap: word-wrap;
                     }
                     if root.tuning: VerticalLayout {
                         padding-top: 4px;

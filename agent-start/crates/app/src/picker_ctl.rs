@@ -35,7 +35,8 @@ enum Pick {
              sampling: Option<Box<Sampling>> },
     Llama { launch: LlamaLaunch },
     /// Basalt: basalt.exe and its whole argument list for this pack (the flags Settings set are kept)
-    Basalt { program: String, args: Vec<String> },
+    /// `vision`: its pictures can be set (the pack has a vision part, or it is not known, or pictures are on)
+    Basalt { program: String, args: Vec<String>, vision: bool },
 }
 
 /// A run config's sampling values: the file's own, and those a start uses (the user's choice over them).
@@ -649,8 +650,16 @@ impl PickerCtl {
             self.message = m;
         }
         match &self.rows[i].pick {
-            // Basalt's context, vision and speculative decoding are set in Settings (Engine), for every pack
-            Pick::Strata { .. } | Pick::Basalt { .. } => {}
+            // Speculative decoding stays in Settings; Basalt's context and pictures are handled here.
+            Pick::Strata { .. } => {}
+            Pick::Basalt { args, vision, .. } => {
+                let (ctx, ctx_index) = bl::context_choices(args);
+                self.ctx = ctx;
+                self.ctx_index = ctx_index;
+                self.vision_possible = *vision;
+                self.vision_on = bl::vision_of(args).is_some();
+                self.vision_label = "Pictures (vision)".into();
+            }
             Pick::Llama { launch } => {
                 self.ctx = llama_models::CONTEXT_CHOICES.iter().map(|(l, n)| (l.to_string(), *n)).collect();
                 // "Largest that fits the GPU" second, as in Python's Settings (its reason in the label when it
@@ -676,12 +685,10 @@ impl PickerCtl {
                     }
                 }
                 self.ctx_index = self.ctx.iter().position(|(_, n)| *n == cur).unwrap_or(0);
-                let model = llama_models::last_model(&launch.args).unwrap_or_default();
-                let named = llama_models::vision_of(&launch.args);
-                let files = launchers::vision_files(model.trim_matches('"'));
-                self.projector = named.clone().or_else(|| files.first().map(|(_, p)| p.clone()));
-                self.vision_possible = self.projector.is_some();
-                self.vision_on = named.is_some();
+                let (projector, possible, on) = llama_vision(&launch.args);
+                self.projector = projector;
+                self.vision_possible = possible;
+                self.vision_on = on;
                 self.vision_label = match &self.projector {
                     Some(p) => format!("Pictures · {}", ntpath::splitext(&ntpath::basename(p)).0),
                     None => String::new(),
@@ -783,10 +790,12 @@ impl PickerCtl {
                 let mut args = llama_models::with_context(&launch.args, ctx);
                 if self.vision_possible {
                     let named = llama_models::vision_of(&args);
-                    if !self.vision_on {
-                        args = llama_models::with_vision(&args, None);
-                    } else if named.is_none() {
-                        args = llama_models::with_vision(&args, self.projector.as_deref());
+                    if self.vision_on != named.is_some() {
+                        if self.vision_on {
+                            args = llama_models::with_vision(&args, self.projector.as_deref());
+                        } else {
+                            args = llama_models::with_vision(&args, None);
+                        }
                     }
                 }
                 let mut models = launch.models.clone();
@@ -798,8 +807,15 @@ impl PickerCtl {
                 let same = llama_models::same_launch(&self.cfg, &info);
                 (Arc::new(move |c: &mut PyValue| llama_models::apply_launch(c, &info)), same)
             }
-            Pick::Basalt { program, args } => {
-                let (program, args) = (program.clone(), args.clone());
+            Pick::Basalt { program, args, .. } => {
+                let mut args = args.clone();
+                if ctx != bl::context_of(&args) {
+                    args = bl::with_context(&args, ctx);
+                }
+                if self.vision_on != bl::vision_of(&args).is_some() {
+                    args = bl::with_vision(&args, self.vision_on);
+                }
+                let program = program.clone();
                 let same = bl::same_launch(&self.cfg, &program, &args);
                 (Arc::new(move |c: &mut PyValue| bl::apply_launch(c, &program, &args)), same)
             }
@@ -892,6 +908,11 @@ pub struct ShelfRow {
     /// the contexts to choose from (None: the engine decides; empty: not chosen here), and the one it starts with
     pub ctx: Vec<Option<i64>>,
     pub ctx_now: Option<i64>,
+    /// Whether this row's model can read pictures, and whether they are on now.
+    pub vision_possible: bool,
+    pub vision_on: bool,
+    /// llama.cpp: the file name of the projector its pictures use ("": none, or another engine)
+    pub projector: String,
     /// Strata: its sampling values (None: not set here)
     pub sampling: Option<Sampling>,
 }
@@ -937,6 +958,17 @@ fn shelf_id(pick: &Pick) -> Option<(String, String, Option<SizeOf>)> {
     })
 }
 
+/// The projector a llama.cpp launch can use, and the picture state derived from its arguments and model folder.
+fn llama_vision(args: &[String]) -> (Option<String>, bool, bool) {
+    let model = llama_models::last_model(args).unwrap_or_default();
+    let named = llama_models::vision_of(args);
+    let files = launchers::vision_files(model.trim_matches('"'));
+    let projector = named.clone().or_else(|| llama_models::projector_for(model.trim_matches('"'), &files));
+    let possible = projector.is_some();
+    let on = named.is_some();
+    (projector, possible, on)
+}
+
 fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
     let hints = row_hints(rows);
     rows.iter()
@@ -957,6 +989,7 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
             };
             let drive = drive.map(|p| agent_start_core::model_sort::drive(&p)).unwrap_or_default();
             let (mut folded, mut note, mut ctx, mut ctx_now) = (Vec::new(), String::new(), Vec::new(), None);
+            let (mut vision_possible, mut vision_on, mut projector) = (false, false, String::new());
             let (mut hint, mut words) = (hint, None);
             match &r.pick {
                 Pick::Strata { controls, twins, sampling, .. } => {
@@ -966,6 +999,8 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                     if let Some(c) = controls {
                         ctx = c.context_choices.iter().map(|(_, n)| Some(*n)).collect();
                         ctx_now = c.context;
+                        vision_possible = c.vision_possible;
+                        vision_on = c.vision;
                         if ctx_now.is_none() {
                             ctx.insert(0, None);
                         }
@@ -975,25 +1010,36 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                 Pick::Llama { launch } => {
                     ctx = llama_models::CONTEXT_CHOICES.iter().map(|(_, n)| *n).collect();
                     ctx_now = llama_models::context_of(&launch.args);
+                    let (file, possible, on) = llama_vision(&launch.args);
+                    projector = file.map(|p| ntpath::basename(&p)).unwrap_or_default();
+                    vision_possible = possible;
+                    vision_on = on;
                     if !ctx.contains(&ctx_now) {
                         ctx.push(ctx_now);
                         ctx.sort();
                     }
                 }
-                Pick::Basalt { .. } => {} // set in Settings, for every pack
+                Pick::Basalt { args, vision, .. } => {
+                    let (choices, index) = bl::context_choices(args);
+                    ctx_now = choices[index].1;
+                    ctx = choices.into_iter().map(|(_, tokens)| tokens).collect();
+                    vision_possible = *vision;
+                    vision_on = bl::vision_of(args).is_some();
+                }
             }
             Some(ShelfRow { id, name, detail, hint, current: r.current, size_of, missing, left, drive, folded, note,
-                            ctx, ctx_now, sampling: words })
+                            ctx, ctx_now, vision_possible, vision_on, projector, sampling: words })
         })
         .collect()
 }
 
 /// The config change that starts the model `id` of `engine`'s shelf, and its name: the picker's own write, after
-/// the engine switch when another engine is in use. `ctx`, `words`: the context and the sampling values picked for it
-/// (None: as they are set). None when the model is no longer listed, has no such context, or is in use just so.
-pub fn shelf_write(cfg: &PyValue, engine: &str, id: &str, ctx: Option<Option<i64>>, words: Option<Values>)
-    -> Option<(ConfigWrite, String)> {
-    shelf_write_from(cfg, engine, id, ctx, words, &|c| list_rows(c))
+/// the engine switch when another engine is in use. `ctx`, `words`, `vision`: the context, sampling values and
+/// pictures picked for it (None: as they are set). None when the model is no longer listed, has no such context,
+/// cannot take the picked picture setting, or is in use just so.
+pub fn shelf_write(cfg: &PyValue, engine: &str, id: &str, ctx: Option<Option<i64>>, words: Option<Values>,
+                   vision: Option<bool>) -> Option<(ConfigWrite, String)> {
+    shelf_write_from(cfg, engine, id, ctx, words, vision, &|c| list_rows(c))
 }
 
 /// Settings names another launcher (`bat`): what the one in use is left with is kept for its row, as a pick in the
@@ -1014,7 +1060,7 @@ fn leaving_from(cfg: &PyValue, bat: &str, rows_of: &dyn Fn(&PyValue) -> (String,
 }
 
 fn shelf_write_from(cfg: &PyValue, engine: &str, id: &str, ctx: Option<Option<i64>>, words: Option<Values>,
-                    rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>)) -> Option<(ConfigWrite, String)> {
+                    vision: Option<bool>, rows_of: &dyn Fn(&PyValue) -> (String, Vec<Row>)) -> Option<(ConfigWrite, String)> {
     let mut p = PickerCtl::from_cfg(cfg_for(cfg, engine), rows_of);
     let is = |r: &Row| {
         shelf_id(&r.pick).is_some_and(|(x, ..)| x == id)
@@ -1022,6 +1068,12 @@ fn shelf_write_from(cfg: &PyValue, engine: &str, id: &str, ctx: Option<Option<i6
     };
     let i = p.rows.iter().position(|r| is(r) && !files_gone(r))?;
     p.choose(i);
+    if let Some(on) = vision {
+        if !p.vision_possible {
+            return None;
+        }
+        p.vision_on = on;
+    }
     if let Some(want) = ctx {
         let fit = p.fit_entry; // an entry without tokens of its own
         p.ctx_index = p.ctx.iter().enumerate().position(|(i, (_, n))| Some(i) != fit && *n == want)?;
@@ -1117,7 +1169,8 @@ fn llama_rows(cfg: &PyValue, models: &[llama_models::Model], build: Option<&str>
 
 /// Basalt: one row per pack in the folder, plus the pack in use when it lives elsewhere. A pack gets the
 /// configured arguments with the pack swapped (the flags Settings set stay), or a first set-up when no pack is set
-/// yet. No basalt.exe set: no rows (Settings first).
+/// yet. No basalt.exe set: no rows (Settings first). Pictures are off for another pack that cannot read them: Basalt
+/// would refuse to start.
 fn basalt_rows(cfg: &PyValue, packs: &[String]) -> Vec<Row> {
     let Some(program) = bl::configured_program(cfg) else { return Vec::new() };
     let args = bl::configured_args(cfg);
@@ -1129,13 +1182,17 @@ fn basalt_rows(cfg: &PyValue, packs: &[String]) -> Vec<Row> {
     list.into_iter()
         .map(|pack| {
             let current = cur.as_deref() == Some(ntpath::normcase(&pack).as_str());
+            let no_vision = launchers::basalt_has_vision(&pack) == Some(false);
             let args = match (&cur, current) {
                 (_, true) => args.clone(),
+                (Some(_), false) if no_vision => bl::with_vision(&bl::with_pack(&args, &pack), false),
                 (Some(_), false) => bl::with_pack(&args, &pack),
                 (None, _) => bl::first_setup(&pack, bl::DEFAULT_PORT),
             };
             let label = format!("{}{}", bl::pack_label(&pack), if current { "  ✓" } else { "" });
-            Row { label, current, pick: Pick::Basalt { program: program.clone(), args } }
+            // on for a pack that cannot (set elsewhere): the switch stays, to turn them off
+            let vision = !no_vision || bl::vision_of(&args).is_some();
+            Row { label, current, pick: Pick::Basalt { program: program.clone(), args, vision } }
         })
         .collect()
 }
@@ -1301,6 +1358,22 @@ fn strata_rows(json: &serde_json::Value, read: Vec<(String, LauncherInfo, Option
         .collect()
 }
 
+/// [`shelf`] and [`shelf_write`] for Basalt with the pack in use alone, for the other modules' tests: no folder is
+/// looked up, so the real data folder is never asked for.
+#[cfg(test)]
+pub(crate) mod test_basalt {
+    use super::*;
+
+    pub(crate) fn shelf(cfg: &PyValue) -> Vec<ShelfRow> {
+        shelf_rows(&basalt_rows(&cfg_for(cfg, "basalt"), &[]))
+    }
+
+    pub(crate) fn write_context(cfg: &PyValue, id: &str, tokens: i64) -> Option<ConfigWrite> {
+        let rows_of = |c: &PyValue| (String::new(), basalt_rows(c, &[]));
+        shelf_write_from(cfg, "basalt", id, Some(Some(tokens)), None, None, &rows_of).map(|(write, _)| write)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1374,7 +1447,7 @@ mod tests {
         assert_eq!(v.rows, [("a  ✓".to_string(), true), ("b".to_string(), false)]);
         assert_eq!(v.chosen, 0);
         assert!(v.current_same && !v.can_apply, "the pack in use, unchanged: nothing to write");
-        assert!(v.ctx_labels.is_empty() && !v.vision_possible, "Basalt's controls live in Settings");
+        assert!(!v.ctx_labels.is_empty() && v.vision_possible, "Basalt's controls are in the switcher");
         p.choose(1);
         let (write, name) = p.write().expect("another pack");
         assert_eq!(name, "b");
@@ -1386,6 +1459,160 @@ mod tests {
         assert_eq!(bl::vision_of(&args).as_deref(), Some("dynamic"));
         assert_eq!(out.get("model_name"), Some(&PyValue::Str("b".into())));
         assert_eq!(out.get("ready_timeout_s"), Some(&PyValue::Int("1200".into())));
+    }
+
+    #[test]
+    fn basalt_shelf_rows_expose_picture_state() {
+        let pack = r"D:\M\a.basalt";
+        let off = basalt_cfg(&bl::first_setup(pack, 8090));
+        let rows = shelf_rows(&basalt_packs(&off).1);
+        assert!(rows[0].vision_possible);
+        assert!(!rows[0].vision_on);
+        let on = basalt_cfg(&bl::with_vision(&bl::first_setup(pack, 8090), true));
+        let rows = shelf_rows(&basalt_packs(&on).1);
+        assert!(rows[0].vision_possible);
+        assert!(rows[0].vision_on);
+    }
+
+    #[test]
+    fn a_basalt_pack_without_vision_never_starts_with_pictures() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-pack-vision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pack = |name: &str, section: &str| {
+            let mut h = b"BASALTMF".to_vec();
+            h.extend([3u8, 0, 0, 0, 1, 0, 0, 0]);
+            h.resize(64, 0);
+            h.extend(section.as_bytes());
+            h.resize(64 + 72, 0);
+            h.push(1);
+            h.resize(64 + 128, 0);
+            std::fs::write(tmp.join(name), h).unwrap();
+            tmp.join(name).to_string_lossy().into_owned()
+        };
+        let (eyes, blind) = (pack("eyes.basalt", "vision/mmproj"), pack("blind.basalt", "meta"));
+        let rows_of = |c: &PyValue| ("test".into(), basalt_rows(c, &[eyes.clone(), blind.clone()]));
+        let on = bl::with_vision(&bl::first_setup(&eyes, 8090), true);
+        let cfg = basalt_cfg(&on);
+        let s = shelf_rows(&rows_of(&cfg).1);
+        assert!(s[0].vision_possible && s[0].vision_on && !s[1].vision_possible && !s[1].vision_on, "{s:?}");
+        // the switch from one to the other takes --vision out, and nothing else
+        let (write, _) = shelf_write_from(&cfg, "basalt", &s[1].id, None, None, None, &rows_of).unwrap();
+        let mut out = cfg.clone();
+        write(&mut out);
+        assert_eq!(bl::configured_args(&out), bl::with_pack(&bl::with_vision(&on, false), &blind));
+        let s = shelf_rows(&rows_of(&out).1);
+        assert!(s[1].current && !s[1].vision_possible, "{s:?}");
+        assert!(shelf_write_from(&out, "basalt", &s[1].id, None, None, Some(true), &rows_of).is_none());
+        // on for the pack in use all the same: what is set is shown, and can be turned off
+        let cfg = basalt_cfg(&bl::with_vision(&bl::first_setup(&blind, 8090), true));
+        let s = shelf_rows(&rows_of(&cfg).1);
+        assert!(s[1].current && s[1].vision_possible && s[1].vision_on, "{s:?}");
+        let (write, _) = shelf_write_from(&cfg, "basalt", &s[1].id, None, None, Some(false), &rows_of).unwrap();
+        let mut out = cfg.clone();
+        write(&mut out);
+        assert!(!shelf_rows(&rows_of(&out).1)[1].vision_possible, "then there is nothing left to set");
+        // Settings' switch says why instead
+        let mut c = crate::settings_ctl::SettingsCtl::load(&out, &PyValue::Dict(vec![]), String::new(),
+                                                           Default::default());
+        assert!(c.set_vision(true, &|_| Ok(())).is_none(), "nothing is written");
+        assert!(c.message.contains("cannot read pictures"), "{}", c.message);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn basalt_shelf_write_applies_context_and_picture_picks() {
+        let pack = r"D:\M\a.basalt";
+        let base = bl::with_context(&bl::first_setup(pack, 8090), Some(65536));
+        let cfg = basalt_cfg(&base);
+        let packs = basalt_packs;
+        let id = ntpath::normcase(pack);
+        let (write, _) = shelf_write_from(&cfg, "basalt", &id, Some(Some(262144)), None, Some(true), &packs)
+            .expect("context and pictures changed");
+        let mut out = cfg.clone();
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::context_of(&written), Some(262144));
+        assert_eq!(bl::vision_of(&written).as_deref(), Some("dynamic"));
+        assert!(shelf_write_from(&out, "basalt", &id, Some(Some(262144)), None, Some(true), &packs).is_none(),
+                "both picks are in place");
+
+        let on = basalt_cfg(&written);
+        let (write, _) = shelf_write_from(&on, "basalt", &id, None, None, Some(false), &packs)
+            .expect("pictures turned off");
+        let mut off = on.clone();
+        write(&mut off);
+        assert_eq!(bl::vision_of(&bl::configured_args(&off)), None);
+    }
+
+    #[test]
+    fn basalt_context_is_shown_and_writes_only_the_picked_size() {
+        let pack = r"D:\M\a.basalt";
+        let args = bl::with_context(&bl::first_setup(pack, 8090), Some(262144));
+        let cfg = basalt_cfg(&args);
+        let mut p = PickerCtl::from_cfg(cfg.clone(), &basalt_packs);
+        let v = p.view();
+        assert_eq!(v.ctx_labels.get(v.ctx_index as usize).map(String::as_str), Some("256K tokens"));
+        let i = p.ctx.iter().position(|(_, n)| *n == Some(131072)).unwrap();
+        p.set_context(i, false);
+        let (write, _) = p.write().expect("context changed");
+        let mut out = cfg.clone();
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::context_of(&written), Some(131072));
+        assert_eq!(written, bl::with_context(&args, Some(131072)), "other arguments kept");
+
+        let custom = bl::with_context(&bl::first_setup(pack, 8090), Some(100000));
+        let p = PickerCtl::from_cfg(basalt_cfg(&custom), &basalt_packs);
+        assert_eq!(p.ctx.get(p.ctx_index).map(|(_, n)| *n), Some(Some(100000)));
+        assert!(p.view().ctx_labels[p.ctx_index as usize].ends_with("tokens (custom)"));
+        assert!(p.write().is_none(), "a custom size already in place writes nothing");
+
+        let missing = bl::with_context(&bl::first_setup(pack, 8090), None);
+        let p = PickerCtl::from_cfg(basalt_cfg(&missing), &basalt_packs);
+        assert_eq!(p.ctx.first().map(|(_, n)| *n), Some(None));
+        assert_eq!(p.view().ctx_labels.first().map(String::as_str), Some("Basalt's default"));
+        assert!(p.write().is_none(), "a missing size already in place writes nothing");
+    }
+
+    #[test]
+    fn basalt_pictures_toggle_writes_only_when_vision_changes() {
+        let pack = r"D:\M\a.basalt";
+        let base = bl::first_setup(pack, 8090);
+        let mut p = PickerCtl::from_cfg(basalt_cfg(&base), &basalt_packs);
+        assert!(p.view().vision_possible);
+        assert!(!p.view().vision_on);
+        p.set_vision(true);
+        let (write, _) = p.write().expect("vision turned on");
+        let mut out = basalt_cfg(&base);
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::vision_of(&written).as_deref(), Some("dynamic"));
+        assert_eq!(written, bl::with_vision(&base, true), "other arguments kept");
+
+        let dynamic = bl::with_vision(&base, true);
+        let mut p = PickerCtl::from_cfg(basalt_cfg(&dynamic), &basalt_packs);
+        assert!(p.view().vision_on);
+        p.set_vision(false);
+        let (write, _) = p.write().expect("vision turned off");
+        let mut out = basalt_cfg(&dynamic);
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::vision_of(&written), None);
+        assert_eq!(written, bl::with_vision(&dynamic, false), "other arguments kept");
+
+        let mut cpu = base.clone();
+        cpu.extend([bl::VISION_FLAG.to_string(), "cpu".to_string()]);
+        let mut p = PickerCtl::from_cfg(basalt_cfg(&cpu), &basalt_packs);
+        assert!(p.view().vision_on);
+        assert!(p.write().is_none(), "an untouched custom mode writes nothing");
+        p.choose(1);
+        let (write, _) = p.write().expect("another pack");
+        let mut out = basalt_cfg(&cpu);
+        write(&mut out);
+        let written = bl::configured_args(&out);
+        assert_eq!(bl::vision_of(&written).as_deref(), Some("cpu"));
+        assert_eq!(written, bl::with_pack(&cpu, r"D:\M\b.basalt"), "the custom mode and other arguments kept");
     }
 
     #[test]
@@ -1434,7 +1661,7 @@ mod tests {
         };
         let (a, b) = (r"d:\m\a.basalt", r"d:\m\b.basalt");
         // another pack
-        let (write, name) = shelf_write_from(&llama, "basalt", b, None, None, &packs).expect("a change");
+        let (write, name) = shelf_write_from(&llama, "basalt", b, None, None, None, &packs).expect("a change");
         assert_eq!(name, "B");
         let mut c = llama.clone();
         write(&mut c);
@@ -1442,18 +1669,18 @@ mod tests {
         assert_eq!(bl::pack_of(&bl::configured_args(&c)).as_deref(), Some(r"D:\m\B.basalt"));
         assert_eq!(bl::configured_args(&c)[2..], basalt[2..], "the flags Settings set are kept");
         // the pack it was parked with: the engine switch alone
-        let (write, _) = shelf_write_from(&llama, "basalt", a, None, None, &packs).expect("the engine changes");
+        let (write, _) = shelf_write_from(&llama, "basalt", a, None, None, None, &packs).expect("the engine changes");
         let mut c = llama.clone();
         write(&mut c);
         assert_eq!(bl::configured_args(&c), basalt);
-        assert!(shelf_write_from(&llama, "basalt", "gone", None, None, &packs).is_none());
+        assert!(shelf_write_from(&llama, "basalt", "gone", None, None, None, &packs).is_none());
         // in use already: nothing to write; another pack of the same engine is the picker's own write
-        assert!(shelf_write_from(&start, "basalt", a, None, None, &packs).is_none());
-        assert!(shelf_write_from(&start, "basalt", b, None, None, &packs).is_some());
+        assert!(shelf_write_from(&start, "basalt", a, None, None, None, &packs).is_none());
+        assert!(shelf_write_from(&start, "basalt", b, None, None, None, &packs).is_some());
         // two packs of one name, the one in use listed first: the one clicked is the one written
         let twins = |c: &PyValue| (String::new(), basalt_rows(c, &[r"E:\new\A.basalt".to_string()]));
         for cfg in [&start, &llama] {
-            let (write, _) = shelf_write_from(cfg, "basalt", r"e:\new\a.basalt", None, None, &twins)
+            let (write, _) = shelf_write_from(cfg, "basalt", r"e:\new\a.basalt", None, None, None, &twins)
                 .expect("the other A");
             let mut c = cfg.clone();
             write(&mut c);
@@ -1531,6 +1758,68 @@ mod tests {
         let mut c = llama_cfg();
         write(&mut c);
         assert_eq!(llama_models::context_of(&llama_models::launch_cmd(&c)[1..]), Some(32768));
+    }
+
+    #[test]
+    fn llama_shelf_picture_pick_uses_the_projector_beside_the_model() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-vision-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let model_path = tmp.join("a.gguf");
+        let projector = tmp.join("mmproj-a.gguf");
+        std::fs::write(&model_path, b"x").unwrap();
+        std::fs::write(&projector, b"x").unwrap();
+        let model = model(model_path.to_string_lossy().as_ref());
+        let rows_of = |c: &PyValue| ("test".into(), llama_rows(c, std::slice::from_ref(&model), None));
+        let cfg = loads(&serde_json::json!({
+            "backend": "llama_cpp",
+            "launch_cmd": [r"C:\L\llama-server.exe", "-m", model_path.to_string_lossy(), "--no-mmproj"]
+        }).to_string()).unwrap();
+        let rows = shelf_rows(&rows_of(&cfg).1);
+        assert!(rows[0].vision_possible && !rows[0].vision_on, "{rows:?}");
+        assert_eq!(rows[0].projector, "mmproj-a.gguf", "the row can say which file it is");
+        let id = rows[0].id.clone();
+        assert!(PickerCtl::from_cfg(cfg.clone(), &rows_of).write().is_none(),
+                "an already-off launch is unchanged, including --no-mmproj");
+        let (write, _) = shelf_write_from(&cfg, "llama_cpp", &id, None, None, Some(true), &rows_of)
+            .expect("pictures turned on");
+        let mut on = cfg.clone();
+        write(&mut on);
+        assert_eq!(llama_models::vision_of(&llama_models::launch_cmd(&on)[1..]),
+                   Some(projector.to_string_lossy().into_owned()));
+        assert!(shelf_write_from(&on, "llama_cpp", &id, None, None, Some(true), &rows_of).is_none());
+
+        let (write, _) = shelf_write_from(&on, "llama_cpp", &id, None, None, Some(false), &rows_of)
+            .expect("pictures turned off");
+        let mut off = on.clone();
+        write(&mut off);
+        assert_eq!(llama_models::vision_of(&llama_models::launch_cmd(&off)[1..]), None);
+        assert!(shelf_write_from(&off, "llama_cpp", &id, None, None, Some(false), &rows_of).is_none());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn llama_pictures_take_the_models_own_projector_in_a_shared_folder() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-vision-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        for n in ["gemma-3-Q4.gguf", "qwen-vl-Q4.gguf", "mmproj-gemma-3-f16.gguf", "mmproj-qwen-vl-f16.gguf"] {
+            std::fs::write(tmp.join(n), b"x").unwrap();
+        }
+        let path = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let models = [model(&path("gemma-3-Q4.gguf")), model(&path("qwen-vl-Q4.gguf"))];
+        let rows_of = |c: &PyValue| ("test".into(), llama_rows(c, &models, None));
+        let cfg = loads(&serde_json::json!({
+            "backend": "llama_cpp", "launch_cmd": [r"C:\L\llama-server.exe", "-m", path("gemma-3-Q4.gguf")]
+        }).to_string()).unwrap();
+        let rows = shelf_rows(&rows_of(&cfg).1);
+        let qwen = rows.iter().find(|r| !r.current).unwrap();
+        assert_eq!(qwen.projector, "mmproj-qwen-vl-f16.gguf", "{rows:?}");
+        let (write, _) = shelf_write_from(&cfg, "llama_cpp", &qwen.id, None, None, Some(true), &rows_of).unwrap();
+        let mut on = cfg.clone();
+        write(&mut on);
+        assert_eq!(llama_models::vision_of(&llama_models::launch_cmd(&on)[1..]), Some(path("mmproj-qwen-vl-f16.gguf")),
+                   "what is written is what the row named");
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
@@ -1776,8 +2065,8 @@ mod tests {
         assert_eq!((s.len(), s[0].current, s[0].id.as_str()), (1, true, r"c:\s\install\run-q4.bat"), "{s:?}");
         assert_eq!(s[0].folded, [ntpath::normcase(inner)]);
         let id = s[0].id.clone();
-        assert!(shelf_write_from(&cfg, "strata", &id, None, None, &now).is_none(), "in use as it is");
-        shelf_write_from(&cfg, "strata", &id, Some(Some(262_144)), None, &now).expect("a context").0(&mut cfg);
+        assert!(shelf_write_from(&cfg, "strata", &id, None, None, None, &now).is_none(), "in use as it is");
+        shelf_write_from(&cfg, "strata", &id, Some(Some(262_144)), None, None, &now).expect("a context").0(&mut cfg);
         let s = shelf_rows(&now(&cfg).1);
         assert!(s[0].current && s[0].id == id && s[0].ctx_now == Some(262_144), "the same launcher: {s:?}");
         // current leads to another version: not the same thing
@@ -1797,25 +2086,25 @@ mod tests {
         assert_eq!((s[0].ctx_now, s[0].hint.as_str()), (Some(1024 * K), "1M context"));
         assert!([512 * K, 1024 * K].iter().all(|n| s[0].ctx.contains(&Some(*n))));
         // Use, with the other launcher's context: kept for this one
-        let (write, _) = shelf_write_from(&cfg, "strata", big, Some(Some(512 * K)), None, &rows_of).expect("a change");
+        let (write, _) = shelf_write_from(&cfg, "strata", big, Some(Some(512 * K)), None, None, &rows_of).expect("a change");
         let mut now = cfg.clone();
         write(&mut now);
         let s = shelf_rows(&rows_of(&now).1);
         assert!(s[0].current && s[0].id == big && s[0].ctx_now == Some(512 * K), "{s:?}");
-        assert!(shelf_write_from(&now, "strata", big, Some(Some(512 * K)), None, &rows_of).is_none(), "in use just so");
-        assert!(shelf_write_from(&now, "strata", big, Some(Some(7)), None, &rows_of).is_none(), "no such context");
+        assert!(shelf_write_from(&now, "strata", big, Some(Some(512 * K)), None, None, &rows_of).is_none(), "in use just so");
+        assert!(shelf_write_from(&now, "strata", big, Some(Some(7)), None, None, &rows_of).is_none(), "no such context");
         // the other launcher in use (set before): its row, its context, nothing to change; a context picked then is
         // kept for the row's main launcher, so it stays once another model was used
         let mut old = cfg.clone();
         let only = |c: &PyValue| ("t".to_string(), launchers_of(c, &list[..1]));
-        shelf_write_from(&cfg, "strata", small, None, None, &only).unwrap().0(&mut old);
+        shelf_write_from(&cfg, "strata", small, None, None, None, &only).unwrap().0(&mut old);
         let s = shelf_rows(&rows_of(&old).1);
         assert!(s.len() == 1 && s[0].current && s[0].id == small && s[0].ctx_now == Some(512 * K), "{s:?}");
-        assert!(shelf_write_from(&old, "strata", small, None, None, &rows_of).is_none(), "in use as it is");
-        assert!(shelf_write_from(&old, "strata", big, None, None, &rows_of).is_none(),
+        assert!(shelf_write_from(&old, "strata", small, None, None, None, &rows_of).is_none(), "in use as it is");
+        assert!(shelf_write_from(&old, "strata", big, None, None, None, &rows_of).is_none(),
                 "the same row by its other name");
         let mut then = old.clone();
-        shelf_write_from(&old, "strata", small, Some(Some(256 * K)), None, &rows_of).unwrap().0(&mut then);
+        shelf_write_from(&old, "strata", small, Some(Some(256 * K)), None, None, &rows_of).unwrap().0(&mut then);
         let s = shelf_rows(&rows_of(&then).1);
         assert!(s[0].current && s[0].id == big && s[0].ctx_now == Some(256 * K), "{s:?}");
     }
@@ -1856,12 +2145,90 @@ mod tests {
         assert!(leaving_from(&cfg, big, &rows_of).is_none(), "the row's other launcher, named itself: as it is");
         assert!(leaving_from(&cfg, small, &rows_of).is_none(), "the one in use");
         assert!(leaving_from(&set, big, &rows_of).is_none(), "nothing folded is in use");
-        shelf_write_from(&cfg, "strata", b, None, None, &rows_of).expect("another model").0(&mut cfg);
-        shelf_write_from(&cfg, "strata", big, None, None, &rows_of).expect("and back").0(&mut cfg);
+        shelf_write_from(&cfg, "strata", b, None, None, None, &rows_of).expect("another model").0(&mut cfg);
+        shelf_write_from(&cfg, "strata", big, None, None, None, &rows_of).expect("and back").0(&mut cfg);
         let rows = rows_of(&cfg).1;
         assert!(rows[0].current && shelf_rows(&rows)[0].id == big);
         let Pick::Strata { controls: Some(c), .. } = &rows[0].pick else { panic!("controls") };
         assert_eq!((c.context, c.vision), (Some(524_288), false), "the context and the pictures as they were");
+    }
+
+    #[test]
+    fn strata_shelf_picture_pick_is_written_and_settles() {
+        let mut info = found_info(r"C:\S", "run-v.bat");
+        info.config_path = Some(r"C:\S\v.json".into());
+        let rows_of = |c: &PyValue| {
+            let run = loads(r#"{"args": ["--vision", "--max-context", "65536"], "vision": {"a": 1}}"#).ok();
+            ("t".into(), strata_rows(&c.to_serde(), vec![("v  ·  run-v.bat".into(), info.clone(), run)],
+                                           &str::to_string, &no_card))
+        };
+        let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
+        let rows = shelf_rows(&rows_of(&cfg).1);
+        assert!(rows[0].vision_possible && rows[0].vision_on);
+        let id = rows[0].id.clone();
+        let (write, _) = shelf_write_from(&cfg, "strata", &id, None, None, Some(false), &rows_of)
+            .expect("pictures turned off");
+        write(&mut cfg);
+        assert_eq!(strata_tuning::stored(&cfg.to_serde(), Some(r"C:\S\v.json")).vision, Some(false));
+        assert!(!shelf_rows(&rows_of(&cfg).1)[0].vision_on);
+        assert!(shelf_write_from(&cfg, "strata", &id, None, None, Some(false), &rows_of).is_none());
+
+        let (write, _) = shelf_write_from(&cfg, "strata", &id, None, None, Some(true), &rows_of)
+            .expect("pictures turned on");
+        write(&mut cfg);
+        assert_eq!(strata_tuning::stored(&cfg.to_serde(), Some(r"C:\S\v.json")).vision, None,
+                   "back to the run config's own setting");
+        assert!(shelf_rows(&rows_of(&cfg).1)[0].vision_on);
+    }
+
+    #[test]
+    fn strata_shelf_write_applies_context_and_picture_picks_together() {
+        let mut info = found_info(r"C:\S", "run-v.bat");
+        info.config_path = Some(r"C:\S\v.json".into());
+        let rows_of = |c: &PyValue| {
+            let run = loads(r#"{"args": ["--vision", "--max-context", "65536"], "vision": {"a": 1}}"#).ok();
+            ("t".into(), strata_rows(&c.to_serde(), vec![("v  ·  run-v.bat".into(), info.clone(), run)],
+                                           &str::to_string, &no_card))
+        };
+        let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
+        let id = shelf_rows(&rows_of(&cfg).1)[0].id.clone();
+        let (write, _) = shelf_write_from(&cfg, "strata", &id, Some(Some(131072)), None, Some(false), &rows_of)
+            .expect("context and pictures changed");
+        write(&mut cfg);
+        let stored = strata_tuning::stored(&cfg.to_serde(), Some(r"C:\S\v.json"));
+        assert_eq!((stored.context, stored.vision), (Some(131072), Some(false)));
+        let row = &shelf_rows(&rows_of(&cfg).1)[0];
+        assert_eq!((row.ctx_now, row.vision_on), (Some(131072), false));
+        assert!(shelf_write_from(&cfg, "strata", &id, Some(Some(131072)), None, Some(false), &rows_of).is_none(),
+                "both picks are in place");
+    }
+
+    #[test]
+    fn llama_shelf_write_applies_context_and_picture_picks_together() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-vision-combined-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let model_path = tmp.join("a.gguf");
+        let projector = tmp.join("mmproj-a.gguf");
+        std::fs::write(&model_path, b"x").unwrap();
+        std::fs::write(&projector, b"x").unwrap();
+        let model = model(model_path.to_string_lossy().as_ref());
+        let rows_of = |c: &PyValue| ("test".into(), llama_rows(c, std::slice::from_ref(&model), None));
+        let cfg = loads(&serde_json::json!({
+            "backend": "llama_cpp",
+            "launch_cmd": [r"C:\L\llama-server.exe", "-m", model_path.to_string_lossy(), "--ctx-size", "8192", "--no-mmproj"]
+        }).to_string()).unwrap();
+        let id = shelf_rows(&rows_of(&cfg).1)[0].id.clone();
+        let (write, _) = shelf_write_from(&cfg, "llama_cpp", &id, Some(Some(16384)), None, Some(true), &rows_of)
+            .expect("context and pictures changed");
+        let mut out = cfg.clone();
+        write(&mut out);
+        let args = llama_models::launch_cmd(&out);
+        assert_eq!(llama_models::context_of(&args[1..]), Some(16384));
+        assert_eq!(llama_models::vision_of(&args[1..]), Some(projector.to_string_lossy().into_owned()));
+        assert!(shelf_write_from(&out, "llama_cpp", &id, Some(Some(16384)), None, Some(true), &rows_of).is_none(),
+                "both picks are in place");
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
@@ -1876,7 +2243,7 @@ mod tests {
         let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
         let s = shelf_rows(&rows_of(&cfg).1);
         assert_eq!((s[0].ctx_now, s[0].ctx[0]), (None, None));
-        shelf_write_from(&cfg, "strata", &s[0].id, None, None, &rows_of).unwrap().0(&mut cfg);
+        shelf_write_from(&cfg, "strata", &s[0].id, None, None, None, &rows_of).unwrap().0(&mut cfg);
         assert!(cfg.get("strata_tuning").is_none(), "Use picks no context by itself");
     }
 
@@ -1900,23 +2267,23 @@ mod tests {
         let mut want = r.sampling.as_ref().unwrap().now;
         (want[REP], want[0]) = (Some(1.1), Some(0.6));
         let mut set = cfg.clone();
-        shelf_write_from(&cfg, "strata", big, None, Some(want), &rows_of).expect("a change").0(&mut set);
+        shelf_write_from(&cfg, "strata", big, None, Some(want), None, &rows_of).expect("a change").0(&mut set);
         let r = now(&set);
         assert!(r.current && r.note == "temperature 0.6 · repetition penalty 1.1", "{r:?}");
-        assert!(shelf_write_from(&set, "strata", big, None, Some(want), &rows_of).is_none());
+        assert!(shelf_write_from(&set, "strata", big, None, Some(want), None, &rows_of).is_none());
         // a context picked later leaves the values, and the file's own values are no choice any more
-        shelf_write_from(&set, "strata", big, Some(Some(65_536)), None, &rows_of).unwrap().0(&mut set);
+        shelf_write_from(&set, "strata", big, Some(Some(65_536)), None, None, &rows_of).unwrap().0(&mut set);
         assert_eq!((now(&set).ctx_now, rep(&now(&set))), (Some(65_536), Some(1.1)));
         let file = now(&set).sampling.unwrap().file;
-        shelf_write_from(&set, "strata", big, Some(Some(1_048_576)), Some(file), &rows_of).unwrap().0(&mut set);
+        shelf_write_from(&set, "strata", big, Some(Some(1_048_576)), Some(file), None, &rows_of).unwrap().0(&mut set);
         assert!(set.get("strata_tuning").is_none() && rep(&now(&set)) == Some(1.07));
         // the launcher without a penalty in use: the row says so, another model and back leaves it without one
         let mut old = cfg.clone();
         let only = |c: &PyValue| ("t".to_string(), launchers_of(c, &list[..1]));
-        shelf_write_from(&cfg, "strata", small, None, None, &only).unwrap().0(&mut old);
+        shelf_write_from(&cfg, "strata", small, None, None, None, &only).unwrap().0(&mut old);
         assert!(now(&old).current && now(&old).note.is_empty() && rep(&now(&old)).is_none());
-        shelf_write_from(&old, "strata", c, None, None, &rows_of).expect("another model").0(&mut old);
-        shelf_write_from(&old, "strata", big, None, None, &rows_of).expect("and back").0(&mut old);
+        shelf_write_from(&old, "strata", c, None, None, None, &rows_of).expect("another model").0(&mut old);
+        shelf_write_from(&old, "strata", big, None, None, None, &rows_of).expect("and back").0(&mut old);
         let r = now(&old);
         assert_eq!((r.id.as_str(), r.current, r.ctx_now, rep(&r)), (big, true, Some(524_288), None));
         // another port is another program

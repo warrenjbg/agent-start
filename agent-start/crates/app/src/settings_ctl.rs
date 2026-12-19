@@ -378,16 +378,9 @@ impl SettingsCtl {
     /// Basalt's controls as the configured arguments set them.
     fn read_basalt_controls(&mut self) {
         let args = bl::configured_args(&self.cfg);
-        self.ctx = bl::CONTEXT_CHOICES.iter().map(|(l, n)| (l.to_string(), *n)).collect();
-        let cur = bl::context_of(&args);
-        if let Some(n) = cur.filter(|n| !self.ctx.iter().any(|(_, c)| c == n)) {
-            self.ctx.push((format!("{} tokens (custom)", agent_start_core::text_util::thousands(n)), n));
-        }
-        // no --max-context: Basalt's own default (8K), shown as such
-        if cur.is_none() {
-            self.ctx.insert(0, ("Basalt's default (8K tokens)".into(), 0));
-        }
-        self.ctx_index = self.ctx.iter().position(|(_, n)| Some(*n) == cur || (cur.is_none() && *n == 0)).unwrap_or(0);
+        let (ctx, ctx_index) = bl::context_choices(&args);
+        self.ctx = ctx.into_iter().map(|(label, tokens)| (label, tokens.unwrap_or(0))).collect();
+        self.ctx_index = ctx_index;
         self.vision_on = bl::vision_of(&args).is_some();
         self.memory_setup = bl::memory_setup_of(&args);
         let spec = bl::spec_of(&args);
@@ -419,6 +412,11 @@ impl SettingsCtl {
 
     /// Basalt: the Vision switch.
     pub fn set_vision(&mut self, on: bool, check: LaunchCheck) -> Option<ConfigWrite> {
+        let pack = bl::pack_of(&bl::configured_args(&self.cfg));
+        if on && pack.is_some_and(|p| agent_start_system::launchers::basalt_has_vision(&p) == Some(false)) {
+            self.say("This pack cannot read pictures: it has no vision part", true);
+            return None;
+        }
         let done = if on { "Vision on (--vision dynamic)" } else { "Vision off" };
         self.write_basalt(&|a| bl::with_vision(a, on), check, done)
     }

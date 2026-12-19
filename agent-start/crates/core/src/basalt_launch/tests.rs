@@ -180,3 +180,34 @@ fn packs_in_settings_are_the_one_in_use_and_every_parked_one() {
     assert_eq!(packs_in_settings(&cfg), [r"D:\m\A.basalt"]);
     assert!(packs_in_settings(&loads("{}").unwrap()).is_empty());
 }
+
+#[test]
+fn a_packs_section_table_says_whether_it_has_vision() {
+    let head = |version: u32, sections: &[(&str, u64)]| {
+        let mut h = b"BASALTMF".to_vec();
+        h.extend(version.to_le_bytes());
+        h.extend((sections.len() as u32).to_le_bytes());
+        h.resize(64, 0);
+        for (name, bytes) in sections {
+            let mut s = name.as_bytes().to_vec();
+            s.resize(72, 0);
+            s.extend(bytes.to_le_bytes());
+            s.resize(128, 0);
+            h.extend(s);
+        }
+        h
+    };
+    let with = [("meta", 9), ("vision/mmproj", 5), ("experts", 7)];
+    assert_eq!(pack_has_vision(&head(3, &with)), Some(true));
+    assert_eq!(pack_has_vision(&head(2, &with)), Some(true));
+    assert_eq!(pack_has_vision(&head(3, &[("meta", 9), ("vision/mmproj.old", 5)])), Some(false), "the whole name");
+    assert_eq!(pack_has_vision(&head(3, &[("vision/mmproj", 0)])), Some(false), "empty is absent");
+    // anything else is unknown, never "no"
+    assert_eq!(pack_has_vision(&head(4, &with)), None, "a newer format");
+    assert_eq!(pack_has_vision(&head(3, &with)[..200]), None, "cut short");
+    assert_eq!(pack_has_vision(b""), None);
+    assert_eq!(pack_has_vision(&[b'x'; 4096]), None);
+    let mut wild = head(3, &with);
+    wild[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(pack_has_vision(&wild), None, "a count past the table");
+}

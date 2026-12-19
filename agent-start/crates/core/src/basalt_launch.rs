@@ -25,7 +25,8 @@ pub const DEFAULT_PORT: u16 = 8090;
 /// A Basalt pack streams tens of GB into RAM before it answers: the ready wait this engine gets by default.
 pub const READY_TIMEOUT_S: i64 = 1200;
 
-/// Context choices offered in Settings (Basalt's own default is 8192).
+/// Context choices offered in Settings (Basalt's own default depends on the model: 8K for most, 32K for
+/// Mistral 5).
 pub const CONTEXT_CHOICES: [(&str, i64); 6] = [
     ("16K tokens", 16384),
     ("32K tokens", 32768),
@@ -146,6 +147,48 @@ pub fn context_of(args: &[String]) -> Option<i64> {
     let v = option_value(args, &[CTX_FLAG])?;
     let v = py_strip(&v);
     (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())).then(|| v.parse::<i64>().ok()).flatten().filter(|n| *n > 0)
+}
+
+/// Basalt's context menu entries and selected index. A missing size is `None`, not zero.
+pub fn context_choices(args: &[String]) -> (Vec<(String, Option<i64>)>, usize) {
+    let current = context_of(args);
+    let mut choices: Vec<(String, Option<i64>)> = CONTEXT_CHOICES
+        .iter()
+        .map(|(label, tokens)| ((*label).to_string(), Some(*tokens)))
+        .collect();
+    let custom = current.filter(|tokens| {
+        !choices.iter().any(|(_, choice)| *choice == Some(*tokens))
+    });
+    if let Some(tokens) = custom {
+        choices.push((format!("{} tokens (custom)", crate::text_util::thousands(tokens)), Some(tokens)));
+    }
+    if current.is_none() {
+        choices.insert(0, ("Basalt's default".to_string(), None));
+    }
+    let index = choices.iter().position(|(_, choice)| *choice == current).unwrap_or(0);
+    (choices, index)
+}
+
+/// A pack's header and section table: they lie in its first 64 KiB (Basalt's src/core/model_file.h, versions 2 and 3).
+pub const PACK_HEAD_BYTES: usize = 64 << 10;
+const PACK_MAGIC: &[u8] = b"BASALTMF";
+const PACK_HEADER: usize = 64;
+const PACK_SECTION: usize = 128;
+/// The section the vision encoder is in: without it Basalt refuses to start with --vision.
+const VISION_SECTION: &[u8] = b"vision/mmproj";
+
+/// Whether a pack can read pictures, from its first [`PACK_HEAD_BYTES`]. None: not a layout known here.
+pub fn pack_has_vision(head: &[u8]) -> Option<bool> {
+    let u32_at = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    if !head.starts_with(PACK_MAGIC) || !matches!(u32_at(8)?, 2 | 3) {
+        return None;
+    }
+    let len = usize::try_from(u32_at(12)?).ok()?.checked_mul(PACK_SECTION)?;
+    let table = head.get(PACK_HEADER..PACK_HEADER.checked_add(len)?)?;
+    // name (64 bytes, NUL-padded), offset (8), bytes (8), ...; an empty section counts as absent, as in Basalt
+    Some(table.as_chunks::<PACK_SECTION>().0.iter().any(|s| {
+        s[..64].split(|b| *b == 0).next() == Some(VISION_SECTION) && s[72..80].iter().any(|b| *b != 0)
+    }))
 }
 
 /// The vision mode the arguments set ("dynamic", "cpu", a GPU number), or None when it is off.

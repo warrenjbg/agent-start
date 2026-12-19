@@ -72,6 +72,8 @@ pub struct PageIn<'a> {
     pub sort: SortBy,
     /// the contexts picked in the open rows and not used yet, by row id
     pub ctx_picks: &'a HashMap<String, Option<i64>>,
+    /// the picture states picked in the open rows and not used yet, by row id
+    pub vision_picks: &'a HashMap<String, bool>,
     /// the sampling values set in the open rows and not used yet, by row id
     pub word_picks: &'a HashMap<String, Values>,
     /// the usage history's speeds: (the name the engine gave its model, tokens per second)
@@ -97,6 +99,11 @@ pub struct PageRow {
     pub group_note: String,
     /// the context it starts with ("512K"; "": not chosen here)
     pub ctx: String,
+    /// whether pictures can be set for this row, and the state the toggle shows
+    pub vision: bool,
+    pub vision_on: bool,
+    /// llama.cpp: the projector file pictures use, said under the switch ("": nothing to say)
+    pub projector: String,
     /// its sampling values can be set ("Tuning")
     pub tunable: bool,
     /// the model in use with another context or sampling value picked: the button that puts it in place ("": nothing
@@ -104,9 +111,14 @@ pub struct PageRow {
     pub apply: String,
 }
 
-/// A context size for its button and menu: "512K", "1M"; None: the engine decides.
-pub fn ctx_word(tokens: Option<i64>) -> String {
-    tokens.map_or("Auto".into(), |n| model_menu::context_short(n).trim_end_matches(" context").to_string())
+/// A context size for its button and menu: "512K", "1M"; None: the engine decides ("Auto"), but Basalt measures
+/// nothing: it takes a fixed size of its own, which depends on the model ("Default").
+pub fn ctx_word(engine: &str, tokens: Option<i64>) -> String {
+    match tokens {
+        Some(n) => model_menu::context_short(n).trim_end_matches(" context").to_string(),
+        None if engine == "basalt" => "Default".into(),
+        None => "Auto".into(),
+    }
 }
 
 /// A delete question (core's) under its title "Are you sure you want to delete …?": without asking a second time.
@@ -179,27 +191,39 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             None => shelf.map(|s| s.note.clone()).unwrap_or_default(),
         };
         let fact = if !note.is_empty() && shelf.is_some_and(|s| s.detail == fact) { String::new() } else { fact };
-        let parts = [state, missing, &size, &fact, &note];
+        // pictures picked and not used yet: said here, since the switch is folded away with the strip
+        let vision_now = shelf.and_then(|s| s.vision_possible.then_some(s.vision_on));
+        let vision_on = vision_now.map(|now| p.vision_picks.get(&id).copied().unwrap_or(now));
+        let pictures = match vision_now.zip(vision_on) {
+            Some((false, true)) => "Pictures off → on",
+            Some((true, false)) => "Pictures on → off",
+            _ => "",
+        };
+        let parts = [state, missing, pictures, &size, &fact, &note];
         let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let now = shelf.filter(|s| !s.ctx.is_empty()).map(|s| s.ctx_now);
         let picked = now.map(|n| p.ctx_picks.get(&id).copied().unwrap_or(n));
         let there = !shelf.is_some_and(|s| s.missing);
         let set = shelf.and_then(|s| s.sampling.as_ref());
         let words = set.zip(p.word_picks.get(&id)).is_some_and(|(s, w)| s.now != *w);
-        let apply = match (chosen && p.active && p.enabled && there && (now != picked || words), p.serving) {
+        let changed = now != picked || words || !pictures.is_empty();
+        let apply = match (chosen && p.active && p.enabled && there && changed, p.serving) {
             (false, _) => "",
             (true, true) => "Restart",
             (true, false) => "Save",
         };
         let row = PageRow {
-            ctx: picked.map(ctx_word).unwrap_or_default(),
+            ctx: picked.map(|n| ctx_word(p.engine, n)).unwrap_or_default(),
+            vision: vision_now.is_some(),
+            vision_on: vision_on.unwrap_or(false),
+            projector: shelf.map(|s| s.projector.clone()).unwrap_or_default(),
             apply: apply.into(),
             tunable: set.is_some(),
             name,
             second,
             // a context picked and not used yet: from what to what
-            hint: match now.zip(picked).filter(|(n, p)| n != p) {
-                Some((n, p)) => format!("{} → {} context", ctx_word(n), ctx_word(p)),
+            hint: match now.zip(picked).filter(|(n, to)| n != to) {
+                Some((n, to)) => format!("{} → {} context", ctx_word(p.engine, n), ctx_word(p.engine, to)),
                 None => shelf.map(|s| s.hint.clone()).unwrap_or_default(),
             },
             current: chosen && p.active,
@@ -269,11 +293,17 @@ mod tests {
         ShelfRow { id: ntpath::normcase(path), name: name.into(), detail: String::new(),
                    hint: String::new(), current, size_of: None, missing: false, left: true, drive: "E:".into(),
                    folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None,
+                   vision_possible: false, vision_on: false, projector: String::new(),
                    sampling: None }
     }
 
     fn none_picked() -> &'static HashMap<String, Option<i64>> {
         static NONE: std::sync::OnceLock<HashMap<String, Option<i64>>> = std::sync::OnceLock::new();
+        NONE.get_or_init(HashMap::new)
+    }
+
+    fn none_vision() -> &'static HashMap<String, bool> {
+        static NONE: std::sync::OnceLock<HashMap<String, bool>> = std::sync::OnceLock::new();
         NONE.get_or_init(HashMap::new)
     }
 
@@ -320,7 +350,7 @@ mod tests {
         assert_eq!((r[0].hint.as_str(), r[1].hint.as_str()), ("1M → 512K context", "1M → 512K context"));
         assert_eq!((r[1].ctx.as_str(), r[1].apply.as_str(), r[1].usable), ("512K", "", true));
         assert_eq!(rows(&PageIn { serving: false, ..p })[0].apply, "Save");
-        assert_eq!(ctx_word(None), "Auto");
+        assert_eq!((ctx_word("llama_cpp", None), ctx_word("basalt", None)), ("Auto".into(), "Default".into()));
         // a sampling value alone asks for the same button, until it is the one in place
         let mut set = Values::default();
         set[4] = Some(1.07);
@@ -341,10 +371,50 @@ mod tests {
         assert_eq!(rows(&PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) })[0].apply, "");
     }
 
+    #[test]
+    fn basalt_context_pick_offers_restart_or_save() {
+        let cfg = loads(r#"{"backend":"basalt","launch_cmd":["D:\\b\\bin\\basalt.exe","serve","D:\\M\\a.basalt","--max-context","262144"]}"#)
+            .unwrap();
+        let shelf = crate::picker_ctl::test_basalt::shelf(&cfg);
+        let id = shelf.iter().find(|r| r.current).unwrap().id.clone();
+        let picks = HashMap::from([(id, Some(131072))]);
+        let sizes = HashMap::new();
+        let p = PageIn { ..page("basalt", true, &shelf, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].ctx, "256K");
+        let p = PageIn { ctx_picks: &picks, ..page("basalt", true, &shelf, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].apply, "Restart");
+        let p = PageIn { serving: false, ctx_picks: &picks, ..page("basalt", true, &shelf, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].apply, "Save");
+    }
+
+    #[test]
+    fn pictures_pick_offers_restart_or_save_and_unsupported_rows_have_no_toggle() {
+        let mut sh = [shelf(r"C:\\L\\run-a.bat", "a", true), shelf(r"C:\\L\\run-b.bat", "b", false)];
+        sh[0].vision_possible = true;
+        sh[0].vision_on = false;
+        sh[0].projector = "mmproj-a.gguf".into();
+        let picks: HashMap<String, bool> = HashMap::from([(sh[0].id.clone(), true)]);
+        let sizes = HashMap::new();
+        let p = PageIn { vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
+        let r = rows(&p);
+        assert!(r[0].vision && r[0].vision_on, "the picked state is shown");
+        assert_eq!(r[0].apply, "Restart");
+        assert!(r[0].second.starts_with("In use · Pictures off → on") && !r[1].second.contains("Pictures"),
+                "said with the strip folded too: {}", r[0].second);
+        assert_eq!((r[0].projector.as_str(), r[1].projector.as_str()), ("mmproj-a.gguf", ""), "the file is named");
+        assert!(!r[1].vision, "no projector, no pictures control");
+        let p = PageIn { serving: false, vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].apply, "Save");
+        sh[0].vision_on = true;
+        let p = PageIn { vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].apply, "", "the picked state is in place");
+        assert!(!rows(&p)[0].second.contains("Pictures"));
+    }
+
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],
                 sizes: &'a HashMap<String, Option<u64>>, favs: &'a [String]) -> PageIn<'a> {
         PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs,
-                 sort: SortBy::Name, speeds: &[], ctx_picks: none_picked(),
+                 sort: SortBy::Name, speeds: &[], ctx_picks: none_picked(), vision_picks: none_vision(),
                  word_picks: none_set() }
     }
 

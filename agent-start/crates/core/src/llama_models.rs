@@ -225,6 +225,31 @@ pub fn vision_files(model_path: &str, names_in_folder: &[String]) -> Vec<(String
     names.into_iter().map(|n| (ntpath::splitext(n).0.to_string(), ntpath::join(&folder, n))).collect()
 }
 
+/// The projector to offer for a model, of the [`vision_files`] beside it: the one whose name fits the model's best
+/// (every word of it but "mmproj" and the precision is in the model's name), else the first. A file name proves
+/// nothing, so whoever offers it also says which file it is.
+pub fn projector_for(model_path: &str, files: &[(String, String)]) -> Option<String> {
+    let words = |name: &str| -> Vec<String> {
+        name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+    };
+    let model = words(ntpath::splitext(&ntpath::basename(model_path)).0);
+    let fit = |label: &str| {
+        let own: Vec<String> = words(label)
+            .into_iter()
+            .filter(|w| !["mmproj", "model", "f16", "bf16", "fp16", "f32", "q8", "0"].contains(&w.as_str()))
+            .collect();
+        if own.iter().all(|w| model.contains(w)) { own.len() } else { 0 }
+    };
+    let mut best: Option<(usize, &String)> = None;
+    for (label, path) in files {
+        let n = fit(label);
+        if best.is_none_or(|(b, _)| n > b) {
+            best = Some((n, path));
+        }
+    }
+    best.map(|(_, path)| path.clone())
+}
+
 /// ('name', split part) for 'name-00001-of-00003.gguf' (llama_finder._model_name).
 pub fn model_name(file_name: &str) -> (String, Option<u32>) {
     let n = file_name.len();

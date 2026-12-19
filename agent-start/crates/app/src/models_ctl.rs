@@ -194,6 +194,8 @@ pub struct ModelsCtl {
     sort: SortBy,
     /// contexts picked in the list and not used yet, by row id; the row whose context menu was opened last
     ctx_picks: HashMap<String, Option<i64>>,
+    /// pictures picked in the list and not used yet, by row id
+    vision_picks: HashMap<String, bool>,
     ctx_row: String,
     /// sampling values set in the list and not used yet, by row id; the row whose Tuning is open ("": none), and
     /// the wrong values typed there, by line: the text, and what is wrong with it
@@ -277,7 +279,7 @@ impl ModelsCtl {
         let files = Arc::new(DiskPacks { cfg_path: self.cfg_path.clone() });
         (self.packs, self.pack_answers) = Self::make_flow(packs, files, &self.dirty);
         self.switch_ask = None;
-        // contexts and sampling values picked and not used yet stay until they are in place (settle_picks)
+        // contexts, pictures and sampling values picked and not used yet stay until they are in place (settle_picks)
         self.tuning_row.clear();
         self.tuning_wrong.clear();
         self.closing = false;
@@ -399,6 +401,10 @@ impl ModelsCtl {
         &self.ctx_picks
     }
 
+    pub fn vision_picks(&self) -> &HashMap<String, bool> {
+        &self.vision_picks
+    }
+
     /// The context menu of a row opens: what it lists, and the one that is picked or set now.
     pub fn open_context(&mut self, id: &str) {
         self.ctx_row = id.to_string();
@@ -420,6 +426,19 @@ impl ModelsCtl {
             self.ctx_picks.remove(&id);
         } else {
             self.ctx_picks.insert(id, pick);
+        }
+        self.dirty.set(true);
+    }
+
+    /// Pictures for a row: kept until Use (or Restart) puts the picked state in place.
+    pub fn pick_vision(&mut self, id: &str, on: bool) {
+        let row = self.shelf().and_then(|(s, _)| s.iter().find(|r| r.id == id));
+        let Some((id, now)) = row.filter(|r| r.vision_possible).map(|r| (r.id.clone(), r.vision_on)) else { return };
+        self.note.clear();
+        if on == now {
+            self.vision_picks.remove(&id);
+        } else {
+            self.vision_picks.insert(id, on);
         }
         self.dirty.set(true);
     }
@@ -548,12 +567,16 @@ impl ModelsCtl {
         self.dirty.set(true);
     }
 
-    /// A list just read: a picked context that is in place now is done with, and so is one of a row that went; the
-    /// same for sampling values. Tuning stays open on a row another of its launchers stands for now.
+    /// A list just read: a picked context or picture state that is in place now is done with, and so is one of a row
+    /// that went; the same for sampling values. Tuning stays open on a row another of its launchers stands for now.
     fn settle_picks(&mut self, engine: &str, rows: &[ShelfRow]) {
         let before: &[ShelfRow] = self.shelves.get(engine).map_or(&[], |(s, _)| s);
         self.ctx_picks.retain(|id, pick| match rows.iter().find(|r| r.id == *id) {
             Some(r) => r.ctx_now != *pick,
+            None => !before.iter().any(|r| r.id == *id),
+        });
+        self.vision_picks.retain(|id, pick| match rows.iter().find(|r| r.id == *id) {
+            Some(r) => r.vision_possible && r.vision_on != *pick,
             None => !before.iter().any(|r| r.id == *id),
         });
         self.word_picks.retain(|id, pick| match rows.iter().find(|r| r.id == *id) {
@@ -744,7 +767,7 @@ impl ModelsCtl {
         let mut me = ModelsCtl {
             shelves: HashMap::new(), shelf_busy: RefCell::default(), shelf_read: RefCell::default(),
             tab: 0, packs, pack_answers, state_path, favs, sort, sizes: HashMap::new(), sized: RefCell::default(),
-            ctx_picks: HashMap::new(), ctx_row: String::new(),
+            ctx_picks: HashMap::new(), vision_picks: HashMap::new(), ctx_row: String::new(),
             word_picks: HashMap::new(), tuning_row: String::new(), tuning_wrong: BTreeMap::new(),
             strata: StrataDelete::new(Arc::new(DiskStrata { cfg_path: cfg_path.clone() })), closing: false,
             unseen: false,
@@ -1166,6 +1189,7 @@ mod tests {
         let row = ShelfRow { id: r"c:\l\run-a.bat".into(), name: "a".into(), detail: String::new(), hint: String::new(),
                              current: false, size_of: of.clone(), missing: true, left: true, drive: String::new(),
                              folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None,
+                             vision_possible: false, vision_on: false, projector: String::new(),
                              sampling: None };
         m.shelves.insert("strata", (vec![row], true));
         m.open_folder(r"c:\l\run-other.bat");
@@ -1191,7 +1215,9 @@ mod tests {
         let row = |id: &str, now: i64| ShelfRow {
             id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
             missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
-            ctx: vec![Some(1), Some(2)], ctx_now: Some(now), sampling: None };
+            ctx: vec![Some(1), Some(2)], ctx_now: Some(now),
+            vision_possible: false, vision_on: false, projector: String::new(),
+            sampling: None };
         m.shelves.insert("strata", (vec![row("a", 1), row("b", 1)], true));
         m.open_context("a");
         assert_eq!(m.context_menu(), (vec![Some(1), Some(2)], 0));
@@ -1214,6 +1240,61 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_picture_stays_until_it_is_in_place() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-vision-picks-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        let row = |id: &str, now: bool, possible: bool| ShelfRow {
+            id: id.into(), name: id.into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
+            missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
+            ctx: Vec::new(), ctx_now: None, vision_possible: possible, vision_on: now,
+            projector: String::new(), sampling: None };
+        m.shelves.insert("strata", (vec![row("a", false, true), row("b", false, false)], true));
+        m.pick_vision("a", true);
+        assert_eq!(m.vision_picks().get("a"), Some(&true));
+        m.pick_vision("b", true);
+        assert!(!m.vision_picks().contains_key("b"), "a model without a projector cannot take the pick");
+        m.pick_vision("a", false);
+        assert!(m.vision_picks().is_empty(), "back to what is set");
+        m.pick_vision("a", true);
+        m.settle_picks("strata", &[row("a", false, true)]);
+        assert_eq!(m.vision_picks().len(), 1, "not in place yet");
+        m.settle_picks("llama_cpp", &[row("x", false, true)]);
+        assert_eq!(m.vision_picks().len(), 1, "another engine's list says nothing about it");
+        m.settle_picks("strata", &[row("a", true, true)]);
+        assert!(m.vision_picks().is_empty(), "in place");
+        m.pick_vision("a", true);
+        m.settle_picks("strata", &[row("b", false, false)]);
+        assert!(m.vision_picks().is_empty(), "its row went");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn basalt_context_pick_is_written_and_settled() {
+        use crate::picker_ctl::test_basalt;
+        let (tmp, _, _) = pack_home("ctx");
+        let cfg = config_store::load_config(&tmp.join("config.json")).unwrap();
+        let shelf = test_basalt::shelf(&cfg);
+        let id = shelf.iter().find(|r| r.current).unwrap().id.clone();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        m.set_tab(2);
+        m.shelves.insert("basalt", (shelf, true));
+        m.open_context(&id);
+        let choices = m.context_menu().0;
+        let i = choices.iter().position(|n| *n == Some(131072)).expect("Basalt context choices");
+        m.pick_context(i);
+        assert_eq!(m.ctx_picks().get(&id), Some(&Some(131072)));
+        let write = test_basalt::write_context(&cfg, &id, 131072).expect("context write");
+        let mut written = cfg.clone();
+        write(&mut written);
+        let args = agent_start_core::basalt_launch::configured_args(&written);
+        assert_eq!(agent_start_core::basalt_launch::context_of(&args), Some(131072));
+        m.settle_picks("basalt", &test_basalt::shelf(&written));
+        assert!(m.ctx_picks().is_empty(), "the list says the pick is in place");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
     fn picks_are_still_there_when_the_page_is_opened_again() {
         let tmp = std::env::temp_dir().join(format!("agentstart-picks-kept-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1224,6 +1305,7 @@ mod tests {
             id: "a".into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true, size_of: None,
             missing: false, left: true, drive: String::new(), folded: Vec::new(), note: String::new(),
             ctx: vec![Some(1), Some(2)], ctx_now: Some(ctx),
+            vision_possible: false, vision_on: false, projector: String::new(),
             sampling: Some(Sampling { file: Values::default(), now, keys: vec![4], card: None }) };
         m.shelves.insert("strata", (vec![row(now, 1)], true));
         m.open_context("a");
@@ -1270,6 +1352,7 @@ mod tests {
                 id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true,
                 size_of: None, missing: false, left: true, drive: String::new(), folded: vec![folded.into()],
                 note: String::new(), ctx: Vec::new(), ctx_now: None,
+                vision_possible: false, vision_on: false, projector: String::new(),
                 sampling: Some(Sampling { file, now, keys: vec![0, 4], card: None }) }
         };
         m.shelves.insert("strata", (vec![row("a", "b", Some(1.07))], true));
@@ -1333,6 +1416,7 @@ mod tests {
             id: id.into(), name: "a".into(), detail: String::new(), hint: String::new(), current: true,
             size_of: None, missing: false, left: true, drive: String::new(), folded: Vec::new(),
             note: String::new(), ctx: Vec::new(), ctx_now: None,
+            vision_possible: false, vision_on: false, projector: String::new(),
             sampling: Some(Sampling { file, now: file, keys: vec![0, 4, 8], card }) };
         let mut m = ModelsCtl::new("", "", &tmp);
         let rows = vec![row("a", file, card), row("b", Values::default(), None), row("c", Values::default(), card)];

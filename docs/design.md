@@ -162,8 +162,15 @@ progress bar with "1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the b
 Strata launchers that differ only in what can be set here (the context, the sampling values) are one row; any other
 difference keeps them apart (a folder named through a link, as `terminal\current`, is the folder it leads to).
 The second line names the sampling values that are set ("repetition penalty 1.07", two at
-most, then "3 more"). A row that can choose its context (Strata, llama.cpp) has a "Context 512K" menu on the strip's
-second line. The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
+most, then "3 more"). A row that can choose its context (Strata, llama.cpp and Basalt) has a "Context 512K" menu on the strip's
+second line. A row that can choose pictures (Strata, llama.cpp and a Basalt pack that supports them) has a
+"Pictures" switch beside Context and Tuning; the switch is labelled with the model and also responds to V while its
+row has focus. Off, the switch has a `muted` outline (3:1 on the raised row too). A llama.cpp row names the projector
+file under it ("Pictures use mmproj-…gguf"): the one named after the model when there is one, else the folder's first.
+A Basalt pack supports pictures when its section table has a vision part (unknown counts as yes); switching to one
+without it takes pictures off. A pick not used yet shows on the second line ("Pictures on → off"), strip folded or not.
+Without a size set, Context says "Auto" (llama.cpp) or "Default" (Basalt: a fixed size that depends on the model).
+The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
 Tuning (Strata) unfolds the sampling values in the row: a name, a field and − / + per line, a wrong value said in red
 under its line, the Resets last. An empty field shows the model's own default in `muted`, read from the launcher's
 Strata (core `strata_defaults`), or "Default" when it is not known; a set one has a reset icon left of it. "Reset all
