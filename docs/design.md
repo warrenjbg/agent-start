@@ -165,7 +165,8 @@ The second line names the sampling values that are set ("repetition penalty 1.07
 most, then "3 more"). A row that can choose its context (Strata, llama.cpp and Basalt) has a "Context 512K" menu on the strip's
 second line. A row that can choose pictures (Strata, llama.cpp and a Basalt pack that supports them) has a
 "Pictures" switch beside Context and Tuning; the switch is labelled with the model and also responds to V while its
-row has focus. The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
+row has focus. Off, the switch has a `muted` outline (3:1 on the raised row too).
+The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
 Tuning (Strata) unfolds the sampling values in the row: a name, a field and − / + per line, a wrong value said in red
 under its line, the Resets last. An empty field shows the model's own default in `muted`, read from the launcher's
 Strata (core `strata_defaults`), or "Default" when it is not known; a set one has a reset icon left of it. "Reset all

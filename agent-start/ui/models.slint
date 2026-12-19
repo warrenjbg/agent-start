@@ -766,8 +766,11 @@ component ModelRow inherits FocusScope {
                             }
                             Toggle {
                                 checked: root.item.vision-on;
+                                // off, its outline carries it: the track alone is too close to the row's fill
+                                background: self.checked ? Theme.accent
+                                    : root.item.current ? Theme.surface : Theme.neutral-fill;
                                 border-width: 1px;
-                                border-color: Theme.border;
+                                border-color: self.checked ? Theme.border : Theme.muted;
                                 accessible-label: "Pictures (vision) " + root.item.name;
                                 toggled(on) => { ModelsData.pick-vision(root.item.id, on); }
                             }
