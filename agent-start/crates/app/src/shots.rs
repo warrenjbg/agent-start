@@ -154,22 +154,29 @@ fn picker(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         ])));
         w.set_chosen(1);
         shoot(win, &ui, 330, 600, &dir.join(format!("picker-strata-{t}.bmp")));
-        // Basalt: the packs of its folder; context, vision and speculative decoding are in Settings (no controls)
-        let (keep_ctx, keep_vision, keep_source) = (w.get_ctx_labels(), w.get_vision_possible(), w.get_source());
+        // Basalt: the packs of its folder; context and pictures are here too, speculative decoding stays in Settings
+        let (keep_ctx, keep_ctx_index, keep_vision, keep_vision_on, keep_vision_label, keep_source) =
+            (w.get_ctx_labels(), w.get_ctx_index(), w.get_vision_possible(), w.get_vision_on(), w.get_vision_label(), w.get_source());
         w.set_engine_index(2);
         w.set_source(r"Packs in D:\…\models\nano".into());
         w.set_rows(ModelRc::new(VecModel::from(vec![
             pr("NemoChonk-Nano-95B-A7B-MXFP4-MTP-VISION-V2", "Selected", true, ""),
             pr("NemoChonk-Nano-95B-A7B-MXFP4", "", false, ""),
         ])));
-        w.set_ctx_labels(strs(&[]));
-        w.set_vision_possible(false);
+        w.set_ctx_labels(strs(&["16K tokens", "32K tokens", "64K tokens", "128K tokens"]));
+        w.set_ctx_index(2);
+        w.set_vision_possible(true);
+        w.set_vision_on(true);
+        w.set_vision_label("Pictures (vision)".into());
         w.set_can_search(false);
         w.set_current_same(true);
         w.set_chosen(0);
         shoot(win, &ui, 330, 600, &dir.join(format!("picker-basalt-{t}.bmp")));
         w.set_ctx_labels(keep_ctx);
+        w.set_ctx_index(keep_ctx_index);
         w.set_vision_possible(keep_vision);
+        w.set_vision_on(keep_vision_on);
+        w.set_vision_label(keep_vision_label);
         w.set_can_search(true);
         w.set_current_same(false);
         w.set_source(keep_source);
@@ -207,7 +214,8 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         name: n.into(), size: s.into(), note: if note == "in use" { "" } else { note }.into(), selectable: sel,
         chosen: ch, usable: sel && note.is_empty() && !n.starts_with("mmproj"), current: note == "in use",
         deletable: sel && note.is_empty(), fav: false, hint: "".into(), kept: "".into(),
-        group: "".into(), group_note: "".into(), ctx: "".into(), apply: "".into(), tunable: false,
+        group: "".into(), group_note: "".into(), ctx: "".into(), vision: false, vision_on: false,
+        apply: "".into(), tunable: false,
     };
     let tab = |i: i32| {
         w.set_engines(strs(&["Strata", "llama.cpp", "Basalt"]));
@@ -332,7 +340,8 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
         FileRow { ctx: "512K".into(), apply: "Restart".into(), current: true, usable: false, deletable: false,
                   kept: "In use now, so it can't be deleted.".into(),
                   ..twin("In use · 34.0 GB · run-qwen4-35b.bat", "", "1M → 512K context") },
-        FileRow { ctx: "1M".into(), ..twin("59.8 GB · repetition penalty 1.07", "", "1M context") },
+        FileRow { ctx: "1M".into(), vision: true, vision_on: true, tunable: true,
+                  ..twin("59.8 GB · repetition penalty 1.07", "", "1M context") },
         FileRow { ctx: "512K".into(), ..twin("59.8 GB · run-qwen4-35b-q8.bat", "", "512K context") },
     ])));
     w.set_ctxs(strs(&["32K", "64K", "128K", "256K", "512K", "1M"]));
@@ -404,16 +413,20 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     w.set_facts("3 models · 138.4 GB · 30 GB free".into());
     let nano = "NemoChonk-Nano-95B-A7B-MXFP4-MTP-VISION-V2";
     let packs = |state: &str, current: bool| {
+        let pack = |name: &str, size: &str| FileRow {
+            ctx: "256K".into(), vision: true, vision_on: true,
+            ..row(name, size, "", true, false)
+        };
         vec![
-            FileRow { fav: true, ..row("Basalt-Small-30B", "18.2 GB", "", true, false) },
+            FileRow { fav: true, ..pack("Basalt-Small-30B", "18.2 GB") },
             no_delete(FileRow { current, usable: !current,
-                                ..row(nano, &format!("{state} · 58.8 GB"), "", true, false) }),
-            row("Basalt-Large-120B", "61.4 GB", "", true, false),
+                                ..pack(nano, &format!("{state} · 58.8 GB")) }),
+            pack("Basalt-Large-120B", "61.4 GB"),
         ]
     };
     w.set_rows(ModelRc::new(VecModel::from(packs("In use", true))));
     shoot(win, &ui, 330, 900, &dir.join(format!("models-basalt-{t}.bmp")));
-    hover_shot(win, &ui, (150.0, ROW2_Y - 50.0), &dir.join(format!("models-basalt-hover-{t}.bmp")));
+    hover_shot(win, &ui, (150.0, 160.0), &dir.join(format!("models-basalt-hover-{t}.bmp")));
     let mut parked = packs("Last used", false);
     parked[1].kept = "Basalt starts this one next, so it can't be deleted. Use another Basalt model first.".into();
     w.set_rows(ModelRc::new(VecModel::from(parked)));
@@ -640,7 +653,8 @@ fn delete_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, question: &str)
 fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path::Path, t: &str) {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
     let w = ui.global::<ModelsData>();
-    let rows: Vec<FileRow> = w.get_rows().iter().map(|r| FileRow { tunable: true, ..r }).collect();
+    // Keep this fixture focused on Tuning; the Models context fixture covers Context + Pictures + Tuning together.
+    let rows: Vec<FileRow> = w.get_rows().iter().map(|r| FileRow { tunable: true, vision: false, ..r }).collect();
     let second = rows[1].id.clone();
     w.set_rows(ModelRc::new(VecModel::from(rows)));
     let lines: Vec<TuneLine> = agent_start_core::strata_sampling::KEYS

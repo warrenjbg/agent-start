@@ -72,6 +72,8 @@ pub struct PageIn<'a> {
     pub sort: SortBy,
     /// the contexts picked in the open rows and not used yet, by row id
     pub ctx_picks: &'a HashMap<String, Option<i64>>,
+    /// the picture states picked in the open rows and not used yet, by row id
+    pub vision_picks: &'a HashMap<String, bool>,
     /// the sampling values set in the open rows and not used yet, by row id
     pub word_picks: &'a HashMap<String, Values>,
     /// the usage history's speeds: (the name the engine gave its model, tokens per second)
@@ -97,6 +99,9 @@ pub struct PageRow {
     pub group_note: String,
     /// the context it starts with ("512K"; "": not chosen here)
     pub ctx: String,
+    /// whether pictures can be set for this row, and the state the toggle shows
+    pub vision: bool,
+    pub vision_on: bool,
     /// its sampling values can be set ("Tuning")
     pub tunable: bool,
     /// the model in use with another context or sampling value picked: the button that puts it in place ("": nothing
@@ -183,16 +188,21 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let now = shelf.filter(|s| !s.ctx.is_empty()).map(|s| s.ctx_now);
         let picked = now.map(|n| p.ctx_picks.get(&id).copied().unwrap_or(n));
+        let vision_now = shelf.and_then(|s| s.vision_possible.then_some(s.vision_on));
+        let vision_on = vision_now.map(|now| p.vision_picks.get(&id).copied().unwrap_or(now));
+        let vision_changed = vision_on.zip(vision_now).is_some_and(|(pick, now)| pick != now);
         let there = !shelf.is_some_and(|s| s.missing);
         let set = shelf.and_then(|s| s.sampling.as_ref());
         let words = set.zip(p.word_picks.get(&id)).is_some_and(|(s, w)| s.now != *w);
-        let apply = match (chosen && p.active && p.enabled && there && (now != picked || words), p.serving) {
+        let apply = match (chosen && p.active && p.enabled && there && (now != picked || words || vision_changed), p.serving) {
             (false, _) => "",
             (true, true) => "Restart",
             (true, false) => "Save",
         };
         let row = PageRow {
             ctx: picked.map(ctx_word).unwrap_or_default(),
+            vision: vision_now.is_some(),
+            vision_on: vision_on.unwrap_or(false),
             apply: apply.into(),
             tunable: set.is_some(),
             name,
@@ -268,12 +278,17 @@ mod tests {
     fn shelf(path: &str, name: &str, current: bool) -> ShelfRow {
         ShelfRow { id: ntpath::normcase(path), name: name.into(), detail: String::new(),
                    hint: String::new(), current, size_of: None, missing: false, left: true, drive: "E:".into(),
-                   folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None,
+                   folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None, vision_possible: false, vision_on: false,
                    sampling: None }
     }
 
     fn none_picked() -> &'static HashMap<String, Option<i64>> {
         static NONE: std::sync::OnceLock<HashMap<String, Option<i64>>> = std::sync::OnceLock::new();
+        NONE.get_or_init(HashMap::new)
+    }
+
+    fn none_vision() -> &'static HashMap<String, bool> {
+        static NONE: std::sync::OnceLock<HashMap<String, bool>> = std::sync::OnceLock::new();
         NONE.get_or_init(HashMap::new)
     }
 
@@ -358,10 +373,29 @@ mod tests {
         assert_eq!(rows(&p)[0].apply, "Save");
     }
 
+    #[test]
+    fn pictures_pick_offers_restart_or_save_and_unsupported_rows_have_no_toggle() {
+        let mut sh = [shelf(r"C:\\L\\run-a.bat", "a", true), shelf(r"C:\\L\\run-b.bat", "b", false)];
+        sh[0].vision_possible = true;
+        sh[0].vision_on = false;
+        let picks: HashMap<String, bool> = HashMap::from([(sh[0].id.clone(), true)]);
+        let sizes = HashMap::new();
+        let p = PageIn { vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
+        let r = rows(&p);
+        assert!(r[0].vision && r[0].vision_on, "the picked state is shown");
+        assert_eq!(r[0].apply, "Restart");
+        assert!(!r[1].vision, "no projector, no pictures control");
+        let p = PageIn { serving: false, vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].apply, "Save");
+        sh[0].vision_on = true;
+        let p = PageIn { vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].apply, "", "the picked state is in place");
+    }
+
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],
                 sizes: &'a HashMap<String, Option<u64>>, favs: &'a [String]) -> PageIn<'a> {
         PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs,
-                 sort: SortBy::Name, speeds: &[], ctx_picks: none_picked(),
+                 sort: SortBy::Name, speeds: &[], ctx_picks: none_picked(), vision_picks: none_vision(),
                  word_picks: none_set() }
     }
 

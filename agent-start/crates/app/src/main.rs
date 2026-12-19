@@ -487,13 +487,15 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
         Err(e) => return c.borrow_mut().refuse(format!("Settings unreadable: {e:?}")),
     };
     // the list as it is now: a row that is gone, or in use already, is ignored
-    let (ctx, words) = (c.borrow().ctx_picks().get(id).copied(), c.borrow().word_picks().get(id).copied());
+    let (ctx, words, vision) = (c.borrow().ctx_picks().get(id).copied(),
+                                c.borrow().word_picks().get(id).copied(),
+                                c.borrow().vision_picks().get(id).copied());
     // a value still typed wrong in its open Tuning is put right first: the one before it is not used in its place
     let wrong = c.borrow().tuning_error(id).map(str::to_string);
     if let Some(e) = wrong {
         return c.borrow_mut().refuse(e);
     }
-    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, id, ctx, words) else { return };
+    let Some((write, label)) = picker_ctl::shelf_write(&cfg, engine, id, ctx, words, vision) else { return };
     let res = if agent_start_core::engines::backend_of(&cfg.to_serde()) == engine {
         let restarts = ctl.borrow().ui == Ui::Serving && c.borrow().is_current(id);
         // while a reply runs the engine's own question comes instead: not two in a row
@@ -574,6 +576,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
         favs: c.favourites(),
         sort: c.sort(),
         ctx_picks: c.ctx_picks(),
+        vision_picks: c.vision_picks(),
         word_picks: c.word_picks(),
         speeds: &speeds,
     });
@@ -620,6 +623,8 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
             group: r.group.into(),
             group_note: r.group_note.into(),
             ctx: r.ctx.into(),
+            vision: r.vision,
+            vision_on: r.vision_on,
             apply: if restarting { SharedString::default() } else { r.apply.into() },
             tunable: r.tunable,
             fav: r.fav,
@@ -819,6 +824,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     on!(on_pick_sort, |m, i: i32| m.set_sort(SortBy::ALL.get(i as usize).copied().unwrap_or_default()));
     on!(on_open_context, |m, id: SharedString| m.open_context(&id));
     on!(on_pick_context, |m, i: i32| m.pick_context(i.max(0) as usize));
+    on!(on_pick_vision, |m, id: SharedString, on: bool| m.pick_vision(&id, on));
     on!(on_toggle_tuning, |m, id: SharedString| m.toggle_tuning(&id));
     on!(on_tune_type, |m, i: i32, text: SharedString| m.type_tuning(i.max(0) as usize, &text));
     on!(on_tune_step, |m, i: i32, up: bool| m.step_tuning(i.max(0) as usize, up));
