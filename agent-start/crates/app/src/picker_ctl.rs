@@ -1571,7 +1571,7 @@ mod tests {
         let missing = bl::with_context(&bl::first_setup(pack, 8090), None);
         let p = PickerCtl::from_cfg(basalt_cfg(&missing), &basalt_packs);
         assert_eq!(p.ctx.first().map(|(_, n)| *n), Some(None));
-        assert_eq!(p.view().ctx_labels.first().map(String::as_str), Some("Basalt's default (8K tokens)"));
+        assert_eq!(p.view().ctx_labels.first().map(String::as_str), Some("Basalt's default"));
         assert!(p.write().is_none(), "a missing size already in place writes nothing");
     }
 

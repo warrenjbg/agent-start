@@ -111,9 +111,14 @@ pub struct PageRow {
     pub apply: String,
 }
 
-/// A context size for its button and menu: "512K", "1M"; None: the engine decides.
-pub fn ctx_word(tokens: Option<i64>) -> String {
-    tokens.map_or("Auto".into(), |n| model_menu::context_short(n).trim_end_matches(" context").to_string())
+/// A context size for its button and menu: "512K", "1M"; None: the engine decides ("Auto"), but Basalt measures
+/// nothing: it takes a fixed size of its own, which depends on the model ("Default").
+pub fn ctx_word(engine: &str, tokens: Option<i64>) -> String {
+    match tokens {
+        Some(n) => model_menu::context_short(n).trim_end_matches(" context").to_string(),
+        None if engine == "basalt" => "Default".into(),
+        None => "Auto".into(),
+    }
 }
 
 /// A delete question (core's) under its title "Are you sure you want to delete …?": without asking a second time.
@@ -202,7 +207,7 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             (true, false) => "Save",
         };
         let row = PageRow {
-            ctx: picked.map(ctx_word).unwrap_or_default(),
+            ctx: picked.map(|n| ctx_word(p.engine, n)).unwrap_or_default(),
             vision: vision_now.is_some(),
             vision_on: vision_on.unwrap_or(false),
             projector: shelf.map(|s| s.projector.clone()).unwrap_or_default(),
@@ -211,8 +216,8 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             name,
             second,
             // a context picked and not used yet: from what to what
-            hint: match now.zip(picked).filter(|(n, p)| n != p) {
-                Some((n, p)) => format!("{} → {} context", ctx_word(n), ctx_word(p)),
+            hint: match now.zip(picked).filter(|(n, to)| n != to) {
+                Some((n, to)) => format!("{} → {} context", ctx_word(p.engine, n), ctx_word(p.engine, to)),
                 None => shelf.map(|s| s.hint.clone()).unwrap_or_default(),
             },
             current: chosen && p.active,
@@ -339,7 +344,7 @@ mod tests {
         assert_eq!((r[0].hint.as_str(), r[1].hint.as_str()), ("1M → 512K context", "1M → 512K context"));
         assert_eq!((r[1].ctx.as_str(), r[1].apply.as_str(), r[1].usable), ("512K", "", true));
         assert_eq!(rows(&PageIn { serving: false, ..p })[0].apply, "Save");
-        assert_eq!(ctx_word(None), "Auto");
+        assert_eq!((ctx_word("llama_cpp", None), ctx_word("basalt", None)), ("Auto".into(), "Default".into()));
         // a sampling value alone asks for the same button, until it is the one in place
         let mut set = Values::default();
         set[4] = Some(1.07);

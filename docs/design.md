@@ -169,6 +169,7 @@ row has focus. Off, the switch has a `muted` outline (3:1 on the raised row too)
 file under it ("Pictures use mmproj-…gguf"): the one named after the model when there is one, else the folder's first.
 A Basalt pack supports pictures when its section table has a vision part (unknown counts as yes); switching to one
 without it takes pictures off.
+Without a size set, Context says "Auto" (llama.cpp) or "Default" (Basalt: a fixed size that depends on the model).
 The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
 Tuning (Strata) unfolds the sampling values in the row: a name, a field and − / + per line, a wrong value said in red
 under its line, the Resets last. An empty field shows the model's own default in `muted`, read from the launcher's

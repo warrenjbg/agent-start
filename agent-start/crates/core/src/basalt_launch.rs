@@ -25,7 +25,8 @@ pub const DEFAULT_PORT: u16 = 8090;
 /// A Basalt pack streams tens of GB into RAM before it answers: the ready wait this engine gets by default.
 pub const READY_TIMEOUT_S: i64 = 1200;
 
-/// Context choices offered in Settings (Basalt's own default is 8192).
+/// Context choices offered in Settings (Basalt's own default depends on the model: 8K for most, 32K for
+/// Mistral 5).
 pub const CONTEXT_CHOICES: [(&str, i64); 6] = [
     ("16K tokens", 16384),
     ("32K tokens", 32768),
@@ -140,7 +141,7 @@ pub fn context_choices(args: &[String]) -> (Vec<(String, Option<i64>)>, usize) {
         choices.push((format!("{} tokens (custom)", crate::text_util::thousands(tokens)), Some(tokens)));
     }
     if current.is_none() {
-        choices.insert(0, ("Basalt's default (8K tokens)".to_string(), None));
+        choices.insert(0, ("Basalt's default".to_string(), None));
     }
     let index = choices.iter().position(|(_, choice)| *choice == current).unwrap_or(0);
     (choices, index)

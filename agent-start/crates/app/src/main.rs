@@ -653,7 +653,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
     w.set_can_mute(c.asking_restart());
     w.set_keep_label(if c.asking_restart() { "Not now" } else { "Keep" }.into());
     let (ctxs, at) = c.context_menu();
-    let ctxs: Vec<SharedString> = ctxs.into_iter().map(|n| models_page::ctx_word(n).into()).collect();
+    let ctxs: Vec<SharedString> = ctxs.into_iter().map(|n| models_page::ctx_word(engine, n).into()).collect();
     if !w.get_ctxs().iter().eq(ctxs.iter().cloned()) {
         w.set_ctxs(ModelRc::new(VecModel::from(ctxs)));
     }
