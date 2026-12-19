@@ -759,6 +759,14 @@ mod tests {
         assert_eq!(bl::context_of(&bl::configured_args(&out)), Some(65536));
         assert_eq!(out.get("keep_me"), Some(&PyValue::Int("1".into())), "other keys kept");
         assert_eq!(out.get("ready_timeout_s"), Some(&PyValue::Int("1200".into())), "Basalt's own ready wait");
+        for (label, tokens) in [("256K tokens", 262144), ("512K tokens", 524288), ("64K tokens", 65536)] {
+            let at = c.ctx_view().0.iter().position(|l| l == label).expect(label);
+            let out = run(c.pick_context(at, &ok).expect(label), &base);
+            assert_eq!(bl::context_of(&bl::configured_args(&out)), Some(tokens));
+            let (labels, at) = c.ctx_view();
+            assert_eq!(labels[at], label);
+            assert_eq!(labels.len(), bl::CONTEXT_CHOICES.len(), "a choice of the menu is not shown as custom");
+        }
         let w = c.set_vision(true, &ok).unwrap();
         assert_eq!(bl::vision_of(&bl::configured_args(&run(w, &base))).as_deref(), Some("dynamic"));
         assert!(c.vision_on);

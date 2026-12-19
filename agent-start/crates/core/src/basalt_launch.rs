@@ -26,8 +26,14 @@ pub const DEFAULT_PORT: u16 = 8090;
 pub const READY_TIMEOUT_S: i64 = 1200;
 
 /// Context choices offered in Settings (Basalt's own default is 8192).
-pub const CONTEXT_CHOICES: [(&str, i64); 4] =
-    [("16K tokens", 16384), ("32K tokens", 32768), ("64K tokens", 65536), ("128K tokens", 131072)];
+pub const CONTEXT_CHOICES: [(&str, i64); 6] = [
+    ("16K tokens", 16384),
+    ("32K tokens", 32768),
+    ("64K tokens", 65536),
+    ("128K tokens", 131072),
+    ("256K tokens", 262144),
+    ("512K tokens", 524288),
+];
 pub const DEFAULT_CONTEXT: i64 = 32768;
 /// --conversation-cache-mib for a first set-up (the NemoChonk guide's example value).
 pub const DEFAULT_CACHE_MIB: &str = "768";

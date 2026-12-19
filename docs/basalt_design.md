@@ -136,7 +136,7 @@ Plus the existing suites (`tools\run_tests.py --ci`, ruff, mypy) to show Strata 
 - **D3 Ready wait: per engine.** Rust-only `engine_profiles::switch_own` parks and restores `ready_timeout_s` next to
   the launch keys. `PROFILE_KEYS` itself is unchanged so the golden comparison with Python still holds. Setting up
   Basalt raises the wait to at least 1200 s.
-- **D4 Serve flags: configurable.** Settings > Engine for Basalt shows Context (16K-128K, default 32K), Pictures
+- **D4 Serve flags: configurable.** Settings > Engine for Basalt shows Context (16K-512K, default 32K), Pictures
   (vision off / dynamic), Speculative decoding (pack default, off, up to 2/3/4) and an Extra arguments field. All of
   them live only in `launch_cmd`; no new config keys. Extra arguments are checked before saving: flags the controls
   own are refused with "Use <control> for <flag>", and `--config`, `--lazy`, `--web-port`, `--health-loading` are

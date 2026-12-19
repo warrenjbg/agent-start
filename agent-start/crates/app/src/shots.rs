@@ -909,8 +909,9 @@ fn settings(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
         w.set_models_folder(r"D:\basalt-nano\models\nano".into());
         w.set_port_labels(strs(&["Same as Strata · 8080", "Same as llama.cpp · 9931", "Own port · 8090"]));
         w.set_port_index(2);
-        w.set_ctx_labels(strs(&["16K tokens", "32K tokens", "64K tokens", "128K tokens"]));
-        w.set_ctx_index(1);
+        w.set_ctx_labels(strs(&["16K tokens", "32K tokens", "64K tokens", "128K tokens", "256K tokens",
+                                "512K tokens"]));
+        w.set_ctx_index(4);
         w.set_vision_on(false);
         w.set_saver_on(false);
         w.set_spec_labels(strs(&["Pack default", "Off (--spec 0)", "Up to 2 tokens (--spec 2)",
