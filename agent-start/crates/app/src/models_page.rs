@@ -341,6 +341,23 @@ mod tests {
         assert_eq!(rows(&PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) })[0].apply, "");
     }
 
+    #[test]
+    fn basalt_context_pick_offers_restart_or_save() {
+        let cfg = loads(r#"{"backend":"basalt","launch_cmd":["D:\\b\\bin\\basalt.exe","serve","D:\\M\\a.basalt","--max-context","262144"]}"#)
+            .unwrap();
+        let (shelf, ready) = crate::picker_ctl::shelf(&cfg, "basalt");
+        assert!(ready);
+        let id = shelf.iter().find(|r| r.current).unwrap().id.clone();
+        let picks = HashMap::from([(id, Some(131072))]);
+        let sizes = HashMap::new();
+        let p = PageIn { ..page("basalt", true, &shelf, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].ctx, "256K");
+        let p = PageIn { ctx_picks: &picks, ..page("basalt", true, &shelf, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].apply, "Restart");
+        let p = PageIn { serving: false, ctx_picks: &picks, ..page("basalt", true, &shelf, &[], &sizes, &[]) };
+        assert_eq!(rows(&p)[0].apply, "Save");
+    }
+
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],
                 sizes: &'a HashMap<String, Option<u64>>, favs: &'a [String]) -> PageIn<'a> {
         PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs,

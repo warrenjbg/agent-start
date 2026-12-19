@@ -995,7 +995,11 @@ fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                         ctx.sort();
                     }
                 }
-                Pick::Basalt { .. } => {} // set in Settings, for every pack
+                Pick::Basalt { args, .. } => {
+                    let (choices, index) = bl::context_choices(args);
+                    ctx_now = choices[index].1;
+                    ctx = choices.into_iter().map(|(_, tokens)| tokens).collect();
+                }
             }
             Some(ShelfRow { id, name, detail, hint, current: r.current, size_of, missing, left, drive, folded, note,
                             ctx, ctx_now, sampling: words })

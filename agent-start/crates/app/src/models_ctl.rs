@@ -1214,6 +1214,33 @@ mod tests {
     }
 
     #[test]
+    fn basalt_context_pick_is_written_and_settled() {
+        let (tmp, _, _) = pack_home("ctx");
+        let cfg = config_store::load_config(&tmp.join("config.json")).unwrap();
+        let (shelf, ready) = crate::picker_ctl::shelf(&cfg, "basalt");
+        assert!(ready);
+        let id = shelf.iter().find(|r| r.current).unwrap().id.clone();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        m.set_tab(2);
+        m.shelves.insert("basalt", (shelf, true));
+        m.open_context(&id);
+        let choices = m.context_menu().0;
+        let i = choices.iter().position(|n| *n == Some(131072)).expect("Basalt context choices");
+        m.pick_context(i);
+        assert_eq!(m.ctx_picks().get(&id), Some(&Some(131072)));
+        let (write, _) = crate::picker_ctl::shelf_write(&cfg, "basalt", &id, Some(Some(131072)), None)
+            .expect("context write");
+        let mut written = cfg.clone();
+        write(&mut written);
+        let args = agent_start_core::basalt_launch::configured_args(&written);
+        assert_eq!(agent_start_core::basalt_launch::context_of(&args), Some(131072));
+        let (settled, _) = crate::picker_ctl::shelf(&written, "basalt");
+        m.settle_picks("basalt", &settled);
+        assert!(m.ctx_picks().is_empty(), "the list says the pick is in place");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
     fn picks_are_still_there_when_the_page_is_opened_again() {
         let tmp = std::env::temp_dir().join(format!("agentstart-picks-kept-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
