@@ -168,7 +168,7 @@ second line. A row that can choose pictures (Strata, llama.cpp and a Basalt pack
 row has focus. Off, the switch has a `muted` outline (3:1 on the raised row too). A llama.cpp row names the projector
 file under it ("Pictures use mmproj-…gguf"): the one named after the model when there is one, else the folder's first.
 A Basalt pack supports pictures when its section table has a vision part (unknown counts as yes); switching to one
-without it takes pictures off.
+without it takes pictures off. A pick not used yet shows on the second line ("Pictures on → off"), strip folded or not.
 Without a size set, Context says "Auto" (llama.cpp) or "Default" (Basalt: a fixed size that depends on the model).
 The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
 Tuning (Strata) unfolds the sampling values in the row: a name, a field and − / + per line, a wrong value said in red

@@ -191,17 +191,23 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             None => shelf.map(|s| s.note.clone()).unwrap_or_default(),
         };
         let fact = if !note.is_empty() && shelf.is_some_and(|s| s.detail == fact) { String::new() } else { fact };
-        let parts = [state, missing, &size, &fact, &note];
+        // pictures picked and not used yet: said here, since the switch is folded away with the strip
+        let vision_now = shelf.and_then(|s| s.vision_possible.then_some(s.vision_on));
+        let vision_on = vision_now.map(|now| p.vision_picks.get(&id).copied().unwrap_or(now));
+        let pictures = match vision_now.zip(vision_on) {
+            Some((false, true)) => "Pictures off → on",
+            Some((true, false)) => "Pictures on → off",
+            _ => "",
+        };
+        let parts = [state, missing, pictures, &size, &fact, &note];
         let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let now = shelf.filter(|s| !s.ctx.is_empty()).map(|s| s.ctx_now);
         let picked = now.map(|n| p.ctx_picks.get(&id).copied().unwrap_or(n));
-        let vision_now = shelf.and_then(|s| s.vision_possible.then_some(s.vision_on));
-        let vision_on = vision_now.map(|now| p.vision_picks.get(&id).copied().unwrap_or(now));
-        let vision_changed = vision_on.zip(vision_now).is_some_and(|(pick, now)| pick != now);
         let there = !shelf.is_some_and(|s| s.missing);
         let set = shelf.and_then(|s| s.sampling.as_ref());
         let words = set.zip(p.word_picks.get(&id)).is_some_and(|(s, w)| s.now != *w);
-        let apply = match (chosen && p.active && p.enabled && there && (now != picked || words || vision_changed), p.serving) {
+        let changed = now != picked || words || !pictures.is_empty();
+        let apply = match (chosen && p.active && p.enabled && there && changed, p.serving) {
             (false, _) => "",
             (true, true) => "Restart",
             (true, false) => "Save",
@@ -393,6 +399,8 @@ mod tests {
         let r = rows(&p);
         assert!(r[0].vision && r[0].vision_on, "the picked state is shown");
         assert_eq!(r[0].apply, "Restart");
+        assert!(r[0].second.starts_with("In use · Pictures off → on") && !r[1].second.contains("Pictures"),
+                "said with the strip folded too: {}", r[0].second);
         assert_eq!((r[0].projector.as_str(), r[1].projector.as_str()), ("mmproj-a.gguf", ""), "the file is named");
         assert!(!r[1].vision, "no projector, no pictures control");
         let p = PageIn { serving: false, vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
@@ -400,6 +408,7 @@ mod tests {
         sh[0].vision_on = true;
         let p = PageIn { vision_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
         assert_eq!(rows(&p)[0].apply, "", "the picked state is in place");
+        assert!(!rows(&p)[0].second.contains("Pictures"));
     }
 
     fn page<'a>(engine: &'a str, active: bool, shelf: &'a [ShelfRow], files: &'a [FolderRow],

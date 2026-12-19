@@ -453,7 +453,20 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     ])));
     hover_shot(win, &ui, (150.0, 160.0), &dir.join(format!("models-pictures-off-{t}.bmp")));
     hover_shot(win, &ui, (150.0, ROW2_Y + 10.0), &dir.join(format!("models-pictures-long-{t}.bmp")));
+    // Basalt: pictures picked and not used yet, said with the strip folded; a pack without vision, no size set
+    tab(2);
+    w.set_title("nano".into());
+    w.set_facts("2 models · 114.0 GB · 30 GB free".into());
+    w.set_rows(ModelRc::new(VecModel::from(vec![
+        FileRow { ctx: "256K".into(), vision: true, vision_on: false, apply: "Restart".into(), usable: false,
+                  deletable: false, ..row(nano, "In use · Pictures on → off · 58.8 GB", "in use", false, false) },
+        FileRow { ctx: "Default".into(), ..row("Mistral-5-Nano-Preview-MXFP4", "55.1 GB", "", true, false) },
+    ])));
+    hover_shot(win, &ui, (150.0, 160.0), &dir.join(format!("models-pictures-picked-{t}.bmp")));
+    hover_shot(win, &ui, (150.0, ROW2_Y + 10.0), &dir.join(format!("models-pictures-none-{t}.bmp")));
     // empty
+    tab(1);
+    w.set_title("llama-models".into());
     w.set_facts("0 models · 0.0 GB · 212 GB free".into());
     w.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
     w.set_hint("No .gguf files in this folder yet · Download one".into());
