@@ -1186,8 +1186,14 @@ def test_installer_opens_the_app_through_explorer():
     block = iss.split("[Run]", 1)[1].split("\n[", 1)[0] if "[Run]" in iss else ""
     entries = [ln.strip() for ln in block.splitlines() if ln.strip() and not ln.lstrip().startswith(";")]
     start = r'Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; '
-    check("both [Run] entries (after an in-app update, and the Launch box) open the app with Explorer",
-          len(entries) == 2 and all(e.startswith(start) for e in entries), "\n".join(entries))
+    want = [start + "Flags: nowait; Check: ShouldRelaunch",
+            start + 'Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent']
+    check("[Run] is exactly the start after an in-app update and the Launch box, both through Explorer",
+          entries == want, "\n".join(entries))
+    code = iss.split("[Code]", 1)[1].lower() if "[Code]" in iss else ""
+    calls = [c for c in ("exec(", "shellexec(", "execasoriginaluser(", "execandcaptureoutput(", "createprocess")
+             if c in code]
+    check("[Code] starts no process either", bool(code) and not calls, repr(calls))
 
 
 def test_installer_legacy_cleanup():

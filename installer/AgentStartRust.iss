@@ -84,6 +84,8 @@ Root: HKCU; Subkey: "Software\Classes\agentstart\shell\open\command"; ValueType:
 ; Inno Setup), every process it starts inherits that, and so does every engine the app starts later: a junction made
 ; without admin rights cannot be followed, uv's Python is reached through one, and Basalt stopped with "uv trampoline
 ; failed to spawn Python child process". The guard stays on for Setup.
+; Inno's help says child processes do not inherit it; measured with Inno 6.7.3, they do. RedirectionGuard=no is not
+; enough: an app that already has the guard passes it to the Setup it starts for an in-app update.
 ; In-app update (the updater passes /RELAUNCH=1): start the new version when the silent install ends.
 Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Flags: nowait; Check: ShouldRelaunch
 Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
