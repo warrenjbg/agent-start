@@ -7,6 +7,7 @@
 
 mod breakdown_view;
 mod engine_ctl;
+mod fit_ctl;
 mod fit_probe;
 mod fit_read;
 mod hermes_poll;
@@ -650,6 +651,16 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
         w.set_restart_not(not.into());
         w.set_restart_overview(line.is_some_and(|l| l.overview));
     }
+    w.set_fit_row(v.fit_row.clone().into());
+    w.set_fit_state(v.fit_state);
+    w.set_fit_verdict(v.fit.verdict.clone().into());
+    w.set_fit_tone(v.fit.tone);
+    w.set_fit_vram(v.fit.vram.clone().into());
+    w.set_fit_ram(v.fit.ram.clone().into());
+    w.set_fit_largest(v.fit.largest.clone().into());
+    w.set_fit_source(v.fit.source.clone().into());
+    w.set_fit_note(v.fit.note.clone().into());
+    w.set_fit_off(if ctl.ui == Ui::Idle { "" } else { fit_ctl::ENGINE_ON }.into());
     w.set_can_mute(c.asking_restart());
     w.set_keep_label(if c.asking_restart() { "Not now" } else { "Keep" }.into());
     let (ctxs, at) = c.context_menu();
@@ -838,6 +849,22 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     on!(on_hf_choose, |m, i: i32| m.hf_choose(i.max(0) as usize));
     on!(on_cancel_download, |m| m.cancel_download());
     on!(on_discard_partial, |m| m.discard_partial());
+    on!(on_cancel_fit, |m| m.cancel_fit());
+    {
+        // Check fit: the row's settings as they would start, checked on a worker; never while an engine is on
+        let (cc, rd, ctl) = (c.clone(), redraw.clone(), ctl.clone());
+        w.on_check_fit(move |id| {
+            let path = agent_start_system::engine_sys::data_dir().join("config.json");
+            match agent_start_core::config_store::load_config(&path) {
+                Ok(cfg) => {
+                    let (on, vram) = { let c = ctl.borrow(); (c.ui != Ui::Idle, c.vram_now.clone()) };
+                    cc.borrow_mut().check_fit(&cfg, &id, on, vram);
+                }
+                Err(e) => cc.borrow_mut().refuse(format!("Settings unreadable: {e:?}")),
+            }
+            rd();
+        });
+    }
     {
         let (cc, rd, ww, ua) = (c.clone(), redraw.clone(), ui.as_weak(), ua.clone());
         w.on_list_files(move || {
@@ -855,9 +882,10 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     }
     let timer = Timer::default();
     {
-        let (cc, rd, ww, pending) = (c.clone(), redraw.clone(), ui.as_weak(), pending.clone());
+        let (cc, rd, ww, pending, ctl) = (c.clone(), redraw.clone(), ui.as_weak(), pending.clone(), ctl.clone());
         timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
-            let changed = cc.borrow_mut().poll();
+            let on = ctl.borrow().ui != Ui::Idle;
+            let changed = cc.borrow_mut().poll() | cc.borrow_mut().fit_engine(on);
             if changed {
                 rd();
             }

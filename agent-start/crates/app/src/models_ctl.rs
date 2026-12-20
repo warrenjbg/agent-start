@@ -27,6 +27,7 @@ use agent_start_core::strata_sampling::{self, Values};
 use agent_start_system::hf_download::{self as hf, DownloadOpts};
 use agent_start_system::model_files::{WinModelFs, basalt_servers, llama_servers};
 
+use crate::fit_ctl::{self, FitCtl};
 use crate::models_page;
 use crate::strata_delete::{DiskStrata, StrataDelete};
 use crate::picker_ctl::{ENGINES, Sampling, ShelfRow, SizeOf};
@@ -172,6 +173,11 @@ pub struct View {
     /// "Download" / "Download 3 files"; the selected file has a partial download this app kept (discardable)
     pub download_label: String,
     pub can_discard: bool,
+    /// Check fit: the row it is about ("": none), its state (0 idle, 1 checking, 2 stopping, 3 an answer, 4 failed),
+    /// and the answer's lines
+    pub fit_row: String,
+    pub fit_state: i32,
+    pub fit: agent_start_core::fit_answer::Shown,
 }
 
 pub struct ModelsCtl {
@@ -241,6 +247,8 @@ pub struct ModelsCtl {
     t0: Instant,
     free: Option<u64>,
     pack_free: Option<u64>,
+    /// Check fit on a row
+    fit: FitCtl,
 }
 
 fn tone(t: Tone) -> i32 {
@@ -776,7 +784,7 @@ impl ModelsCtl {
             cfg_path, flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx,
             listing: None, hf_picked: Vec::new(), batch: Vec::new(),
             batch_total: 0, part_bytes: 0, ua: String::new(),
-            listing_busy: false, downloading: false, stop: Arc::new(AtomicBool::new(false)), dl_status: String::new(),
+            fit: FitCtl::default(), listing_busy: false, downloading: false, stop: Arc::new(AtomicBool::new(false)), dl_status: String::new(),
             dl_tone: 0, dl_frac: -1.0, progress: DownloadProgress::default(), t0: Instant::now(), free: None,
         };
         me.refresh();
@@ -918,6 +926,12 @@ impl ModelsCtl {
 
     /// UI thread: apply the workers' results. True when the window should redraw.
     pub fn poll(&mut self) -> bool {
+        // Check fit: its answer, and the row's settings now (another one clears it)
+        let fit_row = self.fit.shown().map(|(k, _)| k.id.clone());
+        let now = fit_row.and_then(|id| self.fit_key(&id));
+        if self.fit.poll() | self.fit.follow(now.as_ref()) {
+            self.dirty.set(true);
+        }
         while let Ok(a) = self.answers.try_recv() {
             self.flow.answer(a);
         }
@@ -1058,7 +1072,69 @@ impl ModelsCtl {
             dl_status: self.dl_status.clone(),
             dl_tone: self.dl_tone,
             dl_frac: self.dl_frac,
+            fit_row: self.fit.shown().map(|(k, _)| k.id.clone()).unwrap_or_default(),
+            fit_state: match self.fit.shown().map(|(_, s)| s) {
+                None | Some(fit_ctl::State::Idle) => 0,
+                Some(fit_ctl::State::Checking) => 1,
+                Some(fit_ctl::State::Stopping) => 2,
+                Some(fit_ctl::State::Done(_)) => 3,
+                Some(fit_ctl::State::Failed(_)) => 4,
+            },
+            fit: match self.fit.shown().map(|(_, s)| s) {
+                Some(fit_ctl::State::Done(a)) => a.clone(),
+                Some(fit_ctl::State::Failed(why)) => {
+                    agent_start_core::fit_answer::Shown { note: why.clone(), ..Default::default() }
+                }
+                _ => Default::default(),
+            },
         }
+    }
+
+    /// What a row of the tab shown is set to now, as far as memory goes (None: no such row).
+    fn fit_key(&self, id: &str) -> Option<fit_ctl::Key> {
+        let row = self.shelf()?.0.iter().find(|r| r.id == id)?;
+        Some(fit_ctl::Key {
+            engine: self.engine(),
+            id: row.id.clone(),
+            ctx: self.ctx_picks.get(id).copied().unwrap_or(row.ctx_now),
+            vision: self.vision_picks.get(id).copied().unwrap_or(row.vision_on),
+        })
+    }
+
+    /// Check fit on a row, with `cfg` (config.json as it is) and its picks not used yet. Never while an engine is
+    /// on (`engine_on`), and one at a time.
+    pub fn check_fit(&mut self, cfg: &PyValue, id: &str, engine_on: bool,
+                     vram: Arc<std::sync::Mutex<Option<(Instant, f64, f64)>>>) {
+        let Some(key) = self.fit_key(id).filter(|_| !engine_on && !self.fit.busy()) else { return };
+        let engine = self.engine();
+        let (ctx, vision) = (self.ctx_picks.get(id).copied(), self.vision_picks.get(id).copied());
+        // the settings this row would start with, as a copy: nothing is saved
+        let row_cfg = match crate::picker_ctl::shelf_write(cfg, engine, id, ctx, None, vision) {
+            Some((write, _)) => {
+                let mut c = cfg.clone();
+                write(&mut c);
+                Some(c)
+            }
+            None if self.is_current(id) => Some(crate::picker_ctl::cfg_for(cfg, engine)),
+            None => None,
+        };
+        let configured = agent_start_core::basalt_launch::configured_program(&crate::picker_ctl::cfg_for(cfg, "basalt"));
+        let work = match row_cfg {
+            Some(cfg) => fit_ctl::work(fit_ctl::Ask { engine, cfg, configured, vram }),
+            None => Box::new(|_: &AtomicBool| Err("This model is no longer listed".to_string())) as fit_ctl::Work,
+        };
+        self.fit.start(key, work);
+        self.dirty.set(true);
+    }
+
+    pub fn cancel_fit(&mut self) {
+        self.fit.cancel();
+        self.dirty.set(true);
+    }
+
+    /// An engine is on, starting or stopping (`on`): Check fit waits, and a planner's answer goes.
+    pub fn fit_engine(&mut self, on: bool) -> bool {
+        self.fit.engine(on)
     }
 
     /// The window closes: a running delete keeps the window (false); a download keeps running to its end.

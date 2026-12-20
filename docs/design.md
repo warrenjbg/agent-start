@@ -177,6 +177,17 @@ Strata (core `strata_defaults`), or "Default" when it is not known; a set one ha
 to defaults" shows while a value is set, "Reset to the launcher's values" while the file has others than are shown. It stays open when the pointer leaves, and its values wait for Use
 or Restart like the context. A context picked and not used yet shows beside the name as "256K → 512K context". What is
 picked stays when the page is left, until it is in place.
+Check fit (every engine) sits on its own line under Context, Pictures and Tuning: a `kind 1` button, never on a timer.
+It checks the settings the row would start with, a pick not used yet included. While it runs the button is Cancel with
+"Checking…" in `muted` beside it ("Stopping…" until the worker has ended), and the strip stays open. The answer goes
+under it, in the row: the verdict in `fs-body` 600 (`text`; `warn` for "~4.0 GB short" and "Reads from SSD"; `danger`
+for "Does not fit"), then VRAM and RAM lines (a 44 px `muted` label, the figures in `text-2`: "about 15.9 GB needed ·
+15.9 GB free"), "Context up to 32,768 tokens" when the engine says it, the source in `muted` ("Measured on this PC,
+21 Dec · 3 runs", "Estimated by Basalt", "Estimated from Strata's rules") and its reasons under it. A failed check is
+one `warn` line, "Couldn't check · <why>". While any engine is on, starting or stopping the button is disabled and
+"Turn the engine off to check" stands beside it; an answer from a planner goes when an engine starts, one read from
+files stays with "Free memory as it was before the engine started". Another Context or Pictures choice, another tab,
+or Cancel clears the answer; one check at a time on the whole page.
 Restart asks first, in the strip's place: why it is needed, "Don't ask again" (state.json `ask_before_restart`; Settings
 > Turning on > "Ask before restarting the model" takes it back), Restart and Not now. While a reply runs the question is
 When it's done / Restart now / Not now instead. From then on the row says where the restart is, pointed at or not: turning
