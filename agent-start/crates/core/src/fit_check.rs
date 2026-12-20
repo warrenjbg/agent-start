@@ -150,14 +150,30 @@ pub fn gate_basalt(
     }
     let mut argv = vec![program.to_string()];
     argv.extend(args.iter().cloned());
-    let env = fs.env_vars().into_iter().filter(|(k, _)| !secret_name(k)).collect();
+    let env = fs.env_vars().into_iter().filter(|(k, _)| plan_var(k)).collect();
     Ok(RunPlan { argv, cwd: dirname(&plain(program)), timeout_s: PLAN_TIMEOUT_S.min(MAX_TIMEOUT_S), env })
 }
 
-/// A variable that holds a key, by its name: the planner needs none.
+/// A variable that may hold a key, by its name: the planner needs none.
 fn secret_name(k: &str) -> bool {
     let up = k.to_uppercase();
-    ["TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSPHRASE"].iter().any(|b| up.contains(b))
+    ["TOKEN", "KEY", "SECRET", "PASSWORD", "PASSPHRASE", "PASSWD", "PAT", "CREDENTIAL", "AUTH", "COOKIE", "SESSION"]
+        .iter()
+        .any(|b| up.contains(b))
+}
+
+/// The variables the planner is given: Windows' own, the card's and Basalt's settings, never one that may hold a key
+/// and never one that points it at the network (a proxy, a download host).
+fn plan_var(k: &str) -> bool {
+    const WINDOWS: [&str; 22] = [
+        "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
+        "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+        "COMMONPROGRAMFILES", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "OS", "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+    ];
+    let up = k.to_uppercase();
+    let known = WINDOWS.contains(&up.as_str()) || ["CUDA_", "NVIDIA_", "BASALT_"].iter().any(|p| up.starts_with(p));
+    known && !secret_name(k) && !up.contains("PROXY") && !up.contains("URL") && !up.contains("ENDPOINT")
 }
 
 /// The planner's answer: Basalt ends with 0, or with 2 and an `error` in the same JSON. Longer than
@@ -405,13 +421,16 @@ mod basalt_tests {
 
     #[test]
     fn the_configured_basalt_may_plan() {
-        let env = ["PATH", "BASALT_X", "HF_TOKEN", "OPENAI_API_KEY", "My_Secret"].map(|k| (k.to_string(), "v".into()));
+        let env = ["PATH", "BASALT_X", "HF_TOKEN", "OPENAI_API_KEY", "My_Secret", "OPENAI_KEY", "GITHUB_PAT",
+                   "BASALT_AUTH", "HF_ENDPOINT", "HTTPS_PROXY", "BASALT_PROXY", "CUDA_VISIBLE_DEVICES", "SystemRoot"]
+            .map(|k| (k.to_string(), "v".into()));
         let f = FakeFs { links: vec![], exists: true, env: env.to_vec() };
         let p = gate_basalt(EXE, &args(PLAN), Some(EXE), &f).unwrap();
         assert_eq!(p.argv[0], EXE);
         assert_eq!(p.argv[1..], args(PLAN));
         assert_eq!((p.cwd.as_str(), p.timeout_s), (r"d:\basalt\bin", 60.0));
-        assert_eq!(p.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["PATH", "BASALT_X"]);
+        let kept = ["PATH", "BASALT_X", "CUDA_VISIBLE_DEVICES", "SystemRoot"];
+        assert_eq!(p.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), kept);
         // what plan_call builds passes, flag for flag
         let call = crate::basalt_plan::plan_call(&args(r"serve D:\m\a.basalt --spec 0 --gpu 0,1 --vision dynamic"));
         assert!(gate_basalt(EXE, &call.unwrap().args, Some(EXE), &f).is_ok());

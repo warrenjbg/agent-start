@@ -236,6 +236,8 @@ fn basalt(ask: &Ask, pc: &Pc, cancel: &AtomicBool) -> Result<Answer, String> {
         })),
         Ok(a) => Ok(a),
         Err(e) if e.is_empty() => Err(e),
+        // an engine on is a refusal, not a reason to answer from old starts
+        Err(e) if fit_run::engine_on().is_some() => Err(e),
         Err(e) => logs().map(|mut m| {
             m.notes.push(e.clone());
             m
