@@ -27,8 +27,8 @@ block (it prefers one left alignment line). The owner chose centered; keep it ce
 
 ## Tokens
 
-All colours, sizes and durations are named tokens in one `ui/theme.slint` global, with a dark and a light set. No
-literal colours anywhere else.
+All colours, sizes and durations are named tokens in one `agent-start/ui/theme.slint` global, with a dark and a light
+set. No literal colours anywhere else.
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
