@@ -37,6 +37,7 @@ pub mod metrics_store;
 pub mod model_files;
 pub mod model_menu;
 pub mod model_sort;
+pub mod ncx_log;
 pub mod ntpath;
 pub mod pyjson;
 pub mod protocol;
