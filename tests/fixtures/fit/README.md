@@ -7,3 +7,5 @@
   request lines.
 - `ncx_ultra.log`, `ncx_ultra_tuned.log`: two real starts of NemoChonk Ultra with Strata 0.1.85 (2026-12-21),
   trimmed: the memory lines only, no paths.
+- `strata_rules.json`: what Strata Control's own planning rules answer (the version is in it), recorded by
+  `agent-start\xtask\strata_rules.py`. Never edited by hand.
