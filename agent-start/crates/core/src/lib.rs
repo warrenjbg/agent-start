@@ -4,6 +4,7 @@
 pub mod alias_controller;
 pub mod app_names;
 pub mod basalt_launch;
+pub mod basalt_plan;
 pub mod breakdowns;
 pub mod cmdline;
 pub mod config_store;
@@ -15,6 +16,7 @@ pub mod engines;
 #[cfg(test)]
 mod golden;
 pub mod engine_log;
+pub mod fit_answer;
 pub mod fit_badge;
 pub mod fit_check;
 pub mod folder_flow;

@@ -13,6 +13,8 @@ pub mod launchers;
 pub mod llama_finder;
 pub mod model_files;
 pub mod host;
+#[cfg(windows)]
+mod job;
 pub mod nvml;
 pub mod open_folder;
 pub mod open_log;

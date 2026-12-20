@@ -4,17 +4,26 @@
 //! environment minus what would make a check download, contact another machine or write a file; a time limit
 //! (60 s at most) after which the child this call started is ended through its own handle, never by name or pid.
 //! The tool is a read-only calculator: it starts no server and loads no weights.
+//!
+//! Basalt's own planner (`basalt.exe … --gpu-plan`) runs the same way, behind its own rule
+//! (core::fit_check::gate_basalt), only on a click and only while no engine runs: it opens the card.
 
 use std::io::{BufReader, Read};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use agent_start_core::basalt_plan::{self, PlanCall};
 use agent_start_core::engines::llama_fit::{self, FitFs, Largest};
-use agent_start_core::fit_check::{self, FitCheck, Paths};
+use agent_start_core::fit_answer::Answer;
+use agent_start_core::fit_check::{self, FitCheck, Paths, RunPlan};
 use agent_start_core::llama_finder;
 use agent_start_core::llama_models;
 use agent_start_core::ntpath;
 use agent_start_core::pyjson::PyValue;
+
+use crate::job::{CREATE_SUSPENDED, Job};
+use crate::proc_table::{ProcessTable, WinProcessTable};
 
 /// The PC behind the gate's path questions.
 pub struct WinPaths;
@@ -53,51 +62,139 @@ impl FitFs for WinFitFs {
     }
 }
 
-/// Run `check` if the gate lets it; its stdout (<= 4 KB) after exit code 0, else None. Never fails.
-pub fn run(check: &FitCheck, engine_program: &str) -> Option<String> {
-    let plan = match fit_check::gate(check, Some(engine_program), &WinPaths) {
-        Ok(p) => p,
-        Err(_why) => return None, // refused: nothing runs
-    };
-    let (prog, args) = plan.argv.split_first()?;
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum End {
+    /// by itself: its exit code, and the first bytes it wrote
+    Exit(Option<i64>, Vec<u8>),
+    TimedOut,
+    Cancelled,
+    /// nothing was started, or it was ended before it ran
+    NotStarted,
+}
+
+/// Run a plan a gate of core::fit_check made, and nothing else: an argv LIST, never a shell; no window; stdin closed,
+/// stderr discarded; at most `keep` bytes of stdout kept (the rest is drained). The child is put into a job object
+/// before it runs its first instruction, so that a cancel or the time limit also ends whatever it started itself.
+pub(crate) fn execute(plan: &RunPlan, keep: usize, cancel: &AtomicBool) -> End {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some((prog, args)) = plan.argv.split_first() else { return End::NotStarted };
+    let Some(job) = Job::new() else { return End::NotStarted };
+    if cancel.load(Ordering::SeqCst) {
+        return End::Cancelled;
+    }
     let mut cmd = Command::new(prog);
     cmd.args(args).current_dir(&plan.cwd).env_clear().envs(plan.env.iter().map(|(k, v)| (k, v)));
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = cmd.spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    // read on a thread, keeping the first 4 KB (the rest is drained so the tool never blocks on a full pipe)
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let Ok(mut child) = cmd.spawn() else { return End::NotStarted };
+    let out = child.stdout.take();
+    let (true, Some(mut out)) = (job.adopt(&child), out) else {
+        let _ = child.kill(); // the child this call started, through its own handle
+        let _ = child.wait();
+        return End::NotStarted;
+    };
+    // read on a thread (the rest is drained so the tool never blocks on a full pipe)
     let reader = std::thread::spawn(move || {
         let (mut kept, mut buf) = (Vec::new(), [0u8; 4096]);
         while let Ok(n) = out.read(&mut buf) {
             if n == 0 {
                 break;
             }
-            let room = fit_check::MAX_STDOUT_BYTES.saturating_sub(kept.len());
+            let room = keep.saturating_sub(kept.len());
             kept.extend_from_slice(&buf[..n.min(room)]);
         }
         kept
     });
     let deadline = Instant::now() + Duration::from_secs_f64(plan.timeout_s);
-    let status = loop {
+    let end = loop {
+        if cancel.load(Ordering::SeqCst) {
+            break End::Cancelled;
+        }
         match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
+            Ok(Some(s)) => break End::Exit(s.code().map(i64::from), Vec::new()),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => break None,
+            _ => break End::TimedOut,
         }
     };
-    let Some(status) = status else {
-        let _ = child.kill(); // the child this call started, through its own handle
-        let _ = child.wait();
-        return None;
+    job.end(); // the child, when it still runs, and anything it left behind (which could hold the pipe open)
+    let _ = child.wait();
+    match (end, reader.join()) {
+        (End::Exit(code, _), Ok(stdout)) => End::Exit(code, stdout),
+        (End::Exit(..), Err(_)) => End::NotStarted,
+        (end, _) => end,
+    }
+}
+
+/// Run `check` if the gate lets it; its stdout (<= 4 KB) after exit code 0, else None. Never fails.
+pub fn run(check: &FitCheck, engine_program: &str) -> Option<String> {
+    run_until(check, engine_program, &AtomicBool::new(false))
+}
+
+fn run_until(check: &FitCheck, engine_program: &str, cancel: &AtomicBool) -> Option<String> {
+    // refused: nothing runs
+    let plan = fit_check::gate(check, Some(engine_program), &WinPaths).ok()?;
+    match execute(&plan, fit_check::MAX_STDOUT_BYTES, cancel) {
+        End::Exit(code, out) => fit_check::read_output(code, Some(&out)),
+        _ => None,
+    }
+}
+
+/// Why no planner may run now: an engine runs on this PC, whoever started it, or that cannot be told. Read from the
+/// process table; no port is asked.
+pub fn engine_on() -> Option<String> {
+    let Some(rows) = WinProcessTable.snapshot() else {
+        return Some("The list of programs could not be read".into());
     };
-    let stdout = reader.join().ok()?;
-    fit_check::read_output(status.code().map(i64::from), Some(&stdout))
+    if let Some(name) = rows.iter().find_map(|p| engine_name(&p.name)) {
+        return Some(format!("{name} is running"));
+    }
+    crate::strata_delete::running()
+}
+
+fn engine_name(exe: &str) -> Option<&'static str> {
+    match exe.to_lowercase().as_str() {
+        "basalt.exe" => Some("Basalt"),
+        "llama-server.exe" => Some("llama.cpp"),
+        _ => None,
+    }
+}
+
+/// What a planner run needs from the PC; the tests hand in recorders that start nothing.
+pub struct Planner<'a> {
+    pub paths: &'a dyn Paths,
+    /// why none may run now ([`engine_on`])
+    pub engine_on: &'a dyn Fn() -> Option<String>,
+    pub start: &'a dyn Fn(&RunPlan) -> End,
+}
+
+/// Ask Basalt's planner. `program`: the row's basalt.exe; `configured`: the one in the settings. Err: why there is no
+/// answer ("" when it was cancelled).
+pub fn ask_basalt(call: &PlanCall, program: &str, configured: Option<&str>, pc: &Planner) -> Result<Answer, String> {
+    let plan = fit_check::gate_basalt(program, &call.args, configured, pc.paths)
+        .map_err(|why| format!("Basalt was not asked: {why}"))?;
+    // the last thing before the start
+    if let Some(why) = (pc.engine_on)() {
+        return Err(format!("{why} · turn the engine off to check"));
+    }
+    match (pc.start)(&plan) {
+        End::Exit(code, out) => match fit_check::read_plan_output(code, &out) {
+            Some(text) => Ok(basalt_plan::read_plan(&text, call)),
+            None => Err("Basalt gave no plan".into()),
+        },
+        End::TimedOut => Err(format!("Basalt gave no plan within {:.0} seconds", plan.timeout_s)),
+        End::Cancelled => Err(String::new()),
+        End::NotStarted => Err("Basalt could not be started".into()),
+    }
+}
+
+/// [`ask_basalt`] on this PC. Blocking (60 s at most): on a worker. `cancel` ends it at once.
+pub fn basalt_plan_now(call: &PlanCall, program: &str, configured: Option<&str>, cancel: &AtomicBool)
+    -> Result<Answer, String> {
+    // one byte more than is read: a longer answer is seen to be longer
+    let start = |p: &RunPlan| execute(p, fit_check::MAX_PLAN_BYTES + 1, cancel);
+    ask_basalt(call, program, configured, &Planner { paths: &WinPaths, engine_on: &engine_on, start: &start })
 }
 
 /// app_workers.FIT_PRECHECK_WAIT_S: a start waits at most this long for the GPU-fit pre-check.
@@ -183,5 +280,174 @@ mod tests {
         assert_eq!(WinFitFs.block_count(&p.to_string_lossy()), Some(32));
         assert_eq!(WinFitFs.block_count(&d.join("none.gguf").to_string_lossy()), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// What the fake programs below are told by: this test program itself, started again.
+    const FAKE: &str = "AS_FIT_FAKE";
+
+    /// Not a test of its own: the fake planner and the child it starts (they do nothing unless FAKE is set).
+    #[test]
+    fn fake_program() {
+        let Ok(what) = std::env::var(FAKE) else { return };
+        if what == "answer" {
+            println!("\n{{\"error\": \"from the fake\"}}");
+            return;
+        }
+        if what == "flood" {
+            print!("{}", "x".repeat(300_000));
+            return;
+        }
+        if what != "child" {
+            // a planner that starts a program of its own, says which one, and then hangs (or ends before it)
+            #[allow(clippy::zombie_processes)] // left running on purpose: the job has to end it
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "fit_run::tests::fake_program", "--nocapture"])
+                .env(FAKE, "child")
+                .spawn()
+                .unwrap();
+            std::fs::write(std::env::var("AS_FIT_PID").unwrap(), child.id().to_string()).unwrap();
+            if what == "leave" {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(40));
+    }
+
+    fn fake(what: &str, timeout_s: f64) -> (RunPlan, std::path::PathBuf) {
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let pid = std::env::temp_dir().join(format!("as-fit-{}-{what}-{timeout_s}", std::process::id()));
+        let _ = std::fs::remove_file(&pid);
+        let mut env = WinPaths.env_vars();
+        env.push((FAKE.into(), what.into()));
+        env.push(("AS_FIT_PID".into(), pid.to_string_lossy().into_owned()));
+        let argv = [exe.as_str(), "--exact", "fit_run::tests::fake_program", "--nocapture"].map(String::from).to_vec();
+        (RunPlan { argv, cwd: std::env::temp_dir().to_string_lossy().into_owned(), timeout_s, env }, pid)
+    }
+
+    /// The fake's own child is gone (its pid names no program, or another one).
+    fn assert_gone(pid_file: &std::path::Path) {
+        let pid: u32 = std::fs::read_to_string(pid_file).expect("the fake started its child").parse().unwrap();
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        let there = || WinProcessTable.snapshot().unwrap().iter().any(|p| p.pid == pid && p.name == me);
+        let until = Instant::now() + Duration::from_secs(5);
+        while there() {
+            assert!(Instant::now() < until, "the child of the fake was left behind");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_file(pid_file);
+    }
+
+    #[test]
+    fn a_run_that_takes_too_long_leaves_nothing_behind() {
+        let (plan, pid) = fake("hang", 3.0);
+        let t = Instant::now();
+        assert_eq!(execute(&plan, 100, &AtomicBool::new(false)), End::TimedOut);
+        assert!(t.elapsed() < Duration::from_secs(15));
+        assert_gone(&pid);
+    }
+
+    #[test]
+    fn a_cancel_ends_the_run_and_what_it_started() {
+        let (plan, pid) = fake("hang", 30.0);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let (c, file) = (cancel.clone(), pid.clone());
+        let stopper = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(15);
+            while std::fs::read_to_string(&file).unwrap_or_default().is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            c.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(execute(&plan, 100, &cancel), End::Cancelled);
+        stopper.join().unwrap();
+        assert_gone(&pid);
+        // cancelled before it began: nothing starts
+        let (plan, pid) = fake("hang", 31.0);
+        assert_eq!(execute(&plan, 100, &cancel), End::Cancelled);
+        assert!(!pid.exists());
+    }
+
+    #[test]
+    fn a_child_left_by_a_run_that_ended_is_ended_too() {
+        let (plan, pid) = fake("leave", 20.0);
+        let t = Instant::now();
+        assert!(matches!(execute(&plan, 100, &AtomicBool::new(false)), End::Exit(Some(0), _)));
+        assert!(t.elapsed() < Duration::from_secs(15), "its child holds the pipe: it was waited for");
+        assert_gone(&pid);
+    }
+
+    #[test]
+    fn the_answer_comes_back_and_a_long_one_is_cut() {
+        let off = AtomicBool::new(false);
+        let End::Exit(Some(0), out) = execute(&fake("answer", 20.0).0, 4096, &off) else { panic!() };
+        assert!(String::from_utf8(out).unwrap().contains("from the fake"));
+        let End::Exit(Some(0), out) = execute(&fake("flood", 20.0).0, 1000, &off) else { panic!() };
+        assert_eq!(out.len(), 1000);
+    }
+
+    struct Fs;
+
+    impl Paths for Fs {
+        fn abspath(&self, p: &str) -> String {
+            ntpath::normpath(p)
+        }
+        fn realpath(&self, p: &str) -> String {
+            ntpath::normpath(p)
+        }
+        fn exists(&self, _p: &str) -> bool {
+            true
+        }
+        fn env_vars(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+    }
+
+    const EXE: &str = r"D:\b\bin\basalt.exe";
+
+    /// ask_basalt with a recorder in place of the start: (the answer, how many times it started)
+    fn ask(program: &str, on: Option<&str>, end: End) -> (Result<Answer, String>, usize) {
+        let launch: Vec<String> = ["serve", r"D:\m\a.basalt", "--kv", "int8"].map(String::from).to_vec();
+        let call = basalt_plan::plan_call(&launch).unwrap();
+        let started = std::cell::Cell::new(0);
+        let start = |p: &RunPlan| {
+            assert_eq!(p.argv.last().map(String::as_str), Some("--gpu-plan"));
+            started.set(started.get() + 1);
+            end.clone()
+        };
+        let engine_on = || {
+            assert_eq!(started.get(), 0, "asked before the start, not after it");
+            on.map(str::to_string)
+        };
+        let pc = Planner { paths: &Fs, engine_on: &engine_on, start: &start };
+        (ask_basalt(&call, program, Some(EXE), &pc), started.get())
+    }
+
+    #[test]
+    fn basalt_is_asked_only_while_no_engine_runs() {
+        let docs = include_str!("../../../../tests/fixtures/fit/basalt_plan_docs.json");
+        let good = || End::Exit(Some(0), docs.as_bytes().to_vec());
+        let (a, n) = ask(EXE, None, good());
+        assert_eq!((a.unwrap().largest, n), (Some(977_920), 1));
+        let (a, n) = ask(EXE, Some("Strata is running"), good());
+        assert_eq!((a.unwrap_err().as_str(), n), ("Strata is running · turn the engine off to check", 0));
+        let (a, n) = ask(r"D:\other\basalt.exe", None, good());
+        assert!(a.is_err() && n == 0, "refused by the gate: nothing starts");
+    }
+
+    #[test]
+    fn a_run_without_an_answer_says_why() {
+        let why = |end| ask(EXE, None, end).0.unwrap_err();
+        assert_eq!(why(End::TimedOut), "Basalt gave no plan within 60 seconds");
+        assert_eq!(why(End::Exit(Some(1), b"{}".to_vec())), "Basalt gave no plan");
+        assert_eq!(why(End::Exit(Some(0), vec![b'x'; fit_check::MAX_PLAN_BYTES + 1])), "Basalt gave no plan");
+        assert_eq!(why(End::NotStarted), "Basalt could not be started");
+        assert_eq!(why(End::Cancelled), "", "the user stopped it: nothing to say");
+    }
+
+    #[test]
+    fn the_engines_are_known_by_their_programs() {
+        assert_eq!(engine_name("Basalt.exe"), Some("Basalt"));
+        assert_eq!(engine_name("llama-server.exe"), Some("llama.cpp"));
+        assert_eq!(engine_name("basalt-bench.exe"), None);
     }
 }
