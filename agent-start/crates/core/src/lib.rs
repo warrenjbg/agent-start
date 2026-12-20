@@ -29,6 +29,7 @@ pub mod hf_download;
 pub mod history_view;
 pub mod idle_watch;
 pub mod launcher_bat;
+pub mod llama_check;
 pub mod llama_finder;
 pub mod llama_models;
 pub mod load_progress;

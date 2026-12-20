@@ -17,6 +17,7 @@ use agent_start_core::basalt_plan::{self, PlanCall};
 use agent_start_core::engines::llama_fit::{self, FitFs, Largest};
 use agent_start_core::fit_answer::Answer;
 use agent_start_core::fit_check::{self, FitCheck, Paths, RunPlan};
+use agent_start_core::llama_check::Found;
 use agent_start_core::llama_finder;
 use agent_start_core::llama_models;
 use agent_start_core::ntpath;
@@ -195,6 +196,62 @@ pub fn basalt_plan_now(call: &PlanCall, program: &str, configured: Option<&str>,
     // one byte more than is read: a longer answer is seen to be longer
     let start = |p: &RunPlan| execute(p, fit_check::MAX_PLAN_BYTES + 1, cancel);
     ask_basalt(call, program, configured, &Planner { paths: &WinPaths, engine_on: &engine_on, start: &start })
+}
+
+/// llama.cpp's fit tool for a Check fit of `cfg` (the row's settings, not saved): whether every layer goes on the
+/// card, then the largest context for which they would. Each run goes through `run` (fit_check's gate and runner on
+/// this PC), and only while no engine runs; `found.need` is the caller's. Err: why there is no answer ("": cancelled).
+pub fn ask_llama(
+    cfg: &PyValue,
+    mut found: Found,
+    fs: &dyn FitFs,
+    nvidia: bool,
+    engine_on: &dyn Fn() -> Option<String>,
+    run: &mut dyn FnMut(&FitCheck) -> Option<String>,
+    cancel: &AtomicBool,
+) -> Result<Found, String> {
+    let Some(chk) = llama_fit::fit_check(cfg, fs) else {
+        found.no_tool = llama_fit::fit_block_reason(cfg, fs).unwrap_or_else(|| "no llama-fit-params.exe".into());
+        return Ok(found);
+    };
+    let mut guarded = |c: &FitCheck| -> Option<String> {
+        // the last thing before each start
+        if cancel.load(Ordering::SeqCst) || engine_on().is_some() {
+            return None;
+        }
+        run(c)
+    };
+    let stopped = |cancel: &AtomicBool| -> Option<String> {
+        if cancel.load(Ordering::SeqCst) {
+            return Some(String::new());
+        }
+        engine_on().map(|why| format!("{why} · turn the engine off to check"))
+    };
+    if let Some(why) = stopped(cancel) {
+        return Err(why);
+    }
+    let out = guarded(&chk);
+    if let Some(why) = stopped(cancel) {
+        return Err(why);
+    }
+    found.tool = Some(llama_fit::parse_fit(out.as_deref().unwrap_or(""), cfg, fs));
+    if llama_fit::fit_largest_reason(cfg, nvidia, fs).is_none() {
+        let largest = llama_fit::largest_context(cfg, nvidia, fs, &mut guarded);
+        if let Some(why) = stopped(cancel) {
+            return Err(why);
+        }
+        found.largest = Some(largest);
+    }
+    Ok(found)
+}
+
+/// [`ask_llama`] on this PC. Blocking (up to three runs of 20 s): on a worker. `cancel` ends a run at once.
+pub fn llama_check_now(cfg: &PyValue, found: Found, cancel: &AtomicBool) -> Result<Found, String> {
+    let Some(prog) = llama_models::configured_program(cfg) else {
+        return Ok(Found { no_tool: "choose a build first".into(), ..found });
+    };
+    let mut run = |c: &FitCheck| run_until(c, &prog, cancel);
+    ask_llama(cfg, found, &WinFitFs, has_nvidia(), &engine_on, &mut run, cancel)
 }
 
 /// app_workers.FIT_PRECHECK_WAIT_S: a start waits at most this long for the GPU-fit pre-check.
@@ -442,6 +499,51 @@ mod tests {
         assert_eq!(why(End::Exit(Some(0), vec![b'x'; fit_check::MAX_PLAN_BYTES + 1])), "Basalt gave no plan");
         assert_eq!(why(End::NotStarted), "Basalt could not be started");
         assert_eq!(why(End::Cancelled), "", "the user stopped it: nothing to say");
+    }
+
+    struct LlamaFs;
+    impl FitFs for LlamaFs {
+        fn isfile(&self, _: &str) -> bool {
+            true
+        }
+        fn isdir(&self, _: &str) -> bool {
+            false
+        }
+        fn block_count(&self, _: &str) -> Option<i64> {
+            Some(32)
+        }
+    }
+
+    /// ask_llama with a recorder in place of the tool: (the answer, the runs it made)
+    fn llama(on: Option<&str>, answers: &[&str], cancel_after: Option<usize>) -> (Result<Found, String>, usize) {
+        let cfg = agent_start_core::pyjson::from_serde(&serde_json::json!({
+            "launch_cmd": [r"C:\l\llama-server.exe", "-m", r"C:\m\x.gguf", "-c", "8192"]}));
+        let (cancel, runs) = (AtomicBool::new(false), std::cell::Cell::new(0));
+        let mut run = |c: &FitCheck| {
+            assert!(c.program.ends_with("llama-fit-params.exe"), "{c:?}");
+            runs.set(runs.get() + 1);
+            if cancel_after == Some(runs.get()) {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            answers.get(runs.get() - 1).map(|a| a.to_string())
+        };
+        let engine_on = || on.map(str::to_string);
+        let found = Found { need: Some(5.0), ..Found::default() };
+        (ask_llama(&cfg, found, &LlamaFs, true, &engine_on, &mut run, &cancel), runs.get())
+    }
+
+    #[test]
+    fn llamas_tool_is_asked_only_while_no_engine_runs() {
+        let (f, n) = llama(None, &["-c 8192 -ngl -1", "-c 32768 -ngl -1", "-c 32768 -ngl -1"], None);
+        let f = f.unwrap();
+        assert_eq!((f.tool.and_then(|t| t.fits), f.largest, f.need, n), (Some(true), Some(Largest::Ok(32768)),
+                   Some(5.0), 3));
+        let (f, n) = llama(Some("Basalt is running"), &[], None);
+        assert_eq!((f.unwrap_err().as_str(), n), ("Basalt is running · turn the engine off to check", 0));
+        let (f, n) = llama(None, &["-c 8192 -ngl 20"], Some(1));
+        assert_eq!((f.unwrap_err().as_str(), n), ("", 1), "cancelled: no second run, nothing to say");
+        let (f, _) = llama(None, &["what"], None);
+        assert_eq!(f.unwrap().tool.and_then(|t| t.fits), None, "an answer it cannot read is no answer");
     }
 
     #[test]
