@@ -436,6 +436,12 @@ mod basalt_tests {
         // what plan_call builds passes, flag for flag
         let call = crate::basalt_plan::plan_call(&args(r"serve D:\m\a.basalt --spec 0 --gpu 0,1 --vision dynamic"));
         assert!(gate_basalt(EXE, &call.unwrap().args, Some(EXE), &f).is_ok());
+        // without --gpu-plan last it would be a start, not a plan
+        let mut start = args(PLAN);
+        start.pop();
+        assert_eq!(gate_basalt(EXE, &start, Some(EXE), &f).unwrap_err(), "not a plan");
+        start.push("--port".into());
+        assert_eq!(gate_basalt(EXE, &start, Some(EXE), &f).unwrap_err(), "not a plan");
     }
 
     #[test]

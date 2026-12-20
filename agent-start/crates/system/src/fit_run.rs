@@ -618,6 +618,12 @@ mod tests {
 
     /// ask_llama with a recorder in place of the tool: (the answer, the runs it made)
     fn llama(on: Option<&str>, answers: &[&str], cancel_after: Option<usize>) -> (Result<Found, String>, usize) {
+        llama_on_after(on, 0, answers, cancel_after)
+    }
+
+    /// ... with the engine on once `after` runs were made
+    fn llama_on_after(on: Option<&str>, after: usize, answers: &[&str], cancel_after: Option<usize>)
+        -> (Result<Found, String>, usize) {
         let cfg = agent_start_core::pyjson::from_serde(&serde_json::json!({
             "launch_cmd": [r"C:\l\llama-server.exe", "-m", r"C:\m\x.gguf", "-c", "8192"]}));
         let (cancel, runs) = (AtomicBool::new(false), std::cell::Cell::new(0));
@@ -629,9 +635,16 @@ mod tests {
             }
             answers.get(runs.get() - 1).map(|a| a.to_string())
         };
-        let engine_on = || on.map(str::to_string);
+        let engine_on = || on.filter(|_| runs.get() >= after).map(str::to_string);
         let found = Found { need: Some(5.0), ..Found::default() };
         (ask_llama(&cfg, found, &LlamaFs, true, &engine_on, &mut run, &cancel), runs.get())
+    }
+
+    #[test]
+    fn an_engine_that_starts_between_the_tools_runs_gets_no_more() {
+        let answers = ["-c 8192 -ngl -1", "-c 32768 -ngl -1", "-c 32768 -ngl -1"];
+        let (f, n) = llama_on_after(Some("llama.cpp is running"), 2, &answers, None);
+        assert_eq!((f.unwrap_err().as_str(), n), ("llama.cpp is running · turn the engine off to check", 2));
     }
 
     #[test]
