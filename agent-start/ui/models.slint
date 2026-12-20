@@ -846,7 +846,8 @@ component ModelRow inherits FocusScope {
                                 clicked => { ModelsData.cancel-fit(); }
                             }
                             if root.fit-busy || (ModelsData.fit-off != "" && !root.fitting): Text {
-                                text: ModelsData.fit-state == 1 && root.fit-busy ? "Checking…"
+                                // a planner may take up to a minute: said, so a wait is not taken for a hang
+                                text: ModelsData.fit-state == 1 && root.fit-busy ? "Checking… up to a minute"
                                     : root.fit-busy ? "Stopping…" : ModelsData.fit-off;
                                 color: Theme.muted;
                                 font-size: Theme.fs-label;
@@ -856,7 +857,12 @@ component ModelRow inherits FocusScope {
                         if root.fitting && ModelsData.fit-state == 3: VerticalLayout {
                             spacing: 3px;
                             accessible-role: text;
-                            accessible-label: "Check fit: " + ModelsData.fit-verdict;
+                            accessible-label: "Check fit: " + ModelsData.fit-verdict
+                                + (ModelsData.fit-vram != "" ? ". VRAM " + ModelsData.fit-vram : "")
+                                + (ModelsData.fit-ram != "" ? ". RAM " + ModelsData.fit-ram : "")
+                                + (ModelsData.fit-largest != "" ? ". Context up to " + ModelsData.fit-largest : "")
+                                + (ModelsData.fit-source != "" ? ". " + ModelsData.fit-source : "")
+                                + (ModelsData.fit-note != "" ? ". " + ModelsData.fit-note : "");
                             Text {
                                 text: ModelsData.fit-verdict;
                                 color: ModelsData.fit-tone == 2 ? Theme.danger : ModelsData.fit-tone == 1 ? Theme.warn

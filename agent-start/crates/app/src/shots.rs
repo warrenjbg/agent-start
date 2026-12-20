@@ -695,10 +695,10 @@ fn fit_states(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path::
     w.set_fit_row(row.clone());
     w.set_fit_state(1);
     shot("checking");
-    answer("Needs system RAM", 0, "not reported · 15.9 GB free", "about 37.6 GB needed · 39.8 GB free", "",
+    answer("Needs system RAM", 0, "not known · 15.9 GB free", "about 37.6 GB needed · 39.8 GB free", "",
            "Measured on this PC, 20 Dec · 7 runs", "");
     shot("measured");
-    answer("~4.0 GB short", 1, "not reported · 15.9 GB free", "about 43.8 GB needed · 39.8 GB free", "",
+    answer("~4.0 GB short", 1, "not known · 15.9 GB free", "about 43.8 GB needed · 39.8 GB free", "",
            "Adjusted from this PC's runs, 20 Dec · 7 runs", "");
     shot("short");
     answer("Reads from SSD", 1, "about 15.9 GB needed · 15.9 GB free", "about 55.8 GB needed · 47.5 GB free",
@@ -791,7 +791,8 @@ fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path
     assert_eq!(*log.borrow(), [format!("open {second}")], "the Tuning button");
     // the fifth line: its field, Delete at its end (not the row's), a value typed, then left with Tab
     log.borrow_mut().clear();
-    const LINE: f32 = 470.0;
+    // under Check fit's line (28 px and 6 px of spacing)
+    const LINE: f32 = 504.0;
     click(200.0, LINE);
     key(Key::End.into());
     key(Key::Delete.into());

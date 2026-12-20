@@ -137,7 +137,7 @@ fn amount(a: &Amount) -> String {
     let free = a.free.map(|f| format!("{:.1} GB free", f.max(0.0)));
     let need = match a.need {
         Some(n) => format!("{}{n:.1} GB needed", if a.about { "about " } else { "" }),
-        None => "not reported".into(),
+        None => "not known".into(),
     };
     [Some(need), free].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
@@ -205,7 +205,7 @@ mod tests {
             notes: vec![],
         };
         let s = a.shown();
-        assert_eq!(s.vram, "not reported");
+        assert_eq!(s.vram, "not known");
         assert_eq!(s.ram, "about 55.8 GB needed · 47.5 GB free");
         assert_eq!(s.largest, "977,920 tokens");
         assert_eq!(s.source, "Measured on this PC, 20 Dec · 3 runs");
