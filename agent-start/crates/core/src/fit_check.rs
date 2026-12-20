@@ -157,9 +157,11 @@ pub fn gate_basalt(
 /// A variable that may hold a key, by its name: the planner needs none.
 fn secret_name(k: &str) -> bool {
     let up = k.to_uppercase();
-    ["TOKEN", "KEY", "SECRET", "PASSWORD", "PASSPHRASE", "PASSWD", "PAT", "CREDENTIAL", "AUTH", "COOKIE", "SESSION"]
+    // "PAT" only as a word of the name (GITHUB_PAT), never inside one (PATH)
+    ["TOKEN", "KEY", "SECRET", "PASSWORD", "PASSPHRASE", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "SESSION"]
         .iter()
         .any(|b| up.contains(b))
+        || up.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "PAT")
 }
 
 /// The variables the planner is given: Windows' own, the card's and Basalt's settings, never one that may hold a key
