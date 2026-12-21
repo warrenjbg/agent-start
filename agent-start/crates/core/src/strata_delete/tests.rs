@@ -130,6 +130,18 @@ fn a_launcher_that_names_another_model_is_not_empty() {
     let (fs, mut facts) = emptied();
     facts.launchers[0].uses.push(r"D:\M\draft.gguf".into());
     assert_eq!(own(&facts, &fs), [BAT, CONFIG]);
+    // parsed end-to-end from a run config whose second model is written as -md=...
+    let (files, uses) = files_of(&from_serde(&serde_json::json!({
+        "args": ["--native", TRUNK, r"-md=D:\M\draft.gguf"]
+    })))
+    .unwrap();
+    assert_eq!(files, [TRUNK]);
+    assert!(uses.contains(&r"D:\M\draft.gguf".to_string()));
+    let (fs, mut facts) = emptied();
+    facts.launchers[0].files = files;
+    facts.launchers[0].uses = uses;
+    fs.file(r"D:\M\draft.gguf", 5);
+    stays(&fs, &facts, "also names draft.gguf");
 }
 
 #[test]
