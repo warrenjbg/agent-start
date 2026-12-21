@@ -945,7 +945,7 @@ component ModelRow inherits FocusScope {
             if e.text == Key.Escape { ModelsData.keep(); return accept; }
             return reject;
         }
-        if root.chooses { return reject; }
+        if root.chooses || root.waits { return reject; }
         // a key a Tuning field has no use for (Delete at its end, …) is not the row's
         if !root.has-focus { return reject; }
         if e.text == Key.Return && (root.item.usable || root.item.apply != "") { root.use-now(); return accept; }
