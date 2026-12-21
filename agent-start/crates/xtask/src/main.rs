@@ -321,6 +321,16 @@ Then:
 }
 
 fn cmd_sign_release(args: &[String]) -> u8 {
+    match run_sign_release(args) {
+        Ok(code) => code,
+        Err((code, msg)) => {
+            eprintln!("{msg}");
+            code
+        }
+    }
+}
+
+fn run_sign_release(args: &[String]) -> Result<u8, (u8, String)> {
     let mut installer: Option<String> = None;
     let mut key: Option<String> = None;
     let mut show_key: Option<String> = None;
@@ -354,107 +364,68 @@ fn cmd_sign_release(args: &[String]) -> u8 {
                 installer = Some(s.to_string());
                 i += 1;
             }
-            other => {
-                eprintln!("REFUSED: unknown argument {other:?}");
-                return 2;
-            }
+            other => return Err((2, format!("REFUSED: unknown argument {other:?}"))),
         }
     }
     if new_key_help {
         println!("{}", new_key_help_text());
-        return 0;
+        return Ok(0);
     }
     if let Some(pub_path) = show_key {
-        match read_public_key(Path::new(&pub_path)) {
-            Ok(pub32) => {
-                println!("Paste these lines inside PUBLIC_KEYS in agent-start/crates/core/src/update_sig.rs:");
-                println!("{}", key_literal(&pub32));
-                println!("Fingerprint: {}  (compare with: ssh-keygen -l -f {pub_path})", fingerprint(&pub32));
-                return 0;
-            }
-            Err(e) => {
-                eprintln!("REFUSED: {e}");
-                return 2;
-            }
-        }
+        let pub32 = read_public_key(Path::new(&pub_path)).map_err(|e| (2, format!("REFUSED: {e}")))?;
+        println!("Paste these lines inside PUBLIC_KEYS in agent-start/crates/core/src/update_sig.rs:");
+        println!("{}", key_literal(&pub32));
+        println!("Fingerprint: {}  (compare with: ssh-keygen -l -f {pub_path})", fingerprint(&pub32));
+        return Ok(0);
     }
     let (Some(installer), Some(key)) = (installer, key) else {
-        eprintln!("REFUSED: give INSTALLER and --key KEYFILE, or --show-key / --new-key-help");
-        return 2;
+        return Err((2, "REFUSED: give INSTALLER and --key KEYFILE, or --show-key / --new-key-help".into()));
     };
     let Some(kg) = find_ssh_keygen(ssh_keygen_arg.as_deref()) else {
-        eprintln!("REFUSED: ssh-keygen not found");
-        return 2;
+        return Err((2, "REFUSED: ssh-keygen not found".into()));
     };
     let root = repo_root();
     let key_path = PathBuf::from(&key);
     if inside_folder(&key_path, &root) {
-        eprintln!(
-            "REFUSED: the key {key} is inside the repository folder {}. Move it outside the repository.",
-            root.display()
-        );
-        return 2;
+        return Err((
+            2,
+            format!(
+                "REFUSED: the key {key} is inside the repository folder {}. Move it outside the repository.",
+                root.display()
+            ),
+        ));
     }
     if !key_path.is_file() {
-        eprintln!("REFUSED: key file not found: {key}");
-        return 2;
+        return Err((2, format!("REFUSED: key file not found: {key}")));
     }
     let inst_path = PathBuf::from(&installer);
     if !inst_path.is_file() {
-        eprintln!("REFUSED: installer not found: {installer}");
-        return 2;
+        return Err((2, format!("REFUSED: installer not found: {installer}")));
     }
-    let version = match version_from_name(&installer) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("REFUSED: {e}");
-            return 2;
-        }
-    };
+    let version = version_from_name(&installer).map_err(|e| (2, format!("REFUSED: {e}")))?;
     let name = inst_path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
     let pub_path = if key.to_ascii_lowercase().ends_with(".pub") {
         PathBuf::from(&key)
     } else {
         PathBuf::from(format!("{key}.pub"))
     };
-    let pub32 = match read_public_key(&pub_path) {
-        Ok(k) => k,
-        Err(e) => {
-            eprintln!("REFUSED: {e}");
-            return 2;
-        }
-    };
+    let pub32 = read_public_key(&pub_path).map_err(|e| (2, format!("REFUSED: {e}")))?;
     let abs_inst = inst_path.canonicalize().unwrap_or(inst_path.clone());
     let target = PathBuf::from(format!("{}{}", abs_inst.display(), update_sig::SIG_SUFFIX));
     if target.exists() && !force {
-        eprintln!("REFUSED: {} already exists (use --force to replace it)", target.display());
-        return 2;
+        return Err((2, format!("REFUSED: {} already exists (use --force to replace it)", target.display())));
     }
-    let (size, sha) = match size_and_sha256(&inst_path) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("FAILED: cannot hash {}: {e}", inst_path.display());
-            return 1;
-        }
-    };
-    let msg = match update_sig::manifest(REPO, &version, &name, size, &sha) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("REFUSED: cannot build the manifest: {e}");
-            return 2;
-        }
-    };
+    let (size, sha) = size_and_sha256(&inst_path)
+        .map_err(|e| (1, format!("FAILED: cannot hash {}: {e}", inst_path.display())))?;
+    let msg = update_sig::manifest(REPO, &version, &name, size, &sha)
+        .map_err(|e| (2, format!("REFUSED: cannot build the manifest: {e}")))?;
     let tmp = std::env::temp_dir().join(format!("agentstart-sign-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
-    if let Err(e) = fs::create_dir_all(&tmp) {
-        eprintln!("FAILED: cannot create temp dir: {e}");
-        return 1;
-    }
+    fs::create_dir_all(&tmp).map_err(|e| (1, format!("FAILED: cannot create temp dir: {e}")))?;
     let mf = tmp.join(format!("{name}.manifest"));
     if let Err(e) = fs::write(&mf, &msg) {
         let _ = fs::remove_dir_all(&tmp);
-        eprintln!("FAILED: cannot write manifest: {e}");
-        return 1;
+        return Err((1, format!("FAILED: cannot write manifest: {e}")));
     }
     println!("Signing with {} (it asks for the key's passphrase) ...", kg.display());
     let status = Command::new(&kg)
@@ -472,29 +443,23 @@ fn cmd_sign_release(args: &[String]) -> u8 {
         Err(e) => Err(format!("ssh-keygen failed to start: {e}")),
     };
     let _ = fs::remove_dir_all(&tmp);
-    let sig = match sig_bytes {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("FAILED: {e}");
-            return 1;
-        }
-    };
+    let sig = sig_bytes.map_err(|e| (1, format!("FAILED: {e}")))?;
     let rel = Release { repo: REPO, version: &version, asset_name: &name, size, sha256: &sha };
     if !update_sig::verify_release(&sig, &rel, &[&pub32[..]]) {
-        eprintln!("FAILED: the new signature does not verify with {}; nothing was written", pub_path.display());
-        return 1;
+        return Err((
+            1,
+            format!("FAILED: the new signature does not verify with {}; nothing was written", pub_path.display()),
+        ));
     }
     let part = PathBuf::from(format!("{}.part", target.display()));
     if let Err(e) = fs::write(&part, &sig).and_then(|()| fs::rename(&part, &target)) {
         let _ = fs::remove_file(&part);
-        eprintln!("FAILED: cannot write {}: {e}", target.display());
-        return 1;
+        return Err((1, format!("FAILED: cannot write {}: {e}", target.display())));
     }
     let written = fs::read(&target).unwrap_or_default();
     if !update_sig::verify_release(&written, &rel, &[&pub32[..]]) {
         let _ = fs::remove_file(&target);
-        eprintln!("FAILED: {} does not verify after writing it; removed it", target.display());
-        return 1;
+        return Err((1, format!("FAILED: {} does not verify after writing it; removed it", target.display())));
     }
     println!("Signed manifest:");
     print!("{}", String::from_utf8_lossy(&msg));
@@ -502,7 +467,7 @@ fn cmd_sign_release(args: &[String]) -> u8 {
     println!("Signature verifies with {} ({}).", pub_path.display(), fingerprint(&pub32));
     if update_sig::PUBLIC_KEYS.iter().any(|k| k == &pub32) {
         println!("This key is one of update_sig::PUBLIC_KEYS: the app will accept this release.");
-        return 0;
+        return Ok(0);
     }
     let bar = "!".repeat(100);
     println!(
@@ -510,7 +475,7 @@ fn cmd_sign_release(args: &[String]) -> u8 {
          Sign with a key the app trusts, or add this key first (--show-key {}).\n{bar}",
         pub_path.display()
     );
-    3
+    Ok(3)
 }
 
 // ----------------------------------------------------------------------------------------------- protected-changes
@@ -791,13 +756,25 @@ mod tests {
         fs::write(&inst, &inst_bytes).unwrap();
         let inst_s = inst.to_string_lossy().into_owned();
 
-        // Refuses a key inside the repo before touching anything else.
+        // Refuses a key inside the repo with the specific inside-repository error (not missing .pub).
         let repo_file = root.join("AGENTS.md").to_string_lossy().into_owned();
-        assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &repo_file])), 2);
+        let (code, msg) = run_sign_release(&s(&[&inst_s, "--key", &repo_file])).unwrap_err();
+        assert_eq!(code, 2);
+        assert!(msg.contains("inside the repository"), "expected inside-repo refusal, got: {msg}");
 
-        // Refuses missing key and missing installer.
+        // Refuses missing key and missing installer with their specific reasons.
         let missing_key = keys.join("nope").to_string_lossy().into_owned();
-        assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &missing_key])), 2);
+        let (code, msg) = run_sign_release(&s(&[&inst_s, "--key", &missing_key])).unwrap_err();
+        assert_eq!(code, 2);
+        assert!(msg.contains("key file not found"), "expected missing-key refusal, got: {msg}");
+
+        let dummy_key = keys.join("dummy");
+        fs::write(&dummy_key, b"not a real key").unwrap();
+        let dummy_key_s = dummy_key.to_string_lossy().into_owned();
+        let missing_inst = dist.join("AgentStart-Setup-0.0.8.exe").to_string_lossy().into_owned();
+        let (code, msg) = run_sign_release(&s(&[&missing_inst, "--key", &dummy_key_s])).unwrap_err();
+        assert_eq!(code, 2);
+        assert!(msg.contains("installer not found"), "expected missing-installer refusal, got: {msg}");
 
         let no_kg = std::env::var("AGENTSTART_TEST_NO_SSHKEYGEN").as_deref() == Ok("1");
         let kg = if no_kg { None } else { find_ssh_keygen(None) };
@@ -817,10 +794,12 @@ mod tests {
             let bad = dist.join("NotAnInstaller.exe");
             fs::write(&bad, b"x").unwrap();
             let bad_s = bad.to_string_lossy().into_owned();
-            assert_eq!(cmd_sign_release(&s(&[&bad_s, "--key", &key_s])), 2);
+            let (code, msg) = run_sign_release(&s(&[&bad_s, "--key", &key_s])).unwrap_err();
+            assert_eq!(code, 2);
+            assert!(msg.contains("AgentStart-Setup-"), "expected bad-name refusal, got: {msg}");
 
             // Signs with throwaway key -> exit 3 (not in shipped PUBLIC_KEYS), writes valid .sig.
-            assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &key_s])), 3);
+            assert_eq!(run_sign_release(&s(&[&inst_s, "--key", &key_s])), Ok(3));
             let sig_path = PathBuf::from(format!("{inst_s}{}", update_sig::SIG_SUFFIX));
             assert!(sig_path.is_file(), ".sig must be written");
             let sig_bytes = fs::read(&sig_path).unwrap();
@@ -835,9 +814,11 @@ mod tests {
             assert!(update_sig::verify_release(&sig_bytes, &rel, &[&pub32[..]]));
 
             // Refuses to overwrite existing .sig without --force.
-            assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &key_s])), 2);
+            let (code, msg) = run_sign_release(&s(&[&inst_s, "--key", &key_s])).unwrap_err();
+            assert_eq!(code, 2);
+            assert!(msg.contains("already exists"), "expected overwrite refusal, got: {msg}");
             // --force replaces it cleanly (still exit 3 for untrusted key).
-            assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &key_s, "--force"])), 3);
+            assert_eq!(run_sign_release(&s(&[&inst_s, "--key", &key_s, "--force"])), Ok(3));
 
             // Tampered bytes or renamed installer must fail verification.
             let renamed = Release { asset_name: "AgentStart-Setup-9.9.9.exe", version: "9.9.9", ..rel };
