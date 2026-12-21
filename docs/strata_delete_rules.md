@@ -41,7 +41,8 @@ normal one and the 512K one).
    launcher names it. Nothing else goes: the pack folder and the helper files stay. Rules 4 to 6 hold here too: not the
    launcher or run config Strata is set to start (in use or parked), not while a Strata runs, not while another launcher
    cannot be read. A model file that only cannot be reached (its drive is not there) is not gone, and a run config that
-   names no model file is no proof that one is missing.
+   names no model file is no proof that one is missing. Every model the run config names counts, also one the row does
+   not show (a draft model).
 
 The llama.cpp tab follows along: a file of its folder that Strata is set to start stays, and while Strata runs so does
 every file a launcher uses.

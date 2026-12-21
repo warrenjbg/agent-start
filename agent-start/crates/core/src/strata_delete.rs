@@ -297,6 +297,11 @@ pub fn plan(facts: &Facts, id: &str, fs: &dyn ModelFs) -> Result<Plan, String> {
         if l.files.is_empty() && !surely_gone(&l.config, fs) {
             return Err(format!("{launcher} does not say which model files it uses, so nothing was deleted."));
         }
+        // a model it names in another way (a draft model, say) that is there, or only out of reach: not empty
+        if let Some(p) = l.uses.iter().find(|p| !surely_gone(p, fs)) {
+            let name = ntpath::basename(p);
+            return Err(format!("{launcher} also names {name}, which may still be there, so nothing was deleted."));
+        }
         let own = own_files(l, facts, fs)?;
         for f in &own {
             check_own(f, id, facts, fs)?;

@@ -116,6 +116,23 @@ fn a_launcher_without_its_model_goes_with_its_run_config() {
 }
 
 #[test]
+fn a_launcher_that_names_another_model_is_not_empty() {
+    // named in a way the row does not count (-md=…): there, or on a drive that is not
+    for (draft, there) in [(r"D:\M\draft.gguf", true), (r"X:\M\draft.gguf", false)] {
+        let (fs, mut facts) = emptied();
+        facts.launchers[0].uses.push(draft.into());
+        if there {
+            fs.file(draft, 5);
+        }
+        stays(&fs, &facts, "also names draft.gguf");
+    }
+    // gone as well: it is empty
+    let (fs, mut facts) = emptied();
+    facts.launchers[0].uses.push(r"D:\M\draft.gguf".into());
+    assert_eq!(own(&facts, &fs), [BAT, CONFIG]);
+}
+
+#[test]
 fn a_run_config_that_may_be_anothers_stays() {
     // another launcher starts it too
     let (fs, mut facts) = emptied();
