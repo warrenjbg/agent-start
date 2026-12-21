@@ -214,11 +214,45 @@ fn basalt_context_pick_is_written_and_settled() {
     let i = choices.iter().position(|n| *n == Some(131072)).expect("Basalt context choices");
     m.pick_context(i);
     assert_eq!(m.ctx_picks().get(&id), Some(&Some(131072)));
-    let write = test_basalt::write_context(&cfg, &id, 131072).expect("context write");
+    let write = test_basalt::write_context(&cfg, &id, Some(131072)).expect("context write");
     let mut written = cfg.clone();
     write(&mut written);
     let args = agent_start_core::basalt_launch::configured_args(&written);
     assert_eq!(agent_start_core::basalt_launch::context_of(&args), Some(131072));
+    m.settle_picks("basalt", &test_basalt::shelf(&written));
+    assert!(m.ctx_picks().is_empty(), "the list says the pick is in place");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn an_auto_pick_clears_a_stored_basalt_context() {
+    use crate::picker_ctl::test_basalt;
+    let (tmp, _, _) = pack_home("auto");
+    // the pack in use starts with its own context: what "Default" has to clear
+    let path = tmp.join("config.json");
+    let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let cmd = j["engine_profiles"]["basalt"]["launch_cmd"].as_array_mut().expect("the pack in use has a launch");
+    cmd.push(serde_json::json!("--max-context"));
+    cmd.push(serde_json::json!("262144"));
+    std::fs::write(&path, j.to_string()).unwrap();
+    let cfg = config_store::load_config(&path).unwrap();
+    let shelf = test_basalt::shelf(&cfg);
+    let row = shelf.iter().find(|r| r.current).unwrap();
+    let id = row.id.clone();
+    assert!(row.ctx.contains(&None), "\"Default\" is offered over a stored size");
+    let mut m = ModelsCtl::new("", "", &tmp);
+    m.set_tab(2);
+    m.shelves.insert("basalt", (shelf, true));
+    m.open_context(&id);
+    let choices = m.context_menu().0;
+    let i = choices.iter().position(|n| n.is_none()).expect("\"Default\" is in the menu");
+    m.pick_context(i);
+    assert_eq!(m.ctx_picks().get(&id), Some(&None), "picking \"Default\" is a pending pick, not no pick");
+    let write = test_basalt::write_context(&cfg, &id, None).expect("the stored size goes");
+    let mut written = cfg.clone();
+    write(&mut written);
+    let args = agent_start_core::basalt_launch::configured_args(&written);
+    assert_eq!(agent_start_core::basalt_launch::context_of(&args), None, "the pick takes the flag out");
     m.settle_picks("basalt", &test_basalt::shelf(&written));
     assert!(m.ctx_picks().is_empty(), "the list says the pick is in place");
     std::fs::remove_dir_all(&tmp).unwrap();

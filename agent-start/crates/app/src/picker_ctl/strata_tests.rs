@@ -252,6 +252,36 @@ fn a_launcher_without_a_context_keeps_none() {
     assert!(cfg.get("strata_tuning").is_none(), "Use picks no context by itself");
 }
 
+#[test]
+fn an_auto_pick_clears_the_stored_choice_and_leaves_the_run_config() {
+    let mut info = found_info(r"C:\S", "run-v.bat");
+    info.config_path = Some(r"C:\S\v.json".into());
+    // the run config names no context of its own: Agent Start's config is the only place one can be stored
+    let rows_of = |c: &PyValue| {
+        let run = loads(r#"{"args": ["--vision"], "vision": {"a": 1}}"#).ok();
+        ("t".to_string(), strata_rows(&c.to_serde(), vec![("run-v.bat".into(), info.clone(), run)],
+                                      &str::to_string, &no_card))
+    };
+    let mut cfg = loads(r#"{"backend": "strata"}"#).unwrap();
+    let id = shelf_rows(&rows_of(&cfg).1)[0].id.clone();
+    // a context stored through Use: the row offers it, and "As in the launcher" beside it
+    let (write, _) = shelf_write_from(&cfg, "strata", &id, Some(Some(262_144)), None, None, &rows_of)
+        .expect("a context");
+    write(&mut cfg);
+    assert_eq!(strata_tuning::stored(&cfg.to_serde(), info.config_path.as_deref()).context, Some(262_144));
+    let s = shelf_rows(&rows_of(&cfg).1);
+    assert_eq!(s[0].ctx_now, Some(262_144));
+    assert!(s[0].ctx.contains(&None), "\"As in the launcher\" stays offered over a stored choice");
+    // picking it clears what was stored; the run config itself is left as it is
+    let (write, _) = shelf_write_from(&cfg, "strata", &id, Some(None), None, None, &rows_of)
+        .expect("the stored choice goes");
+    write(&mut cfg);
+    assert_eq!(strata_tuning::stored(&cfg.to_serde(), info.config_path.as_deref()).context, None);
+    let s = shelf_rows(&rows_of(&cfg).1);
+    assert_eq!(s[0].ctx_now, None, "back to what the launcher says");
+}
+
+
 /// Two launchers that differ in their context and their sampling values: one row that says what is set, and
 /// whatever is picked or left there is what starts next.
 #[test]

@@ -144,7 +144,7 @@ pub(super) fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
             let (mut vision_possible, mut vision_on, mut projector) = (false, false, String::new());
             let (mut hint, mut words) = (hint, None);
             match &r.pick {
-                Pick::Strata { controls, twins, sampling, .. } => {
+                Pick::Strata { controls, file, twins, sampling, .. } => {
                     folded = twins.folded.clone();
                     note = sampling.as_ref().map(|s| strata_sampling::summary(&s.now)).unwrap_or_default();
                     words = sampling.as_deref().cloned();
@@ -153,7 +153,11 @@ pub(super) fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                         ctx_now = c.context;
                         vision_possible = c.vision_possible;
                         vision_on = c.vision;
-                        if ctx_now.is_none() {
+                        // "As in the launcher" stays offered while the run config itself names no context:
+                        // picking it clears any stored choice back to what Strata decides. With a context in the
+                        // file the entry could never be in place again, so it is not offered; the file's own size
+                        // in the list does that job.
+                        if !file.is_some_and(|f| f.context.is_some()) {
                             ctx.insert(0, None);
                         }
                         hint = c.context.map(model_menu::context_short).unwrap_or(hint);
@@ -175,6 +179,11 @@ pub(super) fn shelf_rows(rows: &[Row]) -> Vec<ShelfRow> {
                     let (choices, index) = bl::context_choices(args);
                     ctx_now = choices[index].1;
                     ctx = choices.into_iter().map(|(_, tokens)| tokens).collect();
+                    // Basalt's args are the only layer, so its default stays offered once a size is stored:
+                    // picking it clears --max-context on Use (the write path searches this None entry).
+                    if !ctx.contains(&None) {
+                        ctx.insert(0, None);
+                    }
                     vision_possible = *vision;
                     vision_on = bl::vision_of(args).is_some();
                 }
@@ -522,8 +531,8 @@ pub(crate) mod test_basalt {
         shelf_rows(&basalt_rows(&cfg_for(cfg, "basalt"), &[]))
     }
 
-    pub(crate) fn write_context(cfg: &PyValue, id: &str, tokens: i64) -> Option<ConfigWrite> {
+    pub(crate) fn write_context(cfg: &PyValue, id: &str, ctx: Option<i64>) -> Option<ConfigWrite> {
         let rows_of = |c: &PyValue| (String::new(), basalt_rows(c, &[]));
-        shelf_write_from(cfg, "basalt", id, Some(Some(tokens)), None, None, &rows_of).map(|(write, _)| write)
+        shelf_write_from(cfg, "basalt", id, Some(ctx), None, None, &rows_of).map(|(write, _)| write)
     }
 }

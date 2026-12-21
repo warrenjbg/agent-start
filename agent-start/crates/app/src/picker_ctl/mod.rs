@@ -346,10 +346,12 @@ impl PickerCtl {
         self.fit_mark = None;
         self.fit_job = None; // an answer for another row is dropped
         match &self.rows[i].pick {
-            Pick::Strata { controls: Some(c), .. } => {
+            Pick::Strata { controls: Some(c), file, .. } => {
                 self.ctx = c.context_choices.iter().map(|(l, n)| (l.clone(), Some(*n))).collect();
-                if c.context.is_none() {
-                    // a run config without a context: it stays so until one is picked
+                // "As in the launcher" stays pickable while the run config itself names no context: picking it
+                // clears any stored choice back to what Strata decides (the write path searches this None entry).
+                // With a context in the file that entry could never be in place again, so it is not offered.
+                if !file.is_some_and(|f| f.context.is_some()) {
                     self.ctx.insert(0, (strata_tuning::context_label(None), None));
                 }
                 self.ctx_index = self.ctx.iter().position(|(_, n)| *n == c.context).unwrap_or(0);
@@ -374,7 +376,13 @@ impl PickerCtl {
             // Speculative decoding stays in Settings; Basalt's context and pictures are handled here.
             Pick::Strata { .. } => {}
             Pick::Basalt { args, vision, .. } => {
-                let (ctx, ctx_index) = bl::context_choices(args);
+                let (mut ctx, mut ctx_index) = bl::context_choices(args);
+                // Basalt's default stays in the list once a size is stored: picking it clears --max-context on
+                // apply. Prepending shifts everything after it by one, the current entry included.
+                if !ctx.iter().any(|(_, n)| n.is_none()) {
+                    ctx.insert(0, ("Basalt's default".to_string(), None));
+                    ctx_index += 1;
+                }
                 self.ctx = ctx;
                 self.ctx_index = ctx_index;
                 self.vision_possible = *vision;
