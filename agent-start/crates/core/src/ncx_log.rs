@@ -67,8 +67,8 @@ pub fn finished(text: &str) -> Vec<NcxRun> {
 #[cfg(test)]
 pub(crate) mod fixtures {
     /// The owner's two starts of 2026-12-21 (Strata 0.1.85), paths stripped.
-    pub const ULTRA: &str = include_str!("../../../../tests/fixtures/fit/ncx_ultra.log");
-    pub const TUNED: &str = include_str!("../../../../tests/fixtures/fit/ncx_ultra_tuned.log");
+    pub const ULTRA: &str = include_str!("../../../fixtures/fit/ncx_ultra.log");
+    pub const TUNED: &str = include_str!("../../../fixtures/fit/ncx_ultra_tuned.log");
 }
 
 #[cfg(test)]

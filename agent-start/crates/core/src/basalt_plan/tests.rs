@@ -1,7 +1,7 @@
 use super::*;
 
-/// From Basalt's documentation, not from a real run (tests/fixtures/fit/README.md).
-const DOCS: &str = include_str!("../../../../../tests/fixtures/fit/basalt_plan_docs.json");
+/// From Basalt's documentation, not from a real run (agent-start/fixtures/fit/README.md).
+const DOCS: &str = include_str!("../../../../fixtures/fit/basalt_plan_docs.json");
 
 fn v(s: &str) -> Vec<String> {
     s.split_whitespace().map(str::to_string).collect()

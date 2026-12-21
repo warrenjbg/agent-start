@@ -327,7 +327,7 @@ mod tests {
     use crate::pyjson::loads;
 
     /// The table's lines of Strata 0.1.83's http_api.py.
-    const REAL: &str = include_str!("../../../../tests/fixtures/strata_defaults/http_api_0.1.83.txt");
+    const REAL: &str = include_str!("../../../fixtures/strata_defaults/http_api_0.1.83.txt");
 
     fn shown(text: &str, run: &str, set: &[(usize, f64)]) -> Option<Vec<String>> {
         let card = parse(text)?.card(&loads(run).unwrap())?;

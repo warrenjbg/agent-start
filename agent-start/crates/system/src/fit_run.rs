@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn basalt_is_asked_only_while_no_engine_runs() {
-        let docs = include_str!("../../../../tests/fixtures/fit/basalt_plan_docs.json");
+        let docs = include_str!("../../../fixtures/fit/basalt_plan_docs.json");
         let good = || End::Exit(Some(0), docs.as_bytes().to_vec());
         let (a, n) = ask(EXE, None, good());
         assert_eq!((a.unwrap().largest, n), (Some(977_920), 1));
@@ -598,7 +598,7 @@ mod tests {
         assert_eq!(why(End::TimedOut), "Basalt gave no plan within 60 seconds");
         assert_eq!(why(End::Exit(Some(1), b"{}".to_vec())), "Basalt gave no plan");
         // it failed (2): only its error counts, never the figures beside it
-        let docs = include_str!("../../../../tests/fixtures/fit/basalt_plan_docs.json");
+        let docs = include_str!("../../../fixtures/fit/basalt_plan_docs.json");
         let (a, _) = ask(EXE, None, End::Exit(Some(2), docs.as_bytes().to_vec()));
         assert_eq!(a.unwrap().verdict, agent_start_core::fit_answer::Verdict::Unknown);
         assert_eq!(why(End::Exit(Some(0), vec![b'x'; fit_check::MAX_PLAN_BYTES + 1])), "Basalt gave no plan");

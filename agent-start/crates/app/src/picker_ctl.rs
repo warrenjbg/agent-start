@@ -1408,7 +1408,7 @@ mod tests {
     /// Each row's defaults come from its own launcher's Strata, for its own run config.
     #[test]
     fn a_row_has_its_own_stratas_defaults() {
-        let text = include_str!("../../../../tests/fixtures/strata_defaults/http_api_0.1.83.txt");
+        let text = include_str!("../../../fixtures/strata_defaults/http_api_0.1.83.txt");
         let table = agent_start_core::strata_defaults::parse(text).unwrap();
         let read = [("a", r"C:\New", "on"), ("b", r"C:\New", "off"), ("c", r"C:\Old", "on")].map(|(n, dir, thinking)| {
             let mut info = found_info(r"C:\S", &format!("run-{n}.bat"));

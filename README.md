@@ -77,10 +77,11 @@ releases and the model downloads you start.
 
 ## Build from source
 
-The app is the Cargo workspace in `agent-start\`, in three crates:
+The app is the Cargo workspace in `agent-start\`, in four crates:
 - `core`: the decisions, pure logic.
 - `system`: everything that touches Windows.
 - `app`: the window and tray, with the Slint UI in `agent-start\ui`.
+- `xtask`: build, version sync, release signing, and protected-file checks.
 
 ```bat
 cd agent-start
@@ -91,7 +92,7 @@ cargo build --release -p agent-start
 `build_rust.bat` builds the installer (Inno Setup 6). `AGENTS.md` holds the rules for changing the code;
 `docs\design.md` describes the window.
 
-The 1.x Python app is still in the repository root. Its modules are the reference the Rust tests compare against.
+The retired 1.x Python app is archived on branch `archive/v1-python`.
 
 ## License
 

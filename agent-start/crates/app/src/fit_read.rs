@@ -246,7 +246,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agentstart-fitread-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("strata.log");
-        let fixture = include_str!("../../../../tests/fixtures/engine_logs/ple_q4.log");
+        let fixture = include_str!("../../../fixtures/engine_logs/ple_q4.log");
         std::fs::write(&log, fixture).unwrap();
         let cfg = dir.join("strata.json");
         let run = serde_json::json!({ "log": log, "env": {"STRATA_RAM_KEEP_GIB": "0"} });

@@ -1560,7 +1560,7 @@ mod tests {
     fn tuning_shows_the_models_defaults_and_goes_back_to_them() {
         let tmp = std::env::temp_dir().join(format!("agentstart-word-defaults-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
-        let text = include_str!("../../../../tests/fixtures/strata_defaults/http_api_0.1.83.txt");
+        let text = include_str!("../../../fixtures/strata_defaults/http_api_0.1.83.txt");
         let run = agent_start_core::pyjson::loads(r#"{"arch": "ling32"}"#).unwrap();
         let card = agent_start_core::strata_defaults::parse(text).unwrap().card(&run);
         assert!(card.is_some());

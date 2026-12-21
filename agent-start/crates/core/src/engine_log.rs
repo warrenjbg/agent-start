@@ -572,13 +572,13 @@ pub(crate) mod fixtures {
 
     pub fn raw(name: &str) -> &'static [u8] {
         match name {
-            "full_ram_iq3_s.log" => include_bytes!("../../../../tests/fixtures/engine_logs/full_ram_iq3_s.log"),
-            "full_ram_iq3_xxs.log" => include_bytes!("../../../../tests/fixtures/engine_logs/full_ram_iq3_xxs.log"),
-            "low_ram_iq3_s.log" => include_bytes!("../../../../tests/fixtures/engine_logs/low_ram_iq3_s.log"),
-            "low_ram_iq3_xxs.log" => include_bytes!("../../../../tests/fixtures/engine_logs/low_ram_iq3_xxs.log"),
+            "full_ram_iq3_s.log" => include_bytes!("../../../fixtures/engine_logs/full_ram_iq3_s.log"),
+            "full_ram_iq3_xxs.log" => include_bytes!("../../../fixtures/engine_logs/full_ram_iq3_xxs.log"),
+            "low_ram_iq3_s.log" => include_bytes!("../../../fixtures/engine_logs/low_ram_iq3_s.log"),
+            "low_ram_iq3_xxs.log" => include_bytes!("../../../fixtures/engine_logs/low_ram_iq3_xxs.log"),
             // trimmed from the owner's logs (paths stripped): the PLE residency quirk, q4 and its 512K twin
-            "ple_q4.log" => include_bytes!("../../../../tests/fixtures/engine_logs/ple_q4.log"),
-            "ple_q4_512k.log" => include_bytes!("../../../../tests/fixtures/engine_logs/ple_q4_512k.log"),
+            "ple_q4.log" => include_bytes!("../../../fixtures/engine_logs/ple_q4.log"),
+            "ple_q4_512k.log" => include_bytes!("../../../fixtures/engine_logs/ple_q4_512k.log"),
             _ => panic!("no fixture {name}"),
         }
     }

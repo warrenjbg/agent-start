@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// The Python rules' own answers (xtask/strata_rules.py).
 fn recorded() -> Value {
-    serde_json::from_str(include_str!("../../../../../tests/fixtures/fit/strata_rules.json")).unwrap()
+    serde_json::from_str(include_str!("../../../../fixtures/fit/strata_rules.json")).unwrap()
 }
 
 fn num(v: &Value, k: &str) -> f64 {

@@ -2,7 +2,7 @@
 ; The same product as AgentStart.iss (the Python build, built by build.bat): same AppId, folder, Start menu entry,
 ; installer name, agentstart:// protocol and "Start with Windows" value; %APPDATA%\AgentStart (config.json,
 ; state.json, usage.json, logs) is never touched. So it installs over the Python version, and the in-app updater of
-; either version can install it. AppVersion comes from version.iss (tools\sync_version.py, from version.py).
+; either version can install it. AppVersion comes from version.iss (xtask sync-version, from agent-start\Cargo.toml).
 #include "version.iss"
 #define AppName "Agent Start"
 ; The Rust exe is installed under the Python exe's name: the "Start with Windows" command the app wrote

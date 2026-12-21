@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/system", "crates/app"]
+members = ["crates/core", "crates/system", "crates/app", "crates/xtask"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.0"
+version = "2.0.0"
 license = "MIT"
 
 # Small and lean: this app exists to free RAM/VRAM for local models.
