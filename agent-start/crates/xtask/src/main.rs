@@ -44,7 +44,31 @@ const PROTECTED: &[(&str, &str)] = &[
         "agent-start/crates/app/src/engine_ctl/crash.rs",
         "decides whether the engine is started again after it stopped by itself",
     ),
+    (
+        "agent-start/crates/app/src/engine_ctl/config.rs",
+        "loads, resets, writes and reloads config.json and state.json for engine_ctl",
+    ),
+    (
+        "agent-start/crates/app/src/engine_ctl/reopen.rs",
+        "drives the close-apps sweep, off-state preview and reopening closed apps",
+    ),
+    (
+        "agent-start/crates/app/src/engine_ctl/watch.rs",
+        "handles game, memory and idle watchers, toast actions and Hermes alias updates",
+    ),
+    (
+        "agent-start/crates/app/src/engine_ctl/workers.rs",
+        "defines the Pc and Supervisor seams, polling workers, GPU-fit probe and usage flush",
+    ),
     ("agent-start/crates/*/launcher_bat.rs", "reads a launcher file the user picked; it must be parsed, never run"),
+    (
+        "agent-start/crates/core/src/launcher_bat/lex.rs",
+        "lexes, expands variables and tokenizes a launcher file without running it",
+    ),
+    (
+        "agent-start/crates/core/src/launcher_bat/validate.rs",
+        "vets launcher paths, loopback hosts, file limits and config glue",
+    ),
     ("agent-start/crates/*/mem_watch.rs", "acts by itself when memory runs low"),
     ("agent-start/crates/*/game_watch.rs", "acts by itself when a game starts or closes"),
     ("agent-start/crates/*/idle_watch.rs", "turns the engine off by itself"),

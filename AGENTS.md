@@ -61,7 +61,13 @@ same.
 | `agent-start/crates/app/src/engine_ctl.rs` | carries out turn on, turn off, switch, reopen and exit |
 | `agent-start/crates/app/src/engine_ctl/flow.rs` | decides when a stop or switch may go ahead while the engine is busy |
 | `agent-start/crates/app/src/engine_ctl/crash.rs` | decides whether the engine is started again after it stopped by itself |
+| `agent-start/crates/app/src/engine_ctl/config.rs` | loads, resets, writes and reloads config.json and state.json for engine_ctl |
+| `agent-start/crates/app/src/engine_ctl/reopen.rs` | drives the close-apps sweep, off-state preview and reopening closed apps |
+| `agent-start/crates/app/src/engine_ctl/watch.rs` | handles game, memory and idle watchers, toast actions and Hermes alias updates |
+| `agent-start/crates/app/src/engine_ctl/workers.rs` | defines the Pc and Supervisor seams, polling workers, GPU-fit probe and usage flush |
 | `agent-start/crates/*/launcher_bat.rs` | reads a launcher file the user picked; it must be parsed, never run |
+| `agent-start/crates/core/src/launcher_bat/lex.rs` | lexes, expands variables and tokenizes a launcher file without running it |
+| `agent-start/crates/core/src/launcher_bat/validate.rs` | vets launcher paths, loopback hosts, file limits and config glue |
 | `agent-start/crates/*/mem_watch.rs` | acts by itself when memory runs low |
 | `agent-start/crates/*/game_watch.rs` | acts by itself when a game starts or closes |
 | `agent-start/crates/*/idle_watch.rs` | turns the engine off by itself |
@@ -107,9 +113,10 @@ One Cargo workspace, four crates. Pick the crate by what the code does.
   app and the tests use, so a test hands in a fake and nothing real happens. Almost all `unsafe` code lives here
   (Windows calls); keep it there and keep each `unsafe` block small with a comment that says why it is sound.
 - **app** (`crates\app` and `ui\*.slint`): the window, the tray and the controllers that connect them.
-  `main.rs` builds the window and wires it; `engine_ctl.rs` (with `engine_ctl\`) is the on/off state machine;
-  `models_ctl.rs`, `picker_ctl.rs`, `settings_ctl.rs`, `update_ctl.rs` each own one window or flow; `shots.rs` draws
-  the windows offscreen for review. `ui\theme.slint` holds the design tokens (`docs\design.md`).
+  `main.rs` starts the app and hands off to sibling `*_ui.rs` modules (`window_ui`, `overview_ui`, `tray_ui`,
+  `models_ui`, `picker_ui`, `settings_ui`, `history_ui`); `engine_ctl.rs` (with `engine_ctl\`) is the on/off state
+  machine; `models_ctl\`, `picker_ctl\`, `settings_ctl.rs`, `update_ctl.rs` each own one window or flow; `shots.rs`
+  draws the windows offscreen for review. `ui\theme.slint` holds the design tokens (`docs\design.md`).
 - **xtask** (`crates\xtask`): repo maintenance and release tooling (`check-release-keys`, `sync-version`,
   `sign-release`, `protected-changes`).
 
