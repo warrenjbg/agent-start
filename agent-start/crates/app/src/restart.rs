@@ -120,6 +120,7 @@ impl Restart {
     }
 
     /// It ended well: nothing to read once something else is changed.
+    #[cfg(test)]
     pub fn done(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.over && r.line.tone == 0)
     }
@@ -129,6 +130,18 @@ impl Restart {
         if !self.active() {
             self.run = None;
         }
+    }
+
+    /// Another model was picked (tray or model switcher): this restart is no longer what is under way.
+    pub fn switched_to(&mut self, label: &str) {
+        if self.run.as_ref().is_some_and(|r| !same_model(label, Some(&r.label))) {
+            self.run = None;
+        }
+    }
+
+    /// Another engine was picked: drop any restart in progress or finished.
+    pub fn forget(&mut self) {
+        self.run = None;
     }
 
     fn is_mine(&self, act: Option<&StopAct>) -> bool {
@@ -146,6 +159,14 @@ impl Restart {
 
     pub fn follow(&mut self, ctl: &mut EngineCtl) {
         if !self.active() {
+            return;
+        }
+        // another model queued while preparing replaces this start: no longer our restart
+        if ctl.ui == Ui::Preparing
+            && let Some((_, l)) = &ctl.queued_switch
+            && self.run.as_ref().is_some_and(|r| !same_model(l, Some(&r.label)))
+        {
+            self.run = None;
             return;
         }
         let load = ctl.load_view().map(|l| (l.label, l.frac));
@@ -181,6 +202,7 @@ impl Restart {
                 (Line { answers: ["When it's done", "Restart now", "Not now"], ..Line::new(text, 0) }, false)
             }
             Ui::Serving if s.waits => {
+                r.stopping = false; // a waiting stop the engine refused as busy
                 let text = format!("{}.", waits_text(s.agent));
                 (Line { answers: ["", "Restart now", "Cancel"], ..Line::new(text, 0) }, false)
             }
@@ -414,6 +436,25 @@ mod tests {
         assert!(r.active());
         r.see(&serving());
         assert!(r.line().is_none(), "kept running");
+        // a waiting stop tried, refused as busy, then cancelled: still not an error
+        let mut r = begun(old);
+        r.see(&Seen { waits: true, ..serving() });
+        r.see(&seen(Ui::Stopping));
+        r.see(&Seen { waits: true, ..serving() });
+        r.see(&serving());
+        assert!(r.line().is_none(), "cancelled after a busy retry: no false error");
+    }
+
+    #[test]
+    fn switching_to_another_model_drops_the_restart() {
+        let mut r = begun(Some(Instant::now()));
+        r.switched_to("Qwen4 · 256K");
+        assert!(r.active(), "same model keeps the restart");
+        r.switched_to("Gemma · 128K");
+        assert!(r.line().is_none(), "another model drops it");
+        let mut r = begun(Some(Instant::now()));
+        r.forget();
+        assert!(r.line().is_none());
     }
 
     #[test]

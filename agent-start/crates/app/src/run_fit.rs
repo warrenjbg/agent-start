@@ -136,10 +136,31 @@ fn log_of(logs: &[(PathBuf, f64)], starts: &[f64]) -> Option<PathBuf> {
 }
 
 fn head(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut raw = Vec::new();
-    std::fs::File::open(path).ok()?.take(LOG_MAX).read_to_end(&mut raw).ok()?;
-    Some(String::from_utf8_lossy(&raw).into_owned())
+    head_max(path, LOG_MAX)
+}
+
+/// Read up to `max` bytes of a Basalt log; when it grew past that, read the start (its load) and the end (later
+/// replies, or an unload) so neither is cut off.
+fn head_max(path: &Path, max: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len <= max {
+        let mut raw = Vec::new();
+        f.read_to_end(&mut raw).ok()?;
+        return Some(String::from_utf8_lossy(&raw).into_owned());
+    }
+    let half = max / 2;
+    let mut first = Vec::new();
+    f.by_ref().take(half).read_to_end(&mut first).ok()?;
+    f.seek(SeekFrom::Start(len - half)).ok()?;
+    let mut tail = Vec::new();
+    f.read_to_end(&mut tail).ok()?;
+    let mut out = String::from_utf8_lossy(&first).into_owned();
+    out.push('\n');
+    let tail = String::from_utf8_lossy(&tail);
+    out.push_str(tail.split_once('\n').map_or(&*tail, |(_, rest)| rest));
+    Some(out)
 }
 
 /// Strata's engine log keeps every run: the latest one is the one that serves.
@@ -199,5 +220,20 @@ mod tests {
     fn llama_cpp_is_not_guessed_at() {
         let ask = Ask { engine: "llama_cpp".into(), cfg: serde_json::json!({}), pids: vec![] };
         assert!(read(&ask).unwrap_err().starts_with("llama.cpp"));
+    }
+
+    #[test]
+    fn a_long_basalt_log_keeps_both_its_load_and_its_end() {
+        let dir = std::env::temp_dir().join(format!("agentstart-runfit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("basalt.log");
+        let start = include_str!("../../../../tests/fixtures/fit/basalt_start_nano_replies.log");
+        let pad = "[server] filler line\n".repeat(400);
+        let unloaded = "[server] model unloaded, the next request loads it\n";
+        std::fs::write(&path, format!("{start}{pad}{unloaded}")).unwrap();
+        let text = head_max(&path, 2048).unwrap();
+        assert!(text.contains("[server] loaded ") && text.contains("model unloaded"));
+        assert!(basalt_log::loaded(&text, r"D:\m\Mistral-5-Nano-Preview-MXFP4.basalt").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1045,6 +1045,9 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
     ui.set_sweep_live("Enough RAM for full speed".into());
     ui.set_sweep_live_warn(false);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-sweep-enough-{t}.bmp")));
+    if !light {
+        overview_sweep_wait(win, &ui);
+    }
     ui.set_sweep_open(false);
     // serving with the card nearly full: the warning line, the amber bar, and an update question
     serving(&ui);
@@ -1086,6 +1089,56 @@ fn overview(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool)
               "Exit, keep Strata on", "Cancel"], false);
     shoot(win, &ui, 330, 900, &dir.join(format!("overview-exit-{t}.bmp")));
     ask(&ui, ["", "", "", "", "", ""], false);
+}
+
+/// Overview's close-apps answers wait 0.4 s; Cancel and the ticks act at once.
+fn overview_sweep_wait(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let log = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let l = log.clone();
+    ui.on_sweep_go(move || l.borrow_mut().push("go".into()));
+    let l = log.clone();
+    ui.on_sweep_skip(move || l.borrow_mut().push("skip".into()));
+    let l = log.clone();
+    ui.on_sweep_cancel(move || l.borrow_mut().push("cancel".into()));
+    let l = log.clone();
+    ui.on_sweep_toggle(move |i| l.borrow_mut().push(format!("app {i}")));
+    let settle = || (0..4).for_each(|_| slint::platform::update_timers_and_animations());
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        settle();
+        win.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        settle();
+    };
+    ui.set_sweep_open(false);
+    win.set_size(slint::PhysicalSize::new(330, 900));
+    ui.show().unwrap();
+    let mut buf = vec![Rgb565Pixel(0); 330 * 900];
+    let flush = |buf: &mut [Rgb565Pixel]| {
+        settle();
+        win.request_redraw();
+        win.draw_if_needed(|r| { r.render(buf, 330); });
+    };
+    flush(&mut buf);
+    // open fresh so the 0.4 s wait starts now (no slow debug frame in between)
+    ui.set_sweep_open(true);
+    settle();
+    // too soon: Close & start and Start without closing ignore clicks; ticks and Cancel act at once
+    click(165.0, 128.0);
+    click(95.0, 172.0);
+    click(100.0, 255.0);
+    click(235.0, 172.0);
+    assert_eq!(*log.borrow(), ["app 0", "cancel"], "too soon: {:?}", *log.borrow());
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    settle();
+    click(165.0, 128.0);
+    click(95.0, 172.0);
+    assert_eq!(*log.borrow(), ["app 0", "cancel", "go", "skip"], "after 0.4 s: {:?}", *log.borrow());
+    win.dispatch_event(WindowEvent::PointerExited);
+    settle();
+    ui.hide().unwrap();
 }
 
 /// A question in place: title, activity line, note, and the three answers.

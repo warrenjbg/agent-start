@@ -518,7 +518,11 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
                              started.", ctl.borrow().name);
             return c.borrow_mut().ask_switch(id, q);
         }
-        ctl.borrow_mut().switch_engine_model(write, name, &label)
+        let res = ctl.borrow_mut().switch_engine_model(write, name, &label);
+        if res.is_ok() {
+            restart.borrow_mut().forget();
+        }
+        res
     };
     // a picked context goes once the list says it is in place: the switch may still be asked about, and kept off
     if let Err(e) = res {
@@ -711,9 +715,9 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
     }
     {
         let r = restart.borrow();
-        // "Restarted" is old news once something else is changed
+        // a finished restart ("Restarted" or "Didn't restart") is old news once something else is changed
         let changed = w.get_rows().iter().any(|r| r.current && !r.apply.is_empty());
-        let line = r.line().filter(|_| !(r.done() && changed));
+        let line = r.line().filter(|_| !(!r.active() && changed));
         w.set_restart(line.map(restart_view).unwrap_or_default());
         w.set_restart_asks(line.is_some_and(restart::Line::asks));
         let [later, now, not] = line.map_or([""; 3], |l| l.answers);
@@ -899,7 +903,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
                 ui.invoke_sweep_toggle(i);
             }
         });
-        let ww = ui.as_weak();
+        let (ww, rd) = (ui.as_weak(), redraw.clone());
         w.on_apps_answer(move |i| {
             let Some(ui) = ww.upgrade() else { return };
             match i {
@@ -907,6 +911,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
                 1 => ui.invoke_sweep_skip(),
                 _ => ui.invoke_sweep_cancel(),
             }
+            rd();
         });
     }
     {
@@ -984,11 +989,15 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
             let shown = ww.upgrade().is_some_and(|ui| ui.window().is_visible()) && !cc.borrow().closed();
             if shown {
                 let ctl = ctl.borrow();
-                let serves = (ctl.ui == Ui::Serving).then_some(ctl.ready_at);
+                let pids = ctl.tree_pids.lock().map(|p| p.clone()).unwrap_or_default();
+                let engine = agent_start_core::engines::backend_of(ctl.cfg());
+                // Basalt ties its start log to its processes' start time: wait for the status worker's first pids
+                let serves = (ctl.ui == Ui::Serving && (engine != "basalt" || !pids.is_empty()))
+                    .then_some(ctl.ready_at);
                 changed |= run.borrow_mut().follow(serves, || run_fit::Ask {
-                    engine: agent_start_core::engines::backend_of(ctl.cfg()).to_string(),
+                    engine: engine.to_string(),
                     cfg: ctl.cfg().clone(),
-                    pids: ctl.tree_pids.lock().map(|p| p.clone()).unwrap_or_default(),
+                    pids,
                 });
             }
             if changed {
@@ -1108,13 +1117,14 @@ fn picker_busy(ctl: &EngineCtl) -> String {
 }
 
 /// Use this model: the chosen row's change through engine_ctl (off: saved; serving: the safe stop first).
-fn apply_pick(cc: &Rc<RefCell<picker_ctl::PickerCtl>>, ctl: &Rc<RefCell<EngineCtl>>, ww: &slint::Weak<AppWindow>,
-              rd: &dyn Fn()) {
+fn apply_pick(cc: &Rc<RefCell<picker_ctl::PickerCtl>>, ctl: &Rc<RefCell<EngineCtl>>,
+              restart: &Rc<RefCell<restart::Restart>>, ww: &slint::Weak<AppWindow>, rd: &dyn Fn()) {
     let pick = cc.borrow().write();
     let Some((write, label)) = pick else { return };
-    let res = ctl.borrow_mut().apply_config(write, label);
+    let res = ctl.borrow_mut().apply_config(write, label.clone());
     match res {
         Ok(()) => {
+            restart.borrow_mut().switched_to(&label);
             if let Some(ui) = ww.upgrade() {
                 ui.set_picker_open(false);
             }
@@ -1128,7 +1138,8 @@ fn apply_pick(cc: &Rc<RefCell<picker_ctl::PickerCtl>>, ctl: &Rc<RefCell<EngineCt
 
 /// "Model…": the engine and the model it starts. The list is read again at every open (launchers are parsed, never
 /// run); a choice is written to config.json by engine_ctl, which then reloads.
-fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) {
+fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>,
+               restart: &Rc<RefCell<restart::Restart>>) {
     let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
     let fresh = picker_ctl::PickerCtl::load(&cfg_path);
     if let Some((c, _)) = slot.borrow().as_ref() {
@@ -1187,7 +1198,7 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
     let timer = Timer::default();
     {
         let (cc, rd) = (c.clone(), redraw.clone());
-        let (ctl, ww) = (ctl.clone(), ui.as_weak());
+        let (ctl, ww, restart) = (ctl.clone(), ui.as_weak(), restart.clone());
         let mut fit_gen = ctl.borrow().fits.generation();
         let mut busy_was = picker_busy(&ctl.borrow());
         timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
@@ -1203,7 +1214,7 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
             // a found launcher passed its second check: used now, if the engine is still off
             if cc.borrow_mut().take_ready_apply() {
                 if ctl.borrow().is_idle() {
-                    apply_pick(&cc, &ctl, &ww, &rd);
+                    apply_pick(&cc, &ctl, &restart, &ww, &rd);
                 } else {
                     cc.borrow_mut().message = "Turn Strata off first: a launcher found on this PC is set up only \
                                                while it is off".into();
@@ -1213,7 +1224,8 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
         });
     }
     {
-        let (cc, rd, ctl, path) = (c.clone(), redraw.clone(), ctl.clone(), cfg_path.clone());
+        let (cc, rd, ctl, path, restart) =
+            (c.clone(), redraw.clone(), ctl.clone(), cfg_path.clone(), restart.clone());
         w.on_pick_engine(move |i| {
             let Some((id, name)) = picker_ctl::ENGINES.get(i.max(0) as usize) else { return };
             if ctl.borrow().ui == Ui::Serving {
@@ -1227,7 +1239,10 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
             let write = cc.borrow().engine_write(id);
             if let Some(write) = write {
                 match ctl.borrow_mut().switch_engine(write, name) {
-                    Ok(()) => *cc.borrow_mut() = picker_ctl::PickerCtl::load(&path),
+                    Ok(()) => {
+                        restart.borrow_mut().forget();
+                        *cc.borrow_mut() = picker_ctl::PickerCtl::load(&path);
+                    }
                     Err(e) => cc.borrow_mut().message = e,
                 }
             }
@@ -1245,7 +1260,7 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
         });
     }
     {
-        let (cc, rd, ctl, ww) = (c.clone(), redraw.clone(), ctl.clone(), ui.as_weak());
+        let (cc, rd, ctl, ww, restart) = (c.clone(), redraw.clone(), ctl.clone(), ui.as_weak(), restart.clone());
         w.on_apply(move || {
             let ask = cc.borrow().engine_ask.and_then(|i| picker_ctl::ENGINES.get(i));
             if let Some((id, name)) = ask {
@@ -1254,6 +1269,7 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
                 if let Some(write) = write {
                     match ctl.borrow_mut().switch_engine(write, name) {
                         Ok(()) => {
+                            restart.borrow_mut().forget();
                             if let Some(ui) = ww.upgrade() {
                                 ui.set_picker_open(false);
                             }
@@ -1273,7 +1289,7 @@ fn open_picker(ui: &AppWindow, slot: &PickerSlot, ctl: &Rc<RefCell<EngineCtl>>) 
                 rd();
                 return;
             }
-            apply_pick(&cc, &ctl, &ww, &rd);
+            apply_pick(&cc, &ctl, &restart, &ww, &rd);
         });
     }
     {
@@ -2198,15 +2214,17 @@ fn show_ask(ui: &AppWindow, ask: Option<Ask>) {
 
 /// A model picked in the tray's "Switch model": checked against the list as it is now, then the picker's switch
 /// path (off: saved; serving: a safe stop, then the new model starts). A refusal goes to the window's note.
-fn tray_model_pick(ctl: &Rc<RefCell<EngineCtl>>, now: &tray_models::TrayModels, key: &str) {
+fn tray_model_pick(ctl: &Rc<RefCell<EngineCtl>>, restart: &Rc<RefCell<restart::Restart>>,
+                   now: &tray_models::TrayModels, key: &str) {
     if now.pick(Some(key)).is_err() {
         return; // greyed, current or no longer offered: ignored, as tray.py does
     }
     let cfg_path = agent_start_system::engine_sys::data_dir().join("config.json");
     let Some((write, label)) = picker_ctl::tray_write(&cfg_path, key) else { return };
     let mut c = ctl.borrow_mut();
-    if let Err(e) = c.apply_config(write, label) {
-        c.note = Some(e);
+    match c.apply_config(write, label.clone()) {
+        Ok(()) => restart.borrow_mut().switched_to(&label),
+        Err(e) => c.note = Some(e),
     }
 }
 
@@ -2441,13 +2459,13 @@ fn main() -> Result<(), slint::PlatformError> {
     // Turn on / off; with no engine set up, the button (and the tray's Turn on) opens the model picker instead
     // (main.turn_on: "Choose launcher" / "Choose model"), whose search offers what it finds on this PC
     let toggle = {
-        let (ctl, weak, picker) = (ctl.clone(), ui.as_weak(), picker.clone());
+        let (ctl, weak, picker, restart) = (ctl.clone(), ui.as_weak(), picker.clone(), restart.clone());
         move || {
             if ctl.borrow().setup_action().is_some() {
                 if let Some(ui) = weak.upgrade() {
                     let _ = ui.show();
                     ui.invoke_navigate(0);
-                    open_picker(&ui, &picker, &ctl);
+                    open_picker(&ui, &picker, &ctl, &restart);
                 }
                 return;
             }
@@ -2482,22 +2500,43 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
+    let drop_sweep = |ui: &AppWindow, ctl: &RefCell<EngineCtl>| {
+        if ctl.borrow().sweep.is_none() {
+            ui.set_sweep_open(false);
+            if ui.global::<ModelsData>().get_apps().row_count() > 0 {
+                ui.global::<ModelsData>().set_apps(ModelRc::default());
+            }
+        }
+    };
     ui.on_sweep_go({
         let (ctl, weak) = (ctl.clone(), ui.as_weak());
         move || {
             if let Some(ui) = weak.upgrade() {
                 ctl.borrow_mut().reopen_after = ui.get_reopen_after();
+                ctl.borrow_mut().sweep_go();
+                drop_sweep(&ui, &ctl);
+            } else {
+                ctl.borrow_mut().sweep_go();
             }
-            ctl.borrow_mut().sweep_go();
         }
     });
     ui.on_sweep_skip({
-        let ctl = ctl.clone();
-        move || ctl.borrow_mut().sweep_skip()
+        let (ctl, weak) = (ctl.clone(), ui.as_weak());
+        move || {
+            ctl.borrow_mut().sweep_skip();
+            if let Some(ui) = weak.upgrade() {
+                drop_sweep(&ui, &ctl);
+            }
+        }
     });
     ui.on_sweep_cancel({
-        let ctl = ctl.clone();
-        move || ctl.borrow_mut().sweep_cancel()
+        let (ctl, weak) = (ctl.clone(), ui.as_weak());
+        move || {
+            ctl.borrow_mut().sweep_cancel();
+            if let Some(ui) = weak.upgrade() {
+                drop_sweep(&ui, &ctl);
+            }
+        }
     });
     ui.on_toggle_engine({
         let toggle = toggle.clone();
@@ -2629,10 +2668,10 @@ fn main() -> Result<(), slint::PlatformError> {
         move |to| navigate(to)
     });
     ui.on_open_picker({
-        let (weak, picker, ctl) = (ui.as_weak(), picker.clone(), ctl.clone());
+        let (weak, picker, ctl, restart) = (ui.as_weak(), picker.clone(), ctl.clone(), restart.clone());
         move || {
             if let Some(ui) = weak.upgrade() {
-                open_picker(&ui, &picker, &ctl);
+                open_picker(&ui, &picker, &ctl, &restart);
                 keep_on_screen_soon();
             }
         }
@@ -2647,7 +2686,7 @@ fn main() -> Result<(), slint::PlatformError> {
         navigate(1); // review: Models without a click
     }
     if flag("--open-picker") {
-        open_picker(&ui, &picker, &ctl); // review: the picker without a click
+        open_picker(&ui, &picker, &ctl, &restart); // review: the picker without a click
     }
 
     // the model submenu's rows: menu id -> model key, and what the submenu shows now
@@ -2660,7 +2699,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let (open_id, toggle_id, quit_id) = (open_item.id().clone(), toggle_item.id().clone(), quit_item.id().clone());
         let toggle = toggle.clone();
-        let (tray_pick, tray_state, ctl_t) = (tray_pick.clone(), tray_state.clone(), ctl.clone());
+        let (tray_pick, tray_state, ctl_t, restart_t) =
+            (tray_pick.clone(), tray_state.clone(), ctl.clone(), restart.clone());
         let (tray_r, tray_on_r) = (tray.clone(), tray_on.clone());
         let mut readd = Readd::default();
         if tray_on.get() {
@@ -2713,7 +2753,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(ui) = weak.upgrade() {
                         let _ = ui.show();
                     }
-                    tray_model_pick(&ctl_t, &tray_state.borrow(), &key);
+                    tray_model_pick(&ctl_t, &restart_t, &tray_state.borrow(), &key);
                 }
             }
             while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
@@ -2822,7 +2862,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if std::mem::take(&mut c.quit_req) {
                 let _ = slint::quit_event_loop(); // Exit: the engine is off, or the user chose to leave it running
             }
+            let mut show_overview = false;
             if std::mem::take(&mut c.show_window_req) {
+                show_overview = c.exit_ask && ui.get_view() != 0;
                 ui.window().set_minimized(false); // a second start finds the window minimised: it comes back
                 let _ = ui.show(); // the controller asked for the window (an old toast's button, a question)
                 agent_start_system::singleton::bring_forward("Agent Start");
@@ -3219,6 +3261,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let (bars, value) = first_token_bars(&c.metrics.first_token_series());
             ui.set_first_token(ModelRc::new(VecModel::from(bars)));
             ui.set_first_token_value(value.into());
+            drop(c);
+            if show_overview {
+                ui.invoke_navigate(0); // exit question lives on Overview
+            }
         }
     };
     tick();
