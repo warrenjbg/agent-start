@@ -1106,6 +1106,12 @@ impl ModelsCtl {
     pub fn check_fit(&mut self, cfg: &PyValue, id: &str, engine_on: bool,
                      vram: Arc<std::sync::Mutex<Option<(Instant, f64, f64)>>>) {
         let Some(key) = self.fit_key(id).filter(|_| !engine_on && !self.fit.busy()) else { return };
+        if self.shelf().is_some_and(|(rows, _)| rows.iter().any(|r| r.id == id && r.missing)) {
+            // it cannot start: neither its settings nor its past runs say anything
+            self.fit.start(key, Box::new(|_: &AtomicBool| Err("The model's files are missing".to_string())));
+            self.dirty.set(true);
+            return;
+        }
         let engine = self.engine();
         let (ctx, vision) = (self.ctx_picks.get(id).copied(), self.vision_picks.get(id).copied());
         // the settings this row would start with, as a copy: nothing is saved
@@ -1367,6 +1373,28 @@ mod tests {
         assert_eq!(agent_start_core::basalt_launch::context_of(&args), Some(131072));
         m.settle_picks("basalt", &test_basalt::shelf(&written));
         assert!(m.ctx_picks().is_empty(), "the list says the pick is in place");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn check_fit_on_a_row_without_its_files_says_so() {
+        let tmp = std::env::temp_dir().join(format!("agentstart-fit-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut m = ModelsCtl::new("", "", &tmp);
+        // in use, too: its past runs must not answer for files that are gone
+        let row = ShelfRow { id: "a".into(), name: "a".into(), detail: String::new(), hint: String::new(),
+                             current: true, size_of: None, missing: true, left: false, drive: String::new(),
+                             folded: Vec::new(), note: String::new(), ctx: Vec::new(), ctx_now: None,
+                             vision_possible: false, vision_on: false, projector: String::new(), sampling: None };
+        m.shelves.insert("strata", (vec![row], true));
+        m.check_fit(&PyValue::Dict(vec![]), "a", false, Arc::new(std::sync::Mutex::new(None)));
+        let t0 = Instant::now();
+        while m.fit.busy() && t0.elapsed().as_secs() < 5 {
+            m.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let why = fit_ctl::State::Failed("The model's files are missing".into());
+        assert_eq!(m.fit.shown().map(|(_, s)| s), Some(&why));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
