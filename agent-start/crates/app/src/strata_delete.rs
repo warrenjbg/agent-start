@@ -84,6 +84,11 @@ impl StrataDelete {
         if let Phase::Asking(p) = &self.phase { Some((p.id.clone(), rules::question(p))) } else { None }
     }
 
+    /// The question is about a launcher itself: its model files are gone.
+    pub fn removes(&self) -> bool {
+        matches!(&self.phase, Phase::Asking(p) if !p.own.is_empty())
+    }
+
     pub fn message(&self) -> (&str, i32) {
         (&self.message.0, self.message.1)
     }
@@ -188,7 +193,8 @@ pub(crate) mod tests {
             }
             let file = ModelFile { path: format!(r"D:\m\{id}.gguf"), name: format!("{id}.gguf"), size: 1 << 30,
                                    mtime_ns: 1 };
-            Ok(Plan { id: id.into(), launcher: id.into(), files: vec![file], linked: vec![false], also: vec![] })
+            Ok(Plan { id: id.into(), launcher: id.into(), files: vec![file], own: vec![], linked: vec![false],
+                      also: vec![] })
         }
         fn run(&self, asked: &Plan) -> Outcome {
             self.ran.lock().unwrap().push(asked.id.clone());

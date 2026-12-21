@@ -32,7 +32,7 @@ pub mod nemochonk;
 pub mod qwen4;
 
 use crate::engine_log;
-use crate::fit_answer::{Amount, Answer, Day, GIB, Source, Verdict, middle};
+use crate::fit_answer::{Amount, Answer, Day, GIB, Loaded, Source, Speed, Verdict, middle, speed_like, usual_speed};
 use crate::fit_badge::{self, Fit, GUARD_FLOOR_GIB, StrataNeeds};
 use crate::ncx_log::{self, NcxRun, flag_value};
 use crate::ntpath;
@@ -386,19 +386,12 @@ fn learned(s: &Setup, f: &Facts, pc: &Pc) -> Option<Answer> {
 
 fn learned_answer(n: &StrataNeeds, runs: &[&str], pc: &Pc, exact: bool) -> Answer {
     let avail = pc.ram_free;
-    let mut notes = Vec::new();
     let need = n.need_gib(n.locks_table(avail));
     let (verdict, need) = match fit_badge::strata_fit(Some(n), avail, None) {
         Fit::Fits => (Verdict::Ram, need),
-        Fit::Maybe => {
-            notes.push("It is close: part may be read from the SSD".to_string());
-            (Verdict::Ram, need)
-        }
-        Fit::Short(gib) => (Verdict::Short(gib), avail + gib),
-        Fit::Ssd => {
-            notes.extend(n.mmap_by_config.then(|| "The launcher is set to read from the SSD".to_string()));
-            (Verdict::Ssd, need)
-        }
+        Fit::Maybe => (Verdict::Maybe, need),
+        Fit::Short(gib) => (Verdict::Short(gib).at(speed_like(&low_ram_speeds(runs), gib)), avail + gib),
+        Fit::Ssd => (Verdict::SsdSet, need),
         Fit::Unknown => return Answer::unknown(NOT_KNOWN),
     };
     let on = runs.last().and_then(|b| engine_log::parse(b).started)
@@ -411,7 +404,52 @@ fn learned_answer(n: &StrataNeeds, runs: &[&str], pc: &Pc, exact: bool) -> Answe
         ram: about(need, avail),
         largest: None,
         source: if exact { Source::Measured { runs: count, on } } else { Source::Adjusted { runs: count, on } },
-        notes,
+        notes: Vec::new(),
+    }
+}
+
+/// "... 1278 generated in 20631 ms (61.9 tok/s) ...": (1278, 61.9).
+fn reply(line: &str) -> Option<(u64, f64)> {
+    let (before, after) = line.strip_prefix("strata serve: prompt ")?.split_once(" generated in ")?;
+    let tokens = before.rsplit(' ').next()?.parse().ok()?;
+    let tps = after.split_once(" ms (")?.1.split_once(" tok/s)")?.0.parse::<f64>().ok()?;
+    (tps.is_finite() && tps > 0.0).then_some((tokens, tps))
+}
+
+fn speed_of(block: &str) -> Option<f64> {
+    usual_speed(&block.lines().filter_map(reply).collect::<Vec<_>>())
+}
+
+/// The speeds of the runs that were short of RAM (`runs`: the oldest first), the latest first.
+fn low_ram_speeds(runs: &[&str]) -> Vec<Speed> {
+    let of = |b: &&str| {
+        let load = engine_log::parse(b);
+        let missing = load.short_gib.filter(|_| load.mode == engine_log::Mode::LowRam)?;
+        let on = load.started.map(|d| Day { year: d.year, month: d.month, day: d.day });
+        Some(Speed { tps: speed_of(b)?, missing, on })
+    };
+    runs.iter().rev().filter_map(of).collect()
+}
+
+/// Where the model of the engine log's latest run went. None: it is not up yet, or the log does not say.
+pub fn loaded(log: &str, model_bytes: Option<u64>) -> Option<Loaded> {
+    let (run, _) = engine_log::last_run(log)?;
+    let tps = speed_of(run);
+    if let Some(r) = ncx_log::finished(run).first() {
+        // the RAM it pinned is all the experts, or it does not say how many of them are elsewhere
+        let experts = nemochonk::experts_gib(model_bytes?);
+        let pinned = r.pinned.filter(|p| *p + 0.05 >= experts)?;
+        return Some(Loaded { vram: Some(r.vram_used), ram: Some(pinned), tps, ..Loaded::default() });
+    }
+    if !came_up(run) {
+        return None;
+    }
+    let l = engine_log::parse(run);
+    match l.mode {
+        engine_log::Mode::FullRam => Some(Loaded { ram: Some(l.arena_gib?), tps, ..Loaded::default() }),
+        engine_log::Mode::LowRam => Some(Loaded { short: Some(l.short_gib?), tps, ..Loaded::default() }),
+        engine_log::Mode::MmapByConfig => Some(Loaded { set: true, tps, ..Loaded::default() }),
+        _ => None,
     }
 }
 
@@ -435,11 +473,12 @@ fn estimate(s: &Setup, f: &Facts, pc: &Pc) -> Option<Answer> {
         source,
         notes: vec![format!("The card needs {:.1} GB more free to start", short.max(0.1))],
     };
+    // short of RAM these engines read their experts from the file: how much is missing is known, not how much is read
     let in_ram = |need: f64, vram: Amount, all_on_card: bool, source: Source| Answer {
         verdict: match need <= pc.ram_free {
             true if all_on_card => Verdict::Vram,
             true => Verdict::Ram,
-            false => Verdict::Ssd,
+            false => Verdict::Short(need - pc.ram_free),
         },
         vram,
         ram: about(need, pc.ram_free),

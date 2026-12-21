@@ -5,7 +5,9 @@
 //! the one place that removes such a file (AGENTS.md rule 5). It removes for good (no Recycle Bin) and only after
 //! every check below passed, immediately before its one call that removes it:
 //!
-//!   1. the name ends in .gguf (any case); for a Basalt pack ([`delete_pack`]) in .basalt        else NotGguf / NotPack
+//!   1. the name ends in .gguf (any case); for a Basalt pack ([`delete_pack`]) in .basalt; for a Strata launcher
+//!      whose model files are gone ([`delete_launcher`]) run-*.bat or strata-*.json
+//!      (else NotGguf / NotPack / NotLauncher)
 //!   2. the file's parent folder IS the models folder (realpath + normcase; no subfolder, no '..',
 //!      no other drive)                                                                          else Outside
 //!   3. it is still there                                                                        else Missing
@@ -63,10 +65,12 @@ pub enum Kind {
     /// Basalt packs only (no Python counterpart): not a .basalt file / the pack Basalt is set to start
     NotPack,
     Selected,
+    /// neither a run-*.bat nor a strata-*.json (no Python counterpart either)
+    NotLauncher,
 }
 
 impl Kind {
-    /// model_files.KINDS (NotPack and Selected are the Rust app's own)
+    /// model_files.KINDS (NotPack, Selected and NotLauncher are the Rust app's own)
     pub const ALL: [Kind; 9] = [
         Kind::NotGguf,
         Kind::Outside,
@@ -92,6 +96,7 @@ impl Kind {
             Kind::Failed => "failed",
             Kind::NotPack => "not_pack",
             Kind::Selected => "selected",
+            Kind::NotLauncher => "not_launcher",
         }
     }
 
@@ -122,6 +127,7 @@ impl Kind {
             Kind::NotPack => {
                 format!("{name} is not a .basalt pack from the models folder, so Agent Start did not delete it.")
             }
+            Kind::NotLauncher => format!("{name} is not a Strata launcher's file, so Agent Start did not delete it."),
             Kind::Selected => {
                 format!("{name} is the pack Basalt is set to start; choose another pack first, then delete it.")
             }
@@ -236,6 +242,8 @@ pub enum Family {
     Gguf,
     /// Basalt's one-file packs
     BasaltPack,
+    /// a Strata launcher (run-*.bat) and its run config (strata-*.json)
+    Launcher,
 }
 
 impl Family {
@@ -246,8 +254,17 @@ impl Family {
                 let ext = crate::basalt_launch::PACK_EXT;
                 name.len() > ext.len() && name.to_lowercase().ends_with(ext)
             }
+            Family::Launcher => launcher_stem(name).is_some(),
         }
     }
+}
+
+/// "run-a.bat" and "strata-a.json": "a", in lower case. None: neither.
+pub fn launcher_stem(name: &str) -> Option<String> {
+    let n = name.to_lowercase();
+    let stem = n.strip_prefix("run-").and_then(|s| s.strip_suffix(".bat"))
+        .or_else(|| n.strip_prefix("strata-").and_then(|s| s.strip_suffix(".json")))?;
+    (!stem.is_empty()).then(|| stem.to_string())
 }
 
 fn plain_file(st: &Stat) -> bool {
@@ -535,6 +552,17 @@ pub fn delete_pack(
     delete_family(Family::BasaltPack, file, folder, serving, selected, fs)
 }
 
+/// [`delete`] for a file of a Strata launcher whose model files are gone: the same checks. No engine is asked for by
+/// name here: `strata_delete`, the only caller, lets nothing go while a Strata runs.
+pub fn delete_launcher(file: &ModelFile, folder: &str, fs: &dyn ModelFs) -> Result<u64, ModelFileError> {
+    delete_family(Family::Launcher, file, folder, &BTreeSet::new(), &BTreeSet::new(), fs)
+}
+
+/// Every check of [`delete_launcher`] and nothing else.
+pub fn check_launcher(file: &ModelFile, folder: &str, fs: &dyn ModelFs) -> Result<(), ModelFileError> {
+    check_family(Family::Launcher, file, folder, &BTreeSet::new(), &BTreeSet::new(), fs).map(|_| ())
+}
+
 /// Checks 1 to 6 of the module doc: the file as it is on disk when every one passed.
 fn check_family(
     family: Family,
@@ -549,7 +577,11 @@ fn check_family(
 
     // 1. a .gguf (or .basalt) name, and the name the user saw is the file that would go
     if file.name.contains(':') || !family.has(&file.name) || ntpath::basename(path) != file.name {
-        let kind = if family == Family::Gguf { Kind::NotGguf } else { Kind::NotPack };
+        let kind = match family {
+            Family::Gguf => Kind::NotGguf,
+            Family::BasaltPack => Kind::NotPack,
+            Family::Launcher => Kind::NotLauncher,
+        };
         return Err(refuse(kind, &name, ""));
     }
 

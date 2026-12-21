@@ -74,8 +74,8 @@ and scroll.
 follows the theme, caption colour `bg`, border `border`, caption text `text-2`, rounded corners, no maximise button.
 Applied again when the theme changes.
 
-Motion: 150 ms ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) for hover, press and colour changes; 200 ms for the Models
-strip, the unpinned stats' group opening and view changes (fade only, no sliding); exits faster than entrances. Nothing
+Motion: 150 ms ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) for hover, press and colour changes; 200 ms for a row
+of the Models list opening, the unpinned stats' group opening and view changes (fade only, no sliding); exits faster than entrances. Nothing
 pulses or loops; the status dot never blinks. Honour Windows' "Animation effects" off: no motion, only the state change.
 
 ## Overview
@@ -144,55 +144,92 @@ and Down change it from the keyboard). Every order but Name divides the list und
 list (14 px semibold, "2 models" at the right), never a thin line, which reads as one more row divider: the favourites
 first, then "C: drive", "8-bit", "30 to 60 GB" or "50 to 100 tok/s", the unknown ones last. The speed is the usage
 history's average, only when it is surely this model's; by speed each row says its own. Rows on dividers, no boxes,
-favourites first: the name; the state ("In use", "Selected", or "Last used" for the model of an engine that is not in
-use), the size, and one fact (the precision read from a .gguf's name, or Strata's launcher file). A Strata model's size
-is its pack folder and .gguf files, each once; unreadable: no size. A favourite has a small filled star beside its name
-(state.json `favourite_models`). While the pointer is over a row or it has the keyboard's focus (a ring; Enter uses it,
-O opens its folder, Delete asks, F stars it), a strip unfolds under it (200 ms): "Use" (never for the current model, not
-while the engine starts or stops), "Open folder" (File Explorer with the model's file selected), the star and a red
-delete icon, side by side as one group from the left. The model an engine is set to start has no delete: the strip says
-why and what to do. None has one while a switch is on its way. A delete is asked over the dimmed window ("Are you sure
-you want to delete …?"), naming the file and size, with Keep and a red Delete for good (Escape or a click beside it
-keeps, no key says yes, and the red button waits 0.4 s so a double click on the bin is no answer). A Strata launcher's
-question lists every file with its folder and size, what it frees, and the other launchers that stop working
-(docs/strata_delete_rules.md); with a file gone its row says "Model files missing" and has no Use. Use on another
+favourites first: the name, and a quieter second line with the state ("In use" with a green dot, "Selected", or "Last
+used" for the model of an engine that is not in use), the size and the context. A Strata model's size is its pack folder
+and .gguf files, each once; unreadable: no size. A favourite has a small filled star beside its name (state.json
+`favourite_models`). Strata launchers that differ only in what can be set here (the context, the sampling values) are
+one row; any other difference keeps them apart (a folder named through a link, as `terminal\current`, is the folder it
+leads to). The launcher's file is on the row only when nothing else tells two of them apart; a screen reader always gets
+it.
+
+*A closed row.* Pointing at it highlights it and shows Use at its right (`kind 4`: `surface` with a 1 px border); nothing
+moves. The model in use has a check there, or Restart while a change waits. A click opens the row, and so does the
+keyboard's focus. It stays open until it is clicked again or another one opens: one at a time.
+
+*The open row* is a box (`surface`, 1 px `border`, radius 10; `accent` 2 px while it has the keyboard's focus) 8 px wider
+than the list on each side, unfolding in 200 ms. From the top, never moving:
+- the name (600) and its second line; at the right "…", the star and Use (`accent`), or the check or Restart. A long
+  name is cut to one line; pointed at it shows whole, a click pins it so until the next click or until the row closes;
+- one joined strip, 32 px: Context, Tuning, Pictures, only those the model has. The part that is open is solid `accent`;
+- one full-width 32 px button, Check fit, or what it found in its place.
+
+"…" opens a menu: Open folder and Delete, after a check also Check again and Details. The model an engine is set to
+start has Delete greyed with why. Keys on a row: Enter Use or Restart, O folder, F star, C Context, T Tuning, V Pictures,
+K Check fit, M the menu, Delete.
+
+*Context, Pictures, Tuning.* Without a size set, Context says "Auto" (llama.cpp) or "Default" (Basalt: a fixed size that
+depends on the model). A Basalt pack supports pictures when its section table has a vision part (unknown counts as yes);
+switching to one without it takes pictures off. A llama.cpp model's projector is the one named after it when there is
+one, else the folder's first; Details names it. A pick counts with Use, on the model in use with Restart (Save while
+off); until then the second line says "1M → 512K context", "Pictures off → on" or "Tuning changed". What is picked stays
+when the page is left, until it is in place. Tuning (Strata) unfolds 34 px lines: the name, a reset arrow while a value
+is set, and one joined − value + field. A value nobody set is the model's own default in `muted` (core
+`strata_defaults`); a wrong one has a `danger` outline and its range under it ("0 or more"). Under the lines: what
+grey means, "Reset all", and "Use the launcher's values" while the file has others.
+
+*Check fit* runs on a click only, never while an engine is on (the button is disabled and says so), with the settings the
+row would start with. While it runs the same button is Cancel with "Checking… up to a minute" under it, then "Stopping…";
+a failed one is Try again under "Couldn't check". One check at a time on the whole page, and only the latest answer is
+kept, on its own row, whose closed line then says "59.8 GB · Fits in memory, 14:32". Another Context or Pictures choice
+clears it; an engine that starts clears a planner's answer, while one read from files stays with "Checked before the
+engine started".
+
+*The answer* takes the button's place: the headline in the middle (14 px 600), the two figures that matter beside it, and
+a 6 px bar of where the model goes (VRAM, RAM, SSD; what is spare is an outlined track). The headlines:
+
+| Headline | Tone | When |
+|---|---|---|
+| Fits in VRAM | `text` | all of it on the card |
+| Fits in memory | `text` | the rest in RAM |
+| Might not all fit | `warn` | too close to say |
+| Part on the SSD | `warn` | some is read from the SSD while it answers, so it is slower |
+| Short of RAM | `warn` | Basalt's own planner says it would not start like this |
+| Won't start | `danger` | the card lacks what it needs |
+| Can't tell | `muted` | not known; never a guess |
+
+The headline says where the model goes, not how fast that is. A speed is shown only when it was measured here with about
+the same amount on the SSD (within 1 GB). A headline with a reason has a small chevron: the reason drops down while it is
+pointed at (150 ms, over the row below, which does not move) or the row has the keyboard's focus. Details lists the rest:
+RAM, VRAM, the largest context, the source and when it was checked. For a screen reader the whole answer is one label
+that starts with the model's name.
+
+*The model in use* has the same block instead of the button, read from its own start log (Strata's and Basalt's; every
+30 s at most, only while the page is shown): "Part on the SSD · 9.9 GB on the SSD". Its closed line has that amount in
+`warn`. A log that is not understood says nothing on the closed row and "Can't tell" on the open one.
+
+*Restart* asks first, in the controls' place: why it is needed, Not now and Restart, "Don't ask again" under them
+(state.json `ask_before_restart`; Settings > Turning on > "Ask before restarting the model" takes it back). While a
+reply runs the answers are Restart now, When it's done and Not now. From then on the row says "Restarting", with the
+step, how far the load is and a bar. When apps may be closed first they are chosen right there, in the place of the
+row's controls: "Close apps to make room" under the name and an × that cancels, a tick, name and RAM per app ("unsaved
+work is lost" in `warn` beside a ticked one with windows), then a total under a line: "RAM still needed · 3.4 GB", which
+counts down with each tick, "Enough RAM" in `ok`, or "Might not all fit" when the need was never measured; Restart
+anyway and "Close 2 & restart". It is the Overview's own list (a tick shows in both); Video memory and "Reopen
+afterwards" are only there. Then "Restarted", or "Didn't restart" in `danger` with the reason under it. The outcome goes
+when the page is left. The Overview says "restart" for it too; "switch" is for another model.
+
+*Delete* is asked over the dimmed window ("Delete …?"), naming the file and size, with Keep and Delete for good at equal
+widths (Escape or a click beside it keeps, no key says yes, and the red one waits 0.4 s so a double click is no answer).
+None is offered while a switch is on its way. A Strata launcher's question lists every file with its folder and size,
+what it frees, and the other launchers that stop working (docs/strata_delete_rules.md); with a file gone its row says
+"Model files missing" and has no Use, strip or Check fit. With all of them gone the … menu has "Remove launcher" in
+Delete's place ("Starts next" when it is the one set). Its question is one centred line, "Deletes its 2 launcher files
+for good", with a chevron: the file names drop down while it is pointed at, or with Tab; Keep and Remove. Use on another
 engine's model switches the engine too; while one serves it asks in place first ("Turn off and switch"), and the new one
-is not started. The download page: the repo field and List in one row, the files as ticked rows on dividers, a thin
-progress bar with "1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the buttons at the right with Download last.
-Strata launchers that differ only in what can be set here (the context, the sampling values) are one row; any other
-difference keeps them apart (a folder named through a link, as `terminal\current`, is the folder it leads to).
-The second line names the sampling values that are set ("repetition penalty 1.07", two at
-most, then "3 more"). A row that can choose its context (Strata, llama.cpp and Basalt) has a "Context 512K" menu on the strip's
-second line. A row that can choose pictures (Strata, llama.cpp and a Basalt pack that supports them) has a
-"Pictures" switch beside Context and Tuning; the switch is labelled with the model and also responds to V while its
-row has focus. Off, the switch has a `muted` outline (3:1 on the raised row too). A llama.cpp row names the projector
-file under it ("Pictures use mmproj-…gguf"): the one named after the model when there is one, else the folder's first.
-A Basalt pack supports pictures when its section table has a vision part (unknown counts as yes); switching to one
-without it takes pictures off. A pick not used yet shows on the second line ("Pictures on → off"), strip folded or not.
-Without a size set, Context says "Auto" (llama.cpp) or "Default" (Basalt: a fixed size that depends on the model).
-The pick counts with Use; on the model in use the button is Restart (Save while off). Beside Context,
-Tuning (Strata) unfolds the sampling values in the row: a name, a field and − / + per line, a wrong value said in red
-under its line, the Resets last. An empty field shows the model's own default in `muted`, read from the launcher's
-Strata (core `strata_defaults`), or "Default" when it is not known; a set one has a reset icon left of it. "Reset all
-to defaults" shows while a value is set, "Reset to the launcher's values" while the file has others than are shown. It stays open when the pointer leaves, and its values wait for Use
-or Restart like the context. A context picked and not used yet shows beside the name as "256K → 512K context". What is
-picked stays when the page is left, until it is in place.
-Check fit (every engine) sits on its own line under Context, Pictures and Tuning: a `kind 1` button, never on a timer.
-It checks the settings the row would start with, a pick not used yet included. While it runs the button is Cancel with
-"Checking… up to a minute" in `muted` beside it ("Stopping…" until the worker has ended), and the strip stays open. The answer goes
-under it, in the row: the verdict in `fs-body` 600 (`text`; `warn` for "~4.0 GB short" and "Reads from SSD"; `danger`
-for "Does not fit"), then VRAM and RAM lines (a 44 px `muted` label, the figures in `text-2`: "about 15.9 GB needed ·
-15.9 GB free", or "not known" when the source does not say), "Context up to 32,768 tokens" when the engine says it (llama.cpp: "… fit in VRAM"), the source in `muted` ("Measured on this PC,
-21 Dec · 3 runs", "Estimated by Basalt", "Estimated from Strata's rules") and its reasons under it. A failed check is
-one `warn` line, "Couldn't check · <why>". While any engine is on, starting or stopping the button is disabled and
-"Turn the engine off to check" stands beside it; an answer from a planner goes when an engine starts, one read from
-files stays with "Free memory as it was before the engine started". Another Context or Pictures choice, another tab,
-or Cancel clears the answer; one check at a time on the whole page.
-Restart asks first, in the strip's place: why it is needed, "Don't ask again" (state.json `ask_before_restart`; Settings
-> Turning on > "Ask before restarting the model" takes it back), Restart and Not now. While a reply runs the question is
-When it's done / Restart now / Not now instead. From then on the row says where the restart is, pointed at or not: turning
-off, loading with a thin bar, "Restarted. Your changes are in use.", or in `danger` why not. The outcome goes when the
-page is left. The Overview says "restart" for it too; "switch" is for another model.
+is not started.
+
+*The download page:* the repo field and List in one row, the files as ticked rows on dividers, a thin progress bar with
+"1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the buttons at the right with Download last.
 
 **History.** The range (7 days / 30 days / All) as a segmented control at the top; "Model", a menu of all models or
 one to look into (everything below is then that model's); two rows of three figures (Tokens out, Requests, Served;
