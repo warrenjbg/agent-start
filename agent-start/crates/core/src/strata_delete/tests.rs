@@ -113,6 +113,14 @@ fn a_launcher_without_its_model_goes_with_its_run_config() {
     facts.launchers[0].config = r"D:\Strata\strata-A2.json".into();
     facts.launchers[0].files.clear();
     assert_eq!(own(&facts, &fs), [BAT]);
+    // a run config pointing to the launcher itself is never listed twice
+    let (fs, mut facts) = emptied();
+    facts.launchers[0].config = r"d:\strata\RUN-A.BAT".into();
+    assert_eq!(own(&facts, &fs), [BAT]);
+    // a case-variant entry for the same launcher is not treated as another launcher sharing the config
+    let (fs, mut facts) = emptied();
+    facts.launchers.push(Launcher { path: r"d:\strata\RUN-A.BAT".into(), ..facts.launchers[0].clone() });
+    assert_eq!(own(&facts, &fs), [BAT, CONFIG]);
 }
 
 #[test]
