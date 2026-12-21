@@ -39,6 +39,12 @@ pub use shelf::{ShelfRow, SizeOf, cfg_for, leaving, shelf, shelf_write, tray_lis
 /// (id, name) of the engines the Rust app runs (engines.choices()).
 pub const ENGINES: [(&str, &str); 3] = [("strata", "Strata"), ("llama_cpp", "llama.cpp"), ("basalt", "Basalt")];
 
+
+/// The entry that lets Basalt decide its own context: spelled exactly as core's basalt_launch::context_choices
+/// builds it for args that name no size, and prepended by [`PickerCtl::choose`] once a size is stored. A test
+/// pins the two together so a rename in either place cannot split the menu apart.
+const DEFAULT_CTX_LABEL: &str = "Basalt's default";
+
 enum Pick {
     /// `found`: a launcher the whole-PC search found by itself (nobody picked it): vetted again before it is used
     /// `sampling`: how it picks its words (None: its run config was not read)
@@ -380,7 +386,7 @@ impl PickerCtl {
                 // Basalt's default stays in the list once a size is stored: picking it clears --max-context on
                 // apply. Prepending shifts everything after it by one, the current entry included.
                 if !ctx.iter().any(|(_, n)| n.is_none()) {
-                    ctx.insert(0, ("Basalt's default".to_string(), None));
+                    ctx.insert(0, (DEFAULT_CTX_LABEL.to_string(), None));
                     ctx_index += 1;
                 }
                 self.ctx = ctx;

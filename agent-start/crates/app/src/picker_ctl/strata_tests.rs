@@ -281,7 +281,6 @@ fn an_auto_pick_clears_the_stored_choice_and_leaves_the_run_config() {
     assert_eq!(s[0].ctx_now, None, "back to what the launcher says");
 }
 
-
 /// Two launchers that differ in their context and their sampling values: one row that says what is set, and
 /// whatever is picked or left there is what starts next.
 #[test]

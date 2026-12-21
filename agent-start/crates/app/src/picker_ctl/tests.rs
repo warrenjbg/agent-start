@@ -15,7 +15,7 @@ use agent_start_core::pyjson::{PyValue, loads};
 use agent_start_system::llama_finder::Found;
 
 use super::shelf::{basalt_rows, llama_rows, shelf_rows, shelf_write_from, tray_items, tray_write_from};
-use super::{ENGINES, Pick, PickerCtl, Row, cfg_for};
+use super::{DEFAULT_CTX_LABEL, ENGINES, Pick, PickerCtl, Row, cfg_for};
 
 pub(super) fn llama_cfg() -> PyValue {
     loads(r#"{"backend": "llama_cpp", "launch_cmd": ["C:\\L\\llama-server.exe", "-m", "C:\\M\\a.gguf",
@@ -188,6 +188,14 @@ fn basalt_context_is_shown_and_writes_only_the_picked_size() {
     assert_eq!(p.ctx.first().map(|(_, n)| *n), Some(None));
     assert_eq!(p.view().ctx_labels.first().map(String::as_str), Some("Basalt's default"));
     assert!(p.write().is_none(), "a missing size already in place writes nothing");
+}
+
+#[test]
+fn basalt_default_label_is_pinned_to_the_one_core_builds() {
+    // choose() prepends this label once a size is stored; core builds it for args that name none. If either
+    // spelling drifts, the menu shows different words depending on whether a context was already set.
+    let missing = bl::with_context(&bl::first_setup("D:/M/a.basalt", 8090), None);
+    assert_eq!(bl::context_choices(&missing).0.first().map(|(l, _)| l.as_str()), Some(DEFAULT_CTX_LABEL));
 }
 
 #[test]
