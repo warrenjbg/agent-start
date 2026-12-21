@@ -723,7 +723,7 @@ fn launch() {
     launch_installer(&good, &sha, &dest, &LaunchOpts::default(), &rec).unwrap();
     let base_argv: Vec<String> =
         [real.as_str(), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(*calls.lock().unwrap(), [base_argv.clone()], "exact argv, spawned once");
+    assert_eq!(*calls.lock().unwrap(), std::slice::from_ref(&base_argv), "exact argv, spawned once");
 
     let idir = r"C:\Users\Some One\AppData\Local\Programs\Agent Start";
     let lpath = r"C:\Users\Some One\AppData\Local\AgentStart\updates\setup log.txt";
@@ -733,7 +733,7 @@ fn launch() {
                      &LaunchOpts { install_dir: Some(&full_dir), log_path: Some(lpath), wait_pid: Some(4242) }, &rec)
         .unwrap();
     let mut full = base_argv.clone();
-    full.extend([format!("/WAITPID=4242"), format!("/DIR={idir}"), format!("/LOG={lpath}")]);
+    full.extend(["/WAITPID=4242".to_string(), format!("/DIR={idir}"), format!("/LOG={lpath}")]);
     assert_eq!(calls.lock().unwrap().last().unwrap(), &full, "argv order; trailing separator stripped");
 
     // the handle is held (deny write / delete) while the spawner runs; reading stays allowed

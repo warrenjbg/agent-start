@@ -239,11 +239,10 @@ impl<'a> Snap<'a> {
     fn walk(&self, root: &ProcFacts, details: bool) -> Vec<ProcFacts> {
         let mut kids: HashMap<u32, Vec<&ProcFacts>> = HashMap::new();
         for r in self.rows.values() {
-            if let Some(pp) = r.ppid {
-                if pp != r.pid {
+            if let Some(pp) = r.ppid
+                && pp != r.pid {
                     kids.entry(pp).or_default().push(r);
                 }
-            }
         }
         let mut out = vec![root.clone()];
         let mut seen: HashSet<u32> = HashSet::from([root.pid]);
@@ -629,11 +628,10 @@ impl EndpointManager {
         if !fallback {
             return (None, None);
         }
-        if let Some(own) = self.own_spawn_row(snap) {
-            if self.own_spawn_alive() {
+        if let Some(own) = self.own_spawn_row(snap)
+            && self.own_spawn_alive() {
                 return (Some(own), None);
             }
-        }
         let mut roots: HashMap<u32, ProcFacts> = HashMap::new();
         let mut pids: Vec<u32> = snap.rows.keys().copied().collect();
         pids.sort_unstable();
@@ -817,8 +815,8 @@ impl EndpointManager {
     pub(crate) fn do_start(&self, abort: &Abort) -> Option<Result<(), String>> {
         let name = self.inner.engine.name();
         let sp = self.inner.st.lock().unwrap().spawn;
-        if let Some(sp) = sp.filter(|s| self.inner.sys.alive(s)) {
-            if !self.is_running() {
+        if let Some(sp) = sp.filter(|s| self.inner.sys.alive(s))
+            && !self.is_running() {
                 return Some(Err(format!(
                     "{name} started earlier (pid {}) is still running but not answering on port {} · turn it off \
                      first",
@@ -826,7 +824,6 @@ impl EndpointManager {
                     self.port()
                 )));
             }
-        }
         if self.is_running() {
             return self.adopt(abort);
         }
@@ -1118,8 +1115,8 @@ impl EndpointManager {
         }
         let released = self.wait_port_released(stop_timeout);
         result.port_released = released;
-        if released {
-            if let Some(before) = avail_before {
+        if released
+            && let Some(before) = avail_before {
                 // much of the model's memory is not charged to the server's own working set: count the system-wide
                 // change as well
                 self.inner.sys.sleep(1.0);
@@ -1127,7 +1124,6 @@ impl EndpointManager {
                     result.ram_freed_mb = crate::pyutil::py_round(result.ram_freed_mb.max(after - before), 1);
                 }
             }
-        }
         let model = {
             let st = self.inner.st.lock().unwrap();
             st.model_id.clone()

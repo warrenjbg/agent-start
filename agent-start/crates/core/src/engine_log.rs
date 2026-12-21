@@ -521,7 +521,7 @@ pub fn last_run(text: &str) -> Option<(&str, Option<Stamp>)> {
 }
 
 /// `read_run` on text already read: `to_epoch` converts a stamp to epoch seconds (local time) like `mktime`.
-pub fn read_run<'a>(text: &'a str, since: Option<f64>, to_epoch: impl Fn(&Stamp) -> Option<f64>) -> &'a str {
+pub fn read_run(text: &str, since: Option<f64>, to_epoch: impl Fn(&Stamp) -> Option<f64>) -> &str {
     let Some((run, stamp)) = last_run(text) else { return "" };
     if let Some(since) = since {
         match stamp.and_then(|s| to_epoch(&s)) {

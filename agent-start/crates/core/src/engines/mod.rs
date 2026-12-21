@@ -358,13 +358,11 @@ pub trait Engine: Send + Sync {
     /// The served model's id. Default: OpenAI-style GET /v1/models, else what the probe said.
     fn fetch_model_id(&self, http: Http, state: &ServiceState) -> Option<String> {
         let r = http("GET", "/v1/models", 2.0);
-        if r.code == Some(200) {
-            if let Some(id) = r.json.get("data").and_then(|d| d.get(0)).and_then(|m| m.get("id")) {
-                if !id.is_null() && id != &Value::Bool(false) && id != "" {
+        if r.code == Some(200)
+            && let Some(id) = r.json.get("data").and_then(|d| d.get(0)).and_then(|m| m.get("id"))
+                && !id.is_null() && id != &Value::Bool(false) && id != "" {
                     return Some(id.as_str().map_or_else(|| py_repr_value(id), str::to_string));
                 }
-            }
-        }
         state.model.clone()
     }
     fn nudge_load(&self, _http: Http) -> Option<u16> {
@@ -443,12 +441,11 @@ pub(crate) mod testhost {
             for (from, to) in &self.links {
                 // normcase maps one char to one char, so char counts line up
                 let n = crate::ntpath::normcase(abs);
-                if let Some(rest) = n.strip_prefix(&crate::ntpath::normcase(from)) {
-                    if rest.is_empty() || rest.starts_with('\\') {
+                if let Some(rest) = n.strip_prefix(&crate::ntpath::normcase(from))
+                    && (rest.is_empty() || rest.starts_with('\\')) {
                         let tail: String = abs.chars().skip(from.chars().count()).collect();
                         return format!("{to}{tail}");
                     }
-                }
             }
             abs.to_string()
         }

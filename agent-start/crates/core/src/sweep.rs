@@ -261,11 +261,10 @@ pub fn launch_plan(rec: &LaunchRecord, h: &dyn Host) -> Result<LaunchPlan, Strin
     if !h.is_file(&exe) {
         return Err(SKIP_MISSING.into());
     }
-    if let Some(a0) = rec.cmdline.first() {
-        if !resolves_to_exe(a0, rec, h) {
+    if let Some(a0) = rec.cmdline.first()
+        && !resolves_to_exe(a0, rec, h) {
             return Err("command line does not match the program".into());
         }
-    }
     let sealed = rec.sealed && !rec.cmdline.is_empty();
     let argv = if sealed { rec.cmdline.clone() } else { vec![exe.clone()] };
     let cwd = if sealed && !rec.cwd.is_empty() && h.is_dir(&rec.cwd) { rec.cwd.clone() } else { ntpath::dirname(&exe) };

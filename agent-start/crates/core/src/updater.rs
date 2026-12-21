@@ -395,6 +395,7 @@ pub enum SigListing {
 
 /// The release listing, read: "current", or a newer release (with where its signature is), or an error reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Listing {
     Current,
     Newer(UpdateInfo, SigListing),

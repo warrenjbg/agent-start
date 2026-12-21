@@ -609,12 +609,12 @@ impl MemWatcher {
             }
             let key = (*pid, ct.to_bits());
             live.insert(key);
-            if !self.cmdlines.contains_key(&key) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.cmdlines.entry(key) {
                 if reads >= CMDLINE_READS_PER_PASS {
                     continue;
                 }
                 reads += 1;
-                self.cmdlines.insert(key, (env.read_cmdline)(*pid));
+                e.insert((env.read_cmdline)(*pid));
             }
             if let Some(Some(cmd)) = self.cmdlines.get(&key).filter(|c| c.as_ref().is_some_and(|v| !v.is_empty())) {
                 info.cmdline = Some(cmd.clone());

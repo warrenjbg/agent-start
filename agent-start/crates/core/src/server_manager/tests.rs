@@ -30,9 +30,11 @@ struct Fake {
     listeners: Mutex<Vec<u32>>,
     listening: Mutex<bool>,
     replies: Mutex<HashMap<String, HttpReply>>, // "GET /health" -> reply
+    #[allow(clippy::type_complexity)]
     calls: Mutex<Vec<(String, String, Vec<(String, String)>)>>,
     ports: Mutex<Vec<u16>>,
     killed: Mutex<Vec<Vec<u32>>>,
+    #[allow(clippy::type_complexity)]
     spawned: Mutex<Vec<(Vec<String>, Vec<(String, String)>)>>,
     /// what exit_code reports for any identity (the child handle's code)
     exit: Mutex<Option<i64>>,
@@ -121,12 +123,11 @@ impl EngineSys for Fake {
         let mut procs = self.procs.lock().unwrap();
         let mut out = Vec::new();
         for id in ids {
-            if let Some((p, alive)) = procs.get_mut(&id.pid) {
-                if *alive && p.create_time == Some(id.create_time) {
+            if let Some((p, alive)) = procs.get_mut(&id.pid)
+                && *alive && p.create_time == Some(id.create_time) {
                     *alive = false;
                     out.push(id.pid);
                 }
-            }
         }
         self.killed.lock().unwrap().push(ids.iter().map(|i| i.pid).collect());
         (out, Vec::new())

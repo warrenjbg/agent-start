@@ -326,7 +326,7 @@ mod win {
                 let ptr = u64::from_le_bytes(bytes[8..16].try_into().ok()?) as usize;
                 let start = ptr.checked_sub(buf.as_ptr() as usize)?;
                 let text = bytes.get(start..start.checked_add(n & !1)?)?;
-                let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let units: Vec<u16> = text.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 let s = String::from_utf16_lossy(&units);
                 // split like CommandLineToArgvW / psutil, so rules reading single arguments see Python's argv
                 return Some(agent_start_core::cmdline::split_windows(&s));

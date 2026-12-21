@@ -271,11 +271,17 @@ mod tests {
         let p2 = p.clone();
         let t = std::thread::spawn(move || {
             for n in 0..25 {
-                update::<ConfigError>(&p2, |c| Ok(c.set("a", PyValue::Int((n + 1).to_string())))).unwrap();
+                update::<ConfigError>(&p2, |c| {
+                    let _: () = c.set("a", PyValue::Int((n + 1).to_string()));
+                    Ok(())
+                }).unwrap();
             }
         });
         for n in 0..25 {
-            update::<ConfigError>(&p, |c| Ok(c.set("b", PyValue::Int((n + 1).to_string())))).unwrap();
+            update::<ConfigError>(&p, |c| {
+                let _: () = c.set("b", PyValue::Int((n + 1).to_string()));
+                Ok(())
+            }).unwrap();
         }
         t.join().unwrap();
         let disk = load_config(&p).unwrap();

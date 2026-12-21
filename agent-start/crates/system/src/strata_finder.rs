@@ -707,8 +707,8 @@ fn list_dir(path: &str, depth: usize, limit: usize, visited: &mut Vec<String>, s
         let Ok(e) = entry else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
         let low = name.to_lowercase();
-        if low.starts_with("run-") && low.ends_with(".bat") {
-            if let Ok(ft) = e.file_type()
+        if low.starts_with("run-") && low.ends_with(".bat")
+            && let Ok(ft) = e.file_type()
                 && ft.is_file()
                 && !ft.is_symlink()
             {
@@ -718,7 +718,6 @@ fn list_dir(path: &str, depth: usize, limit: usize, visited: &mut Vec<String>, s
                 }
                 continue;
             }
-        }
         if low == "serve" && plain_dir(&e) {
             has_serve = true; // a link / junction named serve is never followed
         }

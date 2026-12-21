@@ -219,6 +219,7 @@ impl Pc for WinPc {
 }
 
 /// What the workers report to the window.
+#[allow(clippy::large_enum_variant)]
 pub enum Ev {
     Ready,
     StartFailed(String),

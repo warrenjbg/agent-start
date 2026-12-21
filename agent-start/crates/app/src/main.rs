@@ -2610,7 +2610,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let settings: SettingsSlot = Rc::default();
     let pending_view = Rc::new(Cell::new(0i32));
     history_ui::setup(&ui, &history, &ctl);
-    let nav_cell: Rc<RefCell<Option<Rc<dyn Fn(i32)>>>> = Rc::default();
+    type NavCell = Rc<RefCell<Option<Rc<dyn Fn(i32)>>>>;
+    let nav_cell: NavCell = Rc::default();
     let hooks = AppHooks {
         updates: updates.clone(),
         tray_on: tray_on.clone(),
