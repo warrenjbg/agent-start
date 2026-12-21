@@ -580,6 +580,17 @@ fn restart_view(l: &restart::Line) -> FitView {
     }
 }
 
+/// What the ticked apps add up to, on the row that restarts.
+fn set_apps_total(ui: &AppWindow, sw: &engine_ctl::SweepChoice) {
+    let w = ui.global::<ModelsData>();
+    let a = restart::apps(sw);
+    w.set_apps_total(a.total.into());
+    w.set_apps_figure(a.figure.into());
+    w.set_apps_tone(a.tone);
+    w.set_apps_go(a.go.into());
+    w.set_apps_go_on(a.can_go);
+}
+
 /// Set only when it says something else: its lines are a new list each time, and the row would be drawn again.
 fn new_view(old: &FitView, new: &FitView) -> bool {
     let mut same = new.clone();
@@ -708,7 +719,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
         w.set_restart_later(later.into());
         w.set_restart_now(now.into());
         w.set_restart_not(not.into());
-        w.set_restart_overview(line.is_some_and(|l| l.overview));
+        w.set_restart_chooses(line.is_some_and(|l| l.choosing));
     }
     w.set_fit_row(v.fit_row.clone().into());
     w.set_fit_state(v.fit_state);
@@ -879,9 +890,19 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     }
     {
         let ww = ui.as_weak();
-        w.on_open_overview(move || {
+        // the apps to close before a restart: the Overview's own list and answers
+        w.on_apps_toggle(move |i| {
             if let Some(ui) = ww.upgrade() {
-                ui.invoke_navigate(0);
+                ui.invoke_sweep_toggle(i);
+            }
+        });
+        let ww = ui.as_weak();
+        w.on_apps_answer(move |i| {
+            let Some(ui) = ww.upgrade() else { return };
+            match i {
+                0 => ui.invoke_sweep_go(),
+                1 => ui.invoke_sweep_skip(),
+                _ => ui.invoke_sweep_cancel(),
             }
         });
     }
@@ -2453,6 +2474,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let (live, warn) = live.unwrap_or_default();
                     ui.set_sweep_live(live.into());
                     ui.set_sweep_live_warn(warn);
+                    set_apps_total(&ui, sw);
                 }
             }
         }
@@ -3101,10 +3123,18 @@ fn main() -> Result<(), slint::PlatformError> {
                     let (live, warn) = live.unwrap_or_default();
                     ui.set_sweep_live(live.into());
                     ui.set_sweep_live_warn(warn);
-                    ui.set_sweep_rows(ModelRc::new(VecModel::from(rows)));
+                    let rows = ModelRc::new(VecModel::from(rows));
+                    ui.global::<ModelsData>().set_apps(rows.clone()); // one list: a tick shows in both places
+                    set_apps_total(&ui, sw);
+                    ui.set_sweep_rows(rows);
                     ui.set_sweep_open(true);
                 }
-                None => ui.set_sweep_open(false),
+                None => {
+                    ui.set_sweep_open(false);
+                    if ui.global::<ModelsData>().get_apps().row_count() > 0 {
+                        ui.global::<ModelsData>().set_apps(ModelRc::default());
+                    }
+                }
             }
 
             if let Some(m) = mem.status() {

@@ -569,14 +569,14 @@ fn restart(win: &Win, ui: &AppWindow, dir: &std::path::Path, t: &str) {
     w.set_mute(false);
     // a reply runs: the answers in its line's order (when it's done, now, not)
     let line = |text: &str, tone: i32| Line { text: text.into(), note: String::new(), tone, frac: -1.0,
-                                             answers: [""; 3], overview: false };
+                                             answers: [""; 3], choosing: false };
     let say = |l: &Line| {
         w.set_restart(crate::restart_view(l));
         w.set_restart_asks(l.asks());
         w.set_restart_later(l.answers[0].into());
         w.set_restart_now(l.answers[1].into());
         w.set_restart_not(l.answers[2].into());
-        w.set_restart_overview(l.overview);
+        w.set_restart_chooses(l.choosing);
         settle();
     };
     set_rows(&w, pending(""));
@@ -604,8 +604,8 @@ fn restart(win: &Win, ui: &AppWindow, dir: &std::path::Path, t: &str) {
     set_rows(&w, going);
     say(&Line { frac: 0.4, ..line("Loading into RAM", 0) });
     shot("loading");
-    say(&Line { overview: true, ..line("Choose apps to close", 1) });
-    shot("apps");
+    say(&Line { choosing: true, ..line("Choose apps to close", 1) });
+    choose_apps(win, ui, dir, t);
     set_rows(&w, launchers(true));
     say(&line("Restarted", 0));
     shot("done");
@@ -624,6 +624,53 @@ fn restart(win: &Win, ui: &AppWindow, dir: &std::path::Path, t: &str) {
     say(&line("", 0));
     w.set_restart(FitView::default());
     w.set_keep_label("Keep".into());
+}
+
+/// The apps to close before the restart: nothing ticked, two ticked and still short, enough; its clicks.
+fn choose_apps(win: &Win, ui: &AppWindow, dir: &std::path::Path, t: &str) {
+    use agent_start_core::ram_plan::RamPlan;
+    let w = ui.global::<ModelsData>();
+    let gb = 1024.0;
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let l = log.clone();
+    w.on_apps_toggle(move |i| l.borrow_mut().push(format!("app {i}")));
+    let l = log.clone();
+    w.on_apps_answer(move |i| l.borrow_mut().push(format!("answer {i}")));
+    let show = |brave: f64, ticks: [bool; 3]| {
+        let rows: Vec<_> = [("Brave Browser", brave), ("Steam", 1.2), ("Spotify", 1.0)].iter().zip(ticks).enumerate()
+            .map(|(i, ((n, g), on))| (i as u32, 1.0, n.to_string(), g * gb, on)).collect();
+        w.set_apps(ModelRc::new(VecModel::from(rows.iter().map(|r| crate::SweepRow {
+            name: r.2.as_str().into(), ram: format!("{:.1} GB", r.3 / gb).into(), checked: r.4,
+            unsaved: r.4 && r.0 == 0, vram: "–".into(),
+        }).collect::<Vec<_>>())));
+        let plan = RamPlan { need_mb: 52.8 * gb, available_mb: 44.3 * gb, short_mb: 8.5 * gb, preticked_pids: vec![],
+                             freed_mb: 0.0, reachable: true, enough_now: false, summary: String::new(),
+                             detail: String::new() };
+        crate::set_apps_total(ui, &crate::engine_ctl::SweepChoice { seen: Default::default(), rows,
+                                                                    extras: Vec::new(), plan: Some(plan), sure: true });
+    };
+    let shot = |n: &str| shoot(win, ui, 330, 616, &dir.join(format!("models-restart-apps{n}-{t}.bmp")));
+    show(3.9, [false; 3]);
+    shot("-none");
+    show(7.6, [true, true, false]);
+    shot("-enough");
+    show(3.9, [true, true, false]);
+    shot("");
+    win.set_size(slint::PhysicalSize::new(330, 616));
+    ui.show().unwrap();
+    settle();
+    let first = LIST_Y + 47.0 + 6.0 + 17.0;
+    click(win, 100.0, first);
+    click(win, 100.0, first + 68.0);
+    let answers = LIST_Y + 47.0 + 6.0 + 102.0 + 40.0 + 6.0 + 16.0;
+    click(win, 90.0, answers);
+    click(win, 240.0, answers);
+    click(win, 307.0, LIST_Y + 28.0);
+    assert_eq!(*log.borrow(), ["app 0", "app 2", "answer 1", "answer 0", "answer 2"]);
+    win.dispatch_event(WindowEvent::PointerExited);
+    settle();
+    ui.hide().unwrap();
+    w.set_apps(ModelRc::default());
 }
 
 /// Tuning open: typing into a field, its buttons and Reset.

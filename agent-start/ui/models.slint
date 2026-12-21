@@ -72,6 +72,15 @@ export struct TuneLine {
     fallback: string,   // the model's own default ("0.95"; empty: not known)
 }
 
+// one app the start may close (the sweep list): its tick, name, RAM (the number column) and VRAM when it has some
+export struct SweepRow {
+    name: string,
+    ram: string,         // "1.2 GB"
+    vram: string,        // the Video column: "0.3 GB", "–" under 0.1 GB
+    checked: bool,
+    unsaved: bool,       // ticked and has windows: the force-close line under it
+}
+
 export global ModelsData {
     in-out property <int> page;             // 0 the list, 1 download from Hugging Face
     in-out property <[string]> engines;     // the tabs
@@ -99,9 +108,17 @@ export global ModelsData {
     in-out property <string> restart-later;
     in-out property <string> restart-now;
     in-out property <string> restart-not;
-    in-out property <bool> restart-overview; // the apps to close are chosen there
+    // the restart waits for the apps to close first: they are chosen in the row, as on the Overview
+    in-out property <bool> restart-chooses;
+    in-out property <[SweepRow]> apps;
+    in-out property <string> apps-total;    // "RAM still needed" / "Enough RAM", its figure, and its tone:
+    in-out property <string> apps-figure;   // 0 plain, 1 warn, 2 good
+    in-out property <int> apps-tone;
+    in-out property <string> apps-go;       // "Close 2 & restart"
+    in-out property <bool> apps-go-on;
+    callback apps-toggle(int);
+    callback apps-answer(int);              // 0 close and restart, 1 restart anyway, 2 cancel
     callback restart-answer(int);           // 0 when the reply is done, 1 now, 2 not
-    callback open-overview();
     in-out property <string> message;
     in-out property <int> message-tone;     // 0 info, 1 warn, 2 error
     callback pick-tab(int);
@@ -481,6 +498,109 @@ component Question inherits VerticalLayout {
     }
 }
 
+// The apps to close before a restart, in the place of a row's controls: a tick each, then what is still missing, as a
+// total under their sizes, and the two answers.
+component AppsToClose inherits VerticalLayout {
+    padding-top: 6px;
+    for app[i] in ModelsData.apps: TouchArea {
+        height: 34px;
+        mouse-cursor: pointer;
+        accessible-role: checkbox;
+        accessible-label: app.name + ", " + app.ram + (app.unsaved ? ", unsaved work is lost" : "");
+        accessible-checkable: true;
+        accessible-checked: app.checked;
+        accessible-action-default => { ModelsData.apps-toggle(i); }
+        clicked => { ModelsData.apps-toggle(i); }
+        Rectangle {
+            x: -6px;
+            width: parent.width + 12px;
+            border-radius: 6px;
+            background: parent.has-hover ? Theme.hover : transparent;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Tick { checked: app.checked; }
+            }
+            Text {
+                text: app.name;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                vertical-alignment: center;
+                overflow: elide;
+                min-width: 0px;
+                horizontal-stretch: app.unsaved ? 0 : 1;
+            }
+            if app.unsaved: Text {
+                text: "unsaved work is lost";
+                color: Theme.warn;
+                font-size: Theme.fs-label;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: app.ram;
+                color: Theme.text-2;
+                font-size: Theme.fs-label;
+                vertical-alignment: center;
+            }
+        }
+    }
+    if ModelsData.apps-total != "": Rectangle {
+        height: 40px;
+        property <color> ink: ModelsData.apps-tone == 1 ? Theme.warn : ModelsData.apps-tone == 2 ? Theme.ok
+            : Theme.text;
+        accessible-role: text;
+        accessible-label: ModelsData.apps-total + " " + ModelsData.apps-figure;
+        Rectangle {
+            y: 4px;
+            height: 1px;
+            background: Theme.border;
+        }
+        HorizontalLayout {
+            y: 5px;
+            height: 35px;
+            Text {
+                text: ModelsData.apps-total;
+                color: ink;
+                font-size: Theme.fs-body;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: ModelsData.apps-tone == 2 ? Theme.i-check : ModelsData.apps-figure;
+                font-family: ModelsData.apps-tone == 2 ? Theme.icon-font : Theme.font;
+                color: ink;
+                font-size: Theme.fs-body;
+                font-weight: ModelsData.apps-tone == 2 ? 400 : 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 6px;
+        spacing: 8px;
+        Button {
+            horizontal-stretch: 1;
+            min-width: 1px;      // both as wide as each other
+            preferred-width: 1px;
+            label: "Restart anyway";
+            clicked => { ModelsData.apps-answer(1); }
+        }
+        Button {
+            horizontal-stretch: 1;
+            min-width: 1px;      // both as wide as each other
+            preferred-width: 1px;
+            kind: 0;
+            label: ModelsData.apps-go;
+            enabled: ModelsData.apps-go-on;
+            clicked => { ModelsData.apps-answer(0); }
+        }
+    }
+}
+
 // One setting of Tuning: its name, back to the default (when it is set), and its value between a step down and up
 // (typed; grey: the model's default).
 component TuneRow inherits VerticalLayout {
@@ -703,8 +823,8 @@ struct RowAction {
 // One model. Closed: its name over a quieter line; pointed at, Use at the right. A click (or the keyboard coming to
 // it) opens it into a box, one at a time: the … menu, the star and Use, a strip with Context, Tuning and Pictures, and
 // Check fit or its result, whose reason drops down over the rows under it. A question about the row, or its restart,
-// stands in the place of its controls. Keys: Enter uses it, O folder, F favourite, C context, T Tuning, V pictures,
-// K Check fit, M the menu, Delete.
+// or the apps to close before it, stands in the place of its controls. Keys: Enter uses it, O folder, F favourite,
+// C context, T Tuning, V pictures, K Check fit, M the menu, Delete.
 component ModelRow inherits FocusScope {
     in property <FileRow> item;
     in property <bool> first;
@@ -717,8 +837,9 @@ component ModelRow inherits FocusScope {
     property <bool> asking: root.asked && !ModelsData.confirm-deletes;
     property <bool> deleting: root.asked && ModelsData.confirm-deletes;
     property <bool> waits: root.item.current && ModelsData.restart-asks;
-    property <bool> open: ModelsData.open-row == root.item.id || root.asking || root.waits;
-    property <bool> controls: root.open && !root.asking && !root.waits;
+    property <bool> chooses: root.item.current && ModelsData.restart-chooses && ModelsData.apps.length > 0;
+    property <bool> open: ModelsData.open-row == root.item.id || root.asking || root.waits || root.chooses;
+    property <bool> controls: root.open && !root.asking && !root.waits && !root.chooses;
     property <bool> tuning: root.item.tunable && ModelsData.tuning == root.item.id;
     property <int> resets;
     property <int> menu-asked;        // counts the C key: its context menu opens
@@ -816,6 +937,7 @@ component ModelRow inherits FocusScope {
             if e.text == Key.Escape { ModelsData.keep(); return accept; }
             return reject;
         }
+        if root.chooses { return reject; }
         // a key a Tuning field has no use for (Delete at its end, …) is not the row's
         if !root.has-focus { return reject; }
         if e.text == Key.Return && (root.item.usable || root.item.apply != "") { root.use-now(); return accept; }
@@ -929,9 +1051,10 @@ component ModelRow inherits FocusScope {
                         color: Theme.text-2;
                     }
                 }
-                property <string> line: root.open ? root.item.size-open : root.item.size;
+                property <string> line: root.chooses ? "Close apps to make room"
+                    : root.open ? root.item.size-open : root.item.size;
                 // in the box its result says the amber part
-                property <string> amber: root.open && !root.item.restarting ? "" : root.item.warn;
+                property <string> amber: root.chooses || (root.open && !root.item.restarting) ? "" : root.item.warn;
                 if names.line != "" || names.amber != "": HorizontalLayout {
                     if root.item.in-use: HorizontalLayout {
                         cross-axis-alignment: center;
@@ -956,6 +1079,15 @@ component ModelRow inherits FocusScope {
                         overflow: elide;
                     }
                     Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            if root.chooses: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                IconButton {
+                    icon: "\u{E711}";
+                    label: "Cancel the restart of " + root.item.name;
+                    clicked => { ModelsData.apps-answer(2); }
                 }
             }
             if root.controls: VerticalLayout {
@@ -1027,7 +1159,7 @@ component ModelRow inherits FocusScope {
             y: 0;
             width: parent.width;
             height: self.preferred-height;
-            if (root.open || root.linger) && !root.asking && !root.waits: VerticalLayout {
+            if (root.open || root.linger) && !root.asking && !root.waits && !root.chooses: VerticalLayout {
                 if !root.item.missing
                     && (root.item.ctx != "" || root.item.tunable || root.item.vision): VerticalLayout {
                     padding-top: 10px;
@@ -1197,20 +1329,12 @@ component ModelRow inherits FocusScope {
                         pointed(on) => { root.pointed = on; }
                     }
                 }
-                if root.shows == 1 && ModelsData.restart-overview: VerticalLayout {
-                    padding-top: 8px;
-                    Button {
-                        kind: 1;
-                        label: "Open Overview";
-                        clicked => { ModelsData.open-overview(); }
-                    }
-                }
                 if root.shows == 4: VerticalLayout {
                     padding-top: 8px;
                     FitHead { v: { verdict: "Model files missing", tone: 1, said: "Model files missing" }; }
                 }
                 if root.shows > 0 && root.shows < 4: VerticalLayout {
-                    padding-top: root.shows == 1 && ModelsData.restart-overview ? 4px : 10px;
+                    padding-top: 10px;
                     padding-bottom: 2px;
                     FitHead {
                         v: root.result;
@@ -1264,6 +1388,7 @@ component ModelRow inherits FocusScope {
                 left-clicked => { ModelsData.keep(); }
                 right-clicked => { ModelsData.confirm(); }
             }
+            if root.chooses && !root.asking: AppsToClose { }
             // a reply runs: when to restart; then the wait for it to end
             if root.waits && !root.asking: Question {
                 text: ModelsData.restart.verdict;

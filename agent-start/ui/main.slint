@@ -5,15 +5,6 @@
 // bar switches between Overview, Models, History and Settings.
 // All behaviour lives in Rust (main.rs, engine_ctl and the *_ctl controllers); this file only draws and forwards.
 
-// one app the start may close (the sweep list): its tick, name, RAM (the number column) and VRAM when it has some
-export struct SweepRow {
-    name: string,
-    ram: string,         // "1.2 GB"
-    vram: string,        // the Video column: "0.3 GB", "–" under 0.1 GB
-    checked: bool,
-    unsaved: bool,       // ticked and has windows: the force-close line under it
-}
-
 // one file Hermes loads into the prompt: its name, its estimated tokens, loaded or not
 export struct CtxFile {
     name: string,
@@ -26,7 +17,7 @@ import { Divider, Button, Tick, Bar, Swatch, Pin, Link, LabelRow, Toggle, Sectio
     from "widgets.slint";
 export { Seg, SegRow }
 export { Theme }
-import { ModelsView, ModelsData, FileRow, DeletePanel } from "models.slint";
+import { ModelsView, ModelsData, FileRow, SweepRow, DeletePanel } from "models.slint";
 import { PickerPanel, PickerData, PickRow } from "picker.slint";
 import { SettingsView, SettingsData, ChoiceRow } from "settings.slint";
 import { HistoryView, HistoryData, HistDay, HistModel, HistFact } from "history.slint";

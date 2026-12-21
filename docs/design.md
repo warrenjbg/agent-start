@@ -208,9 +208,14 @@ that starts with the model's name.
 `warn`. A log that is not understood says nothing on the closed row and "Can't tell" on the open one.
 
 *Restart* asks first, in the controls' place: why it is needed, Not now and Restart, "Don't ask again" under them
-(state.json `ask_before_restart`; Settings > Turning on > "Ask before restarting the model" takes it back). While a reply
-runs the answers are Restart now, When it's done and Not now. From then on the row says "Restarting", with the step, how
-far the load is and a bar; then "Restarted", or "Didn't restart" in `danger` with the reason under it. The outcome goes
+(state.json `ask_before_restart`; Settings > Turning on > "Ask before restarting the model" takes it back). While a
+reply runs the answers are Restart now, When it's done and Not now. From then on the row says "Restarting", with the
+step, how far the load is and a bar. When apps may be closed first they are chosen right there, in the place of the
+row's controls: "Close apps to make room" under the name and an × that cancels, a tick, name and RAM per app ("unsaved
+work is lost" in `warn` beside a ticked one with windows), then a total under a line: "RAM still needed · 3.4 GB", which
+counts down with each tick, "Enough RAM" in `ok`, or "Might not all fit" when the need was never measured; Restart
+anyway and "Close 2 & restart". It is the Overview's own list (a tick shows in both); Video memory and "Reopen
+afterwards" are only there. Then "Restarted", or "Didn't restart" in `danger` with the reason under it. The outcome goes
 when the page is left. The Overview says "restart" for it too; "switch" is for another model.
 
 *Delete* is asked over the dimmed window ("Delete …?"), naming the file and size, with Keep and Delete for good at equal

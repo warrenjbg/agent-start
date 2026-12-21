@@ -8,8 +8,9 @@ use std::time::Instant;
 
 use agent_start_core::config_store;
 use agent_start_core::pyjson::PyValue;
+use agent_start_core::ram_plan::format_gb;
 
-use crate::engine_ctl::{EngineCtl, StopAct, Ui};
+use crate::engine_ctl::{EngineCtl, StopAct, SweepChoice, Ui};
 
 /// state.json: a restart is asked about first (on by default).
 const KEY: &str = "ask_before_restart";
@@ -31,13 +32,13 @@ pub struct Line {
     pub frac: f32,
     /// its buttons ("": not there): when the reply is done, now, not at all
     pub answers: [&'static str; 3],
-    /// the apps to close are chosen on the Overview
-    pub overview: bool,
+    /// the apps to close first are being chosen (on its row, or on the Overview)
+    pub choosing: bool,
 }
 
 impl Line {
     fn new(text: impl Into<String>, tone: i32) -> Line {
-        Line { text: text.into(), note: String::new(), tone, frac: -1.0, answers: [""; 3], overview: false }
+        Line { text: text.into(), note: String::new(), tone, frac: -1.0, answers: [""; 3], choosing: false }
     }
 
     /// It ended without the restart.
@@ -199,7 +200,7 @@ impl Restart {
             Ui::Preparing => {
                 r.starting = true;
                 if s.choosing {
-                    (Line { overview: true, ..Line::new("Choose apps to close", 1) }, false)
+                    (Line { choosing: true, ..Line::new("Choose apps to close", 1) }, false)
                 } else {
                     (Line::new("Checking open apps", 0), false)
                 }
@@ -226,6 +227,38 @@ impl Restart {
         };
         (r.line, r.over) = (line, over);
     }
+}
+
+/// The list of apps to close, in the words of the row that restarts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Apps {
+    /// the total under the apps' sizes ("": the model's need is not known), its figure, and its tone: 0 plain,
+    /// 1 warn, 2 enough
+    pub total: &'static str,
+    pub figure: String,
+    pub tone: i32,
+    pub go: String,
+    pub can_go: bool,
+}
+
+pub fn apps(sw: &SweepChoice) -> Apps {
+    let ticked = sw.rows.iter().filter(|r| r.4);
+    let (n, freed) = ticked.fold((0, 0.0), |(n, mb), r| (n + 1, mb + r.3));
+    let (total, figure, tone) = match &sw.plan {
+        None => ("", String::new(), 0),
+        Some(p) => {
+            let short = p.need_mb - p.available_mb - freed;
+            if short > 0.0 {
+                ("RAM still needed", format_gb(Some(short)), 0)
+            } else if !sw.sure {
+                ("Might not all fit", String::new(), 1) // its need was never measured: no promise
+            } else {
+                ("Enough RAM", String::new(), 2)
+            }
+        }
+    };
+    let go = if n == 0 { "Close & restart".to_string() } else { format!("Close {n} & restart") };
+    Apps { total, figure, tone, go, can_go: n > 0 }
 }
 
 /// The load's phase and how far it is; before the engine's log says anything, only that it loads.
@@ -327,7 +360,7 @@ mod tests {
         r.leave();
         assert!(r.active(), "still there when the page is opened again");
         r.see(&Seen { choosing: true, ..seen(Ui::Preparing) });
-        assert!(r.line().unwrap().overview);
+        assert!(r.line().unwrap().choosing);
         r.see(&Seen { load: Some(("Loading experts".into(), 0.4)), ..seen(Ui::Starting(old)) });
         assert_eq!((text(&r), r.line().unwrap().frac), ("Loading experts", 0.4));
         r.see(&Seen { ready_at: Some(old + Duration::from_secs(9)), ..seen(Ui::Serving) });
@@ -340,6 +373,28 @@ mod tests {
         r.see(&seen(Ui::Stopping));
         r.see(&Seen { ready_at: Some(old + Duration::from_secs(1)), ..seen(Ui::Serving) });
         assert!(r.done());
+    }
+
+    #[test]
+    fn the_apps_to_close_add_up_to_what_is_still_needed() {
+        use agent_start_core::ram_plan::RamPlan;
+        let gb = 1024.0;
+        let plan = RamPlan { need_mb: 52.8 * gb, available_mb: 44.3 * gb, short_mb: 8.5 * gb, preticked_pids: vec![],
+                             freed_mb: 0.0, reachable: true, enough_now: false, summary: String::new(),
+                             detail: String::new() };
+        let row = |pid, n: &str, g: f64| (pid, 1.0, n.to_string(), g * gb, false);
+        let mut sw = SweepChoice { seen: Default::default(), extras: Vec::new(), plan: Some(plan), sure: true,
+                                   rows: vec![row(1, "Brave", 7.6), row(2, "Steam", 1.2)] };
+        let said = |s: &SweepChoice| { let a = apps(s); (a.total, a.figure, a.go, a.can_go) };
+        assert_eq!(said(&sw), ("RAM still needed", "8.5 GB".into(), "Close & restart".into(), false));
+        sw.rows[1].4 = true;
+        assert_eq!(said(&sw), ("RAM still needed", "7.3 GB".into(), "Close 1 & restart".into(), true));
+        sw.rows[0].4 = true;
+        assert_eq!((said(&sw).0, apps(&sw).tone), ("Enough RAM", 2));
+        sw.sure = false;
+        assert_eq!((said(&sw).0, apps(&sw).tone), ("Might not all fit", 1), "never measured: no promise");
+        sw.plan = None;
+        assert_eq!(said(&sw), ("", String::new(), "Close 2 & restart".into(), true));
     }
 
     #[test]
