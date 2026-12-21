@@ -140,7 +140,7 @@ fn head(path: &Path) -> Option<String> {
 }
 
 /// Read up to `max` bytes of a Basalt log; when it grew past that, read the start (its load) and the end (later
-/// replies, or an unload) so neither is cut off.
+/// replies, or an unload). A chunk cut mid-line keeps only its whole lines, so no half line is read as one.
 fn head_max(path: &Path, max: u64) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).ok()?;
@@ -156,7 +156,14 @@ fn head_max(path: &Path, max: u64) -> Option<String> {
     f.seek(SeekFrom::Start(len - half)).ok()?;
     let mut tail = Vec::new();
     f.read_to_end(&mut tail).ok()?;
+    // The head chunk ends where the budget ran out, likely mid-line: keep its whole lines only, so no truncated
+    // line is passed off as one. CRLF logs keep their pairs (the cut before a newline leaves the CR, and the
+    // push below re-adds the LF); a chunk with no line end at all has nothing whole to give.
     let mut out = String::from_utf8_lossy(&first).into_owned();
+    match out.rfind('\n') {
+        Some(at) => out.truncate(at),
+        None => out.clear(),
+    }
     out.push('\n');
     let tail = String::from_utf8_lossy(&tail);
     out.push_str(tail.split_once('\n').map_or(&*tail, |(_, rest)| rest));
@@ -234,6 +241,25 @@ mod tests {
         let text = head_max(&path, 2048).unwrap();
         assert!(text.contains("[server] loaded ") && text.contains("model unloaded"));
         assert!(basalt_log::loaded(&text, r"D:\m\Mistral-5-Nano-Preview-MXFP4.basalt").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cut_mid_line_leaves_no_half_line_behind() {
+        let dir = std::env::temp_dir().join(format!("agentstart-runfit-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // the cut (max / 2 = 200) lands inside the marked line: only whole lines of the head chunk may remain
+        for (tag, nl) in [("lf", "\n"), ("crlf", "\r\n")] {
+            let marker = format!("CUT-ME {}{nl}", "x".repeat(300));
+            let filler = format!("[server] filler line{nl}").repeat(20);
+            let body = format!("start line{nl}{marker}{filler}END line{nl}");
+            let path = dir.join(format!("cut-{tag}.log"));
+            std::fs::write(&path, &body).unwrap();
+            let text = head_max(&path, 400).unwrap();
+            assert!(!text.contains("CUT-ME"), "{tag}: the cut line goes whole or not at all");
+            assert!(text.contains(&format!("start line{nl}")), "{tag}: whole lines of the head stay");
+            assert!(text.contains("END line"), "{tag}: the end of the log stays");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
