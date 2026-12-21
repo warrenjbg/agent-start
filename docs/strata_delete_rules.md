@@ -19,9 +19,9 @@ normal one and the 512K one).
 1. **Only the `.gguf` files the launcher's run config names are deleted,** plus the other parts of a split file when
    it names the first one (the two Swift launchers name part 1 of 2). That is nearly all of the space the launcher uses.
    Files next to them that no run config names stay: the Q6 and Q8 folders each hold an unused part 1 (28 and 38 GB).
-2. **The pack folder, helper files, run config and launcher stay.** Deleting a folder means deleting whatever is in
-   it, which breaks the app's rule of removing only files the user was shown. The launcher then shows "Model files
-   missing" and can't be used until the files are back.
+2. **The pack folder, helper files, run config and launcher stay** (rule 7 is the one exception). Deleting a folder
+   means deleting whatever is in it, which breaks the app's rule of removing only files the user was shown. The launcher
+   then shows "Model files missing" and can't be used until the files are back.
 3. **The question lists everything:** each file with its size and folder, the total, and every other launcher that
    uses any of them ("Also used by run-...-512k.bat, which will stop working"). A file whose data has another name on
    disk (a hard link: the Q6 and Q8 models share their part 2 that way) is marked as freeing nothing, and a launcher
@@ -36,6 +36,12 @@ normal one and the 512K one).
 5. **All files are checked before the first is deleted,** and each is checked again right before its own removal, with
    the same single-file delete as today. If one fails part way, the app stops and says which files went and which stayed.
 6. **Deleting is permanent,** as on the other tabs.
+7. **A launcher whose model files are all gone can be removed itself** (the owner's decision, 2026-12-21): the
+   `run-*.bat`, then its run config when that is `strata-*.json` of the same name in the same folder and no other
+   launcher names it. Nothing else goes: the pack folder and the helper files stay. Rules 4 to 6 hold here too: not the
+   launcher or run config Strata is set to start (in use or parked), not while a Strata runs, not while another launcher
+   cannot be read. A model file that only cannot be reached (its drive is not there) is not gone, and a run config that
+   names no model file is no proof that one is missing.
 
 The llama.cpp tab follows along: a file of its folder that Strata is set to start stays, and while Strata runs so does
 every file a launcher uses.

@@ -222,8 +222,11 @@ when the page is left. The Overview says "restart" for it too; "switch" is for a
 widths (Escape or a click beside it keeps, no key says yes, and the red one waits 0.4 s so a double click is no answer).
 None is offered while a switch is on its way. A Strata launcher's question lists every file with its folder and size,
 what it frees, and the other launchers that stop working (docs/strata_delete_rules.md); with a file gone its row says
-"Model files missing" and has no Use, strip or Check fit. Use on another engine's model switches the engine too; while
-one serves it asks in place first ("Turn off and switch"), and the new one is not started.
+"Model files missing" and has no Use, strip or Check fit. With all of them gone the … menu has "Remove launcher" in
+Delete's place ("Starts next" when it is the one set). Its question is one centred line, "Deletes its 2 launcher files
+for good", with a chevron: the file names drop down while it is pointed at, or with Tab; Keep and Remove. Use on another
+engine's model switches the engine too; while one serves it asks in place first ("Turn off and switch"), and the new one
+is not started.
 
 *The download page:* the repo field and List in one row, the files as ticked rows on dividers, a thin progress bar with
 "1.2 of 2.5 GB · 41 MB/s · about 3 min left" under it, the buttons at the right with Download last.

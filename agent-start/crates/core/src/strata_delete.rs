@@ -3,8 +3,11 @@
 //! A launcher's model is several .gguf files, and launchers share them. [`plan`] works out which files would go and
 //! refuses, with nothing touched, unless every rule holds; the question shows that very [`Plan`]; [`run`] makes the
 //! plan again from fresh facts, goes on only when it is the same, and hands the files one by one to
-//! [`model_files::delete`], the one call that removes a file. The pack folder, the helper files, the run config and
-//! the launcher itself are never touched.
+//! [`model_files::delete`], the one call that removes a file. The pack folder and the helper files are never
+//! touched; nor are the run config and the launcher while the model is there.
+//!
+//! A launcher whose model files are all gone can start nothing: then the launcher itself goes, with its run config
+//! when that one is named after it, lies beside it and is no other launcher's ([`Plan::own`]). The same rules hold.
 //!
 //! Refused when: a Strata runs (its command line names a run config, not the files) or may run; a launcher or run
 //! config of the Strata folders cannot be read (it might use the files too); a file belongs to what Strata, or
@@ -27,6 +30,8 @@ use crate::strata_tuning;
 pub struct Launcher {
     /// the run-*.bat, absolute
     pub path: String,
+    /// the run config it names, there or not
+    pub config: String,
     /// the .gguf files its arguments name, every part of a split one: what a delete is about
     pub files: Vec<String>,
     /// every .gguf file its run config names anywhere
@@ -45,6 +50,8 @@ pub struct Facts {
     pub running: Option<String>,
     /// every .gguf file an engine is set to start with, in use or parked
     pub selected: Vec<String>,
+    /// every launcher and run config an engine is set to start, in use or parked
+    pub selected_launch: Vec<String>,
     /// llama.cpp's models folder
     pub llama_folder: String,
     /// model_files::serving_paths
@@ -58,10 +65,19 @@ pub struct Plan {
     pub id: String,
     pub launcher: String,
     pub files: Vec<ModelFile>,
+    /// the launcher and its run config, when there are no model files left (`files` is empty then)
+    pub own: Vec<ModelFile>,
     /// for each file: its data has another name on disk too (a hard link), so removing this one frees nothing
     pub linked: Vec<bool>,
     /// the other launchers that use one of the files (their names)
     pub also: Vec<String>,
+}
+
+impl Plan {
+    /// Everything that goes: the model files, or the launcher's own.
+    pub fn all(&self) -> &[ModelFile] {
+        if self.own.is_empty() { &self.files } else { &self.own }
+    }
 }
 
 /// What a delete did.
@@ -202,6 +218,41 @@ fn check_file(file: &ModelFile, facts: &Facts, fs: &dyn ModelFs) -> Result<(), S
     model_files::check(file, &folder, &facts.serving, fs).map_err(|e| e.message)
 }
 
+/// The rules for a launcher or run config that is to go, model_files' own checks last.
+fn check_own(file: &ModelFile, id: &str, facts: &Facts, fs: &dyn ModelFs) -> Result<(), String> {
+    let name = model_files::label(file);
+    if any_same(&file.path, &facts.selected_launch, fs) {
+        return Err(format!("{name} is what Strata is set to start; choose another model first."));
+    }
+    if facts.launchers.iter().any(|l| ntpath::normcase(&l.path) != id && same(&file.path, &l.config, fs)) {
+        return Err(format!("{name} is used by another launcher, so it was not deleted."));
+    }
+    model_files::check_launcher(file, &ntpath::dirname(&file.path), fs).map_err(|e| e.message)
+}
+
+/// The files of launcher `l` itself, whose model is gone: the launcher, then its run config if that is its alone.
+fn own_files(l: &Launcher, facts: &Facts, fs: &dyn ModelFs) -> Result<Vec<ModelFile>, String> {
+    let stem = |p: &str| model_files::launcher_stem(&ntpath::basename(p));
+    let shared = facts.launchers.iter().any(|o| o.path != l.path && same(&l.config, &o.config, fs));
+    let its = stem(&l.config).is_some() && stem(&l.config) == stem(&l.path) && !shared
+        && ntpath::normcase(&ntpath::dirname(&l.config)) == ntpath::normcase(&ntpath::dirname(&l.path));
+    // a launcher set to start by its run config alone stays as well
+    if any_same(&l.path, &facts.selected_launch, fs) || any_same(&l.config, &facts.selected_launch, fs) {
+        let name = ntpath::basename(&l.path);
+        return Err(format!("{name} is what Strata is set to start; choose another model first."));
+    }
+    let mut out = Vec::new();
+    for p in [Some(&l.path), its.then_some(&l.config)].into_iter().flatten() {
+        let name = ntpath::basename(p);
+        match fs.lstat(p) {
+            Ok(st) => out.push(ModelFile { path: p.clone(), name, size: st.size, mtime_ns: st.mtime_ns }),
+            Err(StatError::NotFound) if *p == l.config && surely_gone(p, fs) => {}
+            Err(_) => return Err(format!("{name} could not be read, so nothing was deleted.")),
+        }
+    }
+    Ok(out)
+}
+
 /// llama.cpp's tab, about a file of its folder: why Strata still needs it (None: it does not). A file Strata is set
 /// to start stays, and while Strata runs so does every file a launcher uses.
 pub fn strata_needs(path: &str, name: &str, facts: &Facts, fs: &dyn ModelFs) -> Option<String> {
@@ -242,7 +293,15 @@ pub fn plan(facts: &Facts, id: &str, fs: &dyn ModelFs) -> Result<Plan, String> {
     }
     let launcher = ntpath::basename(&l.path);
     if files.is_empty() {
-        return Err(format!("{launcher} has no model files left to delete."));
+        // no file named, by a run config that is there: it may start something this app does not know
+        if l.files.is_empty() && !surely_gone(&l.config, fs) {
+            return Err(format!("{launcher} does not say which model files it uses, so nothing was deleted."));
+        }
+        let own = own_files(l, facts, fs)?;
+        for f in &own {
+            check_own(f, id, facts, fs)?;
+        }
+        return Ok(Plan { id: id.to_string(), launcher, files, own, linked, also: Vec::new() });
     }
     for f in &files {
         check_file(f, facts, fs)?;
@@ -253,11 +312,15 @@ pub fn plan(facts: &Facts, id: &str, fs: &dyn ModelFs) -> Result<Plan, String> {
         .filter(|o| ntpath::normcase(&o.path) != id && files.iter().any(|f| any_same(&f.path, &o.uses, fs)))
         .map(|o| ntpath::basename(&o.path))
         .collect();
-    Ok(Plan { id: id.to_string(), launcher, files, linked, also })
+    Ok(Plan { id: id.to_string(), launcher, files, own: Vec::new(), linked, also })
 }
 
-/// The question: every file with its size and folder, the total, and what stops working.
+/// The question: every file with its size and folder, the total, and what stops working. A launcher without model
+/// files: the names of its own files, a line each (the app words the rest).
 pub fn question(p: &Plan) -> String {
+    if !p.own.is_empty() {
+        return p.own.iter().map(model_files::label).collect::<Vec<_>>().join("\n");
+    }
     let frees: u64 = p.files.iter().zip(&p.linked).filter(|(_, l)| !**l).map(|(f, _)| f.size).sum();
     let frees = if frees > 0 { format!("This frees {} and", fmt_size(frees)) } else { "This".into() };
     let n = p.files.len();
@@ -298,16 +361,22 @@ pub fn run(asked: &Plan, facts: &dyn Fn() -> Result<Facts, String>, fs: &dyn Mod
                 Ok(_) => "The files or launchers changed since the question was shown, so nothing was deleted.".into(),
                 Err(e) => e,
             });
-            out.stayed = names(&asked.files);
+            out.stayed = names(asked.all());
             return out;
         }
     };
-    for (i, f) in asked.files.iter().enumerate() {
+    let own = !asked.own.is_empty();
+    for (i, f) in asked.all().iter().enumerate() {
         let mut one = || -> Result<u64, String> {
             if i > 0 {
                 now = facts()?;
             }
             may_delete_now(&now)?;
+            if own {
+                check_own(f, &asked.id, &now, fs)?;
+                // a few KB: not worth a word about what was freed
+                return model_files::delete_launcher(f, &ntpath::dirname(&f.path), fs).map(|_| 0).map_err(|e| e.message);
+            }
             check_file(f, &now, fs)?;
             model_files::delete(f, &ntpath::dirname(&f.path), &now.serving, fs).map_err(|e| e.message)
         };
@@ -318,7 +387,7 @@ pub fn run(asked: &Plan, facts: &dyn Fn() -> Result<Facts, String>, fs: &dyn Mod
             }
             Err(e) => {
                 out.stopped = Some(e);
-                out.stayed = names(&asked.files[i..]);
+                out.stayed = names(&asked.all()[i..]);
                 return out;
             }
         }

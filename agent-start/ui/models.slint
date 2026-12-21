@@ -29,6 +29,7 @@ export struct FileRow {
     startable: bool,    // it has a Use button ...
     usable: bool,       // ... that can be pressed now (not while an engine starts or stops)
     deletable: bool,    // the folder view takes a delete question about it now
+    removes: bool,      // no model file is left: the delete is of the launcher itself ("Remove launcher")
     kept: string,       // why it has no delete (empty: nothing to say), and the same in two words
     kept-short: string,
     fav: bool,          // a favourite (listed first, its star always shown)
@@ -99,6 +100,7 @@ export global ModelsData {
     in-out property <string> asking-name;   // the model a delete question is about
     in-out property <string> confirm-label: "Delete for good";
     in-out property <bool> confirm-deletes: true; // a delete: asked over the window (DeletePanel), not in the row
+    in-out property <string> remove-line;   // a launcher without its model goes: its one line (question: the files)
     in-out property <string> keep-label: "Keep";
     in-out property <bool> can-mute;        // the question can be left out from now on ("Don't ask again")
     in-out property <bool> mute;            // … and that is ticked
@@ -1441,7 +1443,8 @@ component ModelRow inherits FocusScope {
     property <RowAction> it-details: { icon: "\u{E946}", label: root.details ? "Hide details" : "Details", key: "",
         act: 1, on: true };
     property <RowAction> it-folder: { icon: "\u{E8B7}", label: "Open folder", key: "O", act: 2, on: true };
-    property <RowAction> it-delete: { icon: "\u{E74D}", label: "Delete", act: 3, on: root.item.deletable,
+    property <RowAction> it-delete: { icon: "\u{E74D}", label: root.item.removes ? "Remove launcher" : "Delete",
+        act: 3, on: root.item.deletable,
         key: root.item.deletable ? "Del" : root.item.kept-short };
     property <[RowAction]> menu-items: root.shows == 3
         ? [root.it-again, root.it-details, root.it-folder, root.it-delete]
@@ -1450,7 +1453,8 @@ component ModelRow inherits FocusScope {
     menu := PopupWindow {
         x: root.width - self.width;
         y: 48px;
-        width: root.item.kept-short != "" || (root.shows == 3 && !root.can-check) ? 200px : 176px;
+        width: root.item.removes && root.item.kept-short != "" ? 220px
+            : root.item.removes || root.item.kept-short != "" || (root.shows == 3 && !root.can-check) ? 200px : 176px;
         height: root.menu-items.length * 30px + 8px;
         menu-keys := FocusScope {
             property <int> at: 0;
@@ -1597,8 +1601,12 @@ component PickFile inherits FocusScope {
 
 // "Delete …?" over the whole window: the files and their sizes, then Keep or Delete for good.
 // Escape, or a click beside it, keeps; no other key does anything.
+// "Remove …?" for a launcher whose model is gone says one line; the files drop down from it (pointed at, or Tab).
 export component DeletePanel inherits Rectangle {
     background: Theme.bg.with-alpha(0.72);
+    property <bool> removes: ModelsData.remove-line != "";
+    property <bool> named;      // Tab: the files of a launcher
+    property <length> dropped;  // how much they add: the panel grows down, its line stays where it is
     property <bool> ready;      // not at once: the second click of a double click on the bin is no yes
     Timer {
         interval: 400ms;
@@ -1613,6 +1621,7 @@ export component DeletePanel inherits Rectangle {
         init => { self.focus(); }
         key-pressed(e) => {
             if e.text == Key.Escape { ModelsData.keep(); }
+            if e.text == Key.Tab { root.named = !root.named; }
             return accept;
         }
     }
@@ -1620,7 +1629,7 @@ export component DeletePanel inherits Rectangle {
         x: 16px;
         width: parent.width - 32px;
         height: min(parent.height - 32px, head.preferred-height + body.preferred-height + foot.preferred-height);
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - self.height + root.dropped) / 2;
         background: Theme.surface;
         border-radius: Theme.radius-block;
         border-width: 1px;
@@ -1634,9 +1643,10 @@ export component DeletePanel inherits Rectangle {
             width: parent.width;
             height: self.preferred-height;
             padding: 16px;
-            padding-bottom: 8px;
+            padding-bottom: root.removes ? 4px : 8px;
             title := Text {
-                text: "Delete " + ModelsData.asking-name + "?";
+                text: (root.removes ? "Remove " : "Delete ") + ModelsData.asking-name + "?";
+                horizontal-alignment: root.removes ? center : left;
                 color: Theme.text;
                 font-size: Theme.fs-name;
                 font-weight: 600;
@@ -1655,7 +1665,44 @@ export component DeletePanel inherits Rectangle {
                 height: self.preferred-height;
                 padding-left: 16px;
                 padding-right: 16px;
-                Text {
+                if root.removes: line-ta := TouchArea {
+                    height: self.preferred-height;
+                    property <bool> shown: root.named || self.has-hover;
+                    changed shown => { if !self.shown { root.dropped = 0px; } }
+                    accessible-role: text;
+                    accessible-label: ModelsData.remove-line;
+                    accessible-description: ModelsData.question;
+                    VerticalLayout {
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 5px;
+                            Text {
+                                text: ModelsData.remove-line;
+                                color: Theme.text-2;
+                                font-size: Theme.fs-body;
+                            }
+                            Text {
+                                text: root.named || line-ta.has-hover ? Theme.i-chevron-up : Theme.i-chevron-down;
+                                font-family: Theme.icon-font;
+                                font-size: 8px;
+                                color: Theme.text-2;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if root.named || line-ta.has-hover: files := VerticalLayout {
+                            padding-top: 6px;
+                            init => { root.dropped = self.preferred-height; }
+                            Text {
+                                text: ModelsData.question;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                if !root.removes: Text {
                     text: ModelsData.question;
                     color: Theme.text-2;
                     font-size: Theme.fs-body;

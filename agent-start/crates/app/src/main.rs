@@ -691,6 +691,7 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
             restarting: r.current && under_way,
             missing: r.missing,
             deletable: r.deletable,
+            removes: r.removes,
             kept: r.kept.into(),
             kept_short: r.kept_short.into(),
             group: r.group.into(),
@@ -765,7 +766,9 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
     let name = w.get_rows().iter().find(|r| r.id == v.asking).map(|r| r.name);
     w.set_asking_name(name.unwrap_or_else(|| "this model".into()));
     w.set_asking(v.asking.into());
-    w.set_question(if v.deletes { models_page::delete_body(&v.question) } else { v.question }.into());
+    w.set_remove_line(if v.removes { models_page::remove_line(&v.question) } else { String::new() }.into());
+    let deletes = v.deletes && !v.removes;
+    w.set_question(if deletes { models_page::delete_body(&v.question) } else { v.question }.into());
     w.set_confirm_label(v.confirm.into());
     w.set_confirm_deletes(v.deletes);
     w.set_message(v.message.into());

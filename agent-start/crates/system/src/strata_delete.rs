@@ -66,12 +66,13 @@ fn launcher_of(path: &str) -> Result<Option<Launcher>, String> {
     let (files, uses) = config_files(&config)
         .map_err(|e| format!("{} of {name} {e}", ntpath::basename(&config)))?
         .unwrap_or_default();
-    Ok(Some(Launcher { path: path.to_string(), files, uses }))
+    Ok(Some(Launcher { path: path.to_string(), config: ntpath::normpath(&config), files, uses }))
 }
 
 /// The files Strata is set to start with according to one set of launch settings (the active ones, or a parked
-/// profile): those of the run config its command names, and of its launcher.
-fn selected_of(launch: &PyValue) -> Result<Vec<String>, String> {
+/// profile): those of the run config its command names, and of its launcher. That run config, the launcher and the
+/// one it names are added to `launch_files`.
+fn selected_of(launch: &PyValue, launch_files: &mut Vec<String>) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let cmd = launch_cmd(launch);
     let script = |t: &String| is_server_script(t) || ntpath::basename(t).eq_ignore_ascii_case("server.py");
@@ -89,6 +90,7 @@ fn selected_of(launch: &PyValue) -> Result<Vec<String>, String> {
         }
         for c in configs {
             let c = c.trim().trim_matches('"');
+            launch_files.push(ntpath::normpath(c));
             let found = config_files(c).map_err(|e| format!("The run config Strata is set to start ({c}) {e}"))?;
             out.extend(found.unwrap_or_default().1);
         }
@@ -96,7 +98,11 @@ fn selected_of(launch: &PyValue) -> Result<Vec<String>, String> {
     if let serde_json::Value::Object(m) = launch.to_serde()
         && let Some(bat) = launcher_bat::configured_bat(&m)
     {
-        out.extend(launcher_of(&bat)?.map(|l| l.uses).unwrap_or_default());
+        launch_files.push(ntpath::normpath(&bat));
+        if let Some(l) = launcher_of(&bat)? {
+            launch_files.push(l.config);
+            out.extend(l.uses);
+        }
     }
     Ok(out)
 }
@@ -170,7 +176,7 @@ fn facts_on_disk(cfg: &PyValue, strata: &PyValue, llama_folder: &str) -> Facts {
                                              py_str(other).chars().take(20).collect::<String>())),
     }
     for launch in launches {
-        match selected_of(launch) {
+        match selected_of(launch, &mut f.selected_launch) {
             Ok(s) => f.selected.extend(s),
             Err(e) => unread.push(e),
         }
@@ -272,6 +278,24 @@ mod tests {
         assert_eq!((o.freed, o.stopped.clone()), (30, None), "{}", outcome_line(&o));
         assert!(!pc.there(r"m\a-00001-of-00002.gguf") && !pc.there(r"m\a-00002-of-00002.gguf"));
         for kept in [r"m\b.gguf", r"pack\p.bin", r"bats\run-a.bat", r"bats\strata-a.json", r"bats\run-a-512k.bat"] {
+            assert!(pc.there(kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_launcher_whose_model_is_gone_goes_itself() {
+        let pc = Pc::new("own");
+        for part in [r"m\a-00001-of-00002.gguf", r"m\a-00002-of-00002.gguf"] {
+            std::fs::remove_file(pc.p(part)).unwrap();
+        }
+        // the one Strata is parked with stays, whichever of the two its settings name
+        assert!(plan(&pc.facts("a"), &pc.id("a"), &WinModelFs).unwrap_err().contains("set to start"));
+        let p = plan(&pc.facts("b"), &pc.id("a"), &WinModelFs).unwrap();
+        let o = run(&p, &|| Ok(pc.facts("b")), &WinModelFs);
+        assert_eq!(outcome_line(&o), "Deleted run-a.bat and strata-a.json.");
+        assert!(!pc.there(r"bats\run-a.bat") && !pc.there(r"bats\strata-a.json"));
+        for kept in [r"bats\run-a-512k.bat", r"bats\strata-a-512k.json", r"bats\run-b.bat", r"bats\strata-b.json",
+                     r"m\b.gguf", r"pack\p.bin"] {
             assert!(pc.there(kept), "{kept}");
         }
     }

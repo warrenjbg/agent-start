@@ -90,7 +90,7 @@ fn launchers(serving: bool) -> Vec<FileRow> {
         FileRow { tunable: true, ..model("iq3_s", "79.3 GB", "") },
         FileRow {
             size: "".into(), size_open: "1M context".into(), warn: "Model files missing".into(), missing: true,
-            startable: false, usable: false, deletable: false, ..model("swift-iq3_s", "", "1M")
+            startable: false, usable: false, deletable: true, removes: true, ..model("swift-iq3_s", "", "1M")
         },
     ]
 }
@@ -340,6 +340,7 @@ pub(super) fn pictures(win: &Win, dir: &std::path::Path, light: bool) {
         id: String::new(),
         launcher: "run-qwen4-35b.bat".into(),
         files: vec![file("trunk40.gguf", 22), file("Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf", 11)],
+        own: Vec::new(),
         linked: vec![false, true],
         also: vec!["run-qwen4-35b-512k.bat".into()],
     };
@@ -353,6 +354,23 @@ pub(super) fn pictures(win: &Win, dir: &std::path::Path, light: bool) {
     w.set_question(format!("{question}\n{}", "\n• one-more-part-of-it.gguf (1.0 GB)".repeat(30)).into());
     shoot(win, &ui, 330, 900, &dir.join(format!("models-delete-long-{t}.bmp")));
     delete_panel(win, &ui, &question);
+    remove_menu(win, &ui, dir, t);
+    // a launcher whose model is gone: one line, its files drop down
+    w.set_asking("swift-iq3_s".into());
+    w.set_asking_name("swift-iq3_s".into());
+    let files = "run-swift-iq3_s.bat\nstrata-swift-iq3_s.json";
+    w.set_remove_line(crate::models_page::remove_line(files).into());
+    w.set_question(files.into());
+    w.set_confirm_label("Remove".into());
+    shot("remove");
+    win.set_size(slint::PhysicalSize::new(330, 616));
+    ui.show().unwrap();
+    settle();
+    key(win, Key::Tab);
+    frame(win, 330, 616, &dir.join(format!("models-remove-files-{t}.bmp")));
+    ui.hide().unwrap();
+    w.set_remove_line("".into());
+    w.set_confirm_label("Delete for good".into());
     w.set_question("".into());
 
     download(win, &ui, dir, t);
@@ -624,6 +642,34 @@ fn restart(win: &Win, ui: &AppWindow, dir: &std::path::Path, t: &str) {
     say(&line("", 0));
     w.set_restart(FitView::default());
     w.set_keep_label("Keep".into());
+}
+
+/// The menu of a launcher whose model is gone: Remove launcher, and greyed when Strata starts it next.
+fn remove_menu(win: &Win, ui: &AppWindow, dir: &std::path::Path, t: &str) {
+    let w = ui.global::<ModelsData>();
+    w.set_question("".into());
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let l = log.clone();
+    w.on_delete(move |id| l.borrow_mut().push(id.into()));
+    let all = launchers(false);
+    let gone = all[5].clone();
+    let next = FileRow { deletable: false, kept_short: "Starts next".into(), current: true, ..gone.clone() };
+    win.set_size(slint::PhysicalSize::new(330, 616));
+    for (row, name, deleted) in [(gone, "remove", 1), (next, "remove-next", 0)] {
+        set_rows(&w, vec![row, all[1].clone()]);
+        w.set_open_row("swift-iq3_s".into());
+        ui.show().unwrap();
+        settle();
+        click(win, 268.0, LIST_Y + 28.0);
+        frame(win, 330, 616, &dir.join(format!("models-menu-{name}-{t}.bmp")));
+        key(win, Key::DownArrow);
+        key(win, Key::Return);
+        assert_eq!(std::mem::take(&mut *log.borrow_mut()).len(), deleted, "{name}");
+        key(win, Key::Escape);
+        ui.hide().unwrap();
+    }
+    w.set_open_row("".into());
+    set_rows(&w, all);
 }
 
 /// The apps to close before the restart: nothing ticked, two ticked and still short, enough; its clicks.

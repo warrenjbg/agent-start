@@ -163,6 +163,8 @@ pub struct View {
     pub confirm: &'static str,
     /// yes deletes for good (a red button); else it switches engines
     pub deletes: bool,
+    /// ... a launcher whose model files are gone; the question is its files' names
+    pub removes: bool,
     pub message: String,
     pub tone: i32,
     pub hf_rows: Vec<(String, String, String, bool, bool)>,
@@ -1073,9 +1075,11 @@ impl ModelsCtl {
             confirm: match &self.switch_ask {
                 Some(_) if self.restart_ask => "Restart",
                 Some(_) => "Turn off and switch",
+                None if self.strata.removes() => "Remove",
                 None => "Delete for good",
             },
             deletes: self.switch_ask.is_none(),
+            removes: self.switch_ask.is_none() && self.strata.removes(),
             message: message.to_string(),
             tone: t,
             hf_rows,

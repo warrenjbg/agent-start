@@ -109,6 +109,8 @@ pub struct PageRow {
     /// it has a Use button at all: a model of the engine that is not the one set, with its files there
     pub startable: bool,
     pub deletable: bool,
+    /// a Strata launcher with no model file left: the delete is of the launcher itself
+    pub removes: bool,
     /// why it has no delete, when that is not plain to see ("": nothing to say)
     pub kept: String,
     /// ... in two words, beside the greyed Delete
@@ -150,6 +152,14 @@ pub fn delete_body(question: &str) -> String {
     match what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
         Some((name, size)) => format!("{name}, {size}.\n{rest}"),
         None => format!("{what}. {rest}"),
+    }
+}
+
+/// The one line of the question about a launcher whose model files are gone; its `files`, a line each, drop down.
+pub fn remove_line(files: &str) -> String {
+    match files.lines().count() {
+        1 => "Deletes its launcher file for good".into(),
+        n => format!("Deletes its {n} launcher files for good"),
     }
 }
 
@@ -226,9 +236,10 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         };
         let size = size.map(fmt_size).unwrap_or_default();
         let engine = crate::picker_ctl::ENGINES.iter().find(|(e, _)| *e == p.engine).map_or("", |(_, n)| *n);
+        let removes = p.engine == "strata" && shelf.is_some_and(|s| s.missing && !s.left);
         let (kept, kept_short) = if state == "In use" {
             ("In use now, so it can't be deleted.".to_string(), "In use now")
-        } else if chosen && shelf.is_some_and(|s| s.left) {
+        } else if chosen && (removes || shelf.is_some_and(|s| s.left)) {
             (format!("{engine} starts this one next, so it can't be deleted. Use another {engine} model first."),
              "Starts next")
         } else {
@@ -323,11 +334,12 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             usable: p.enabled && shelf.is_some_and(|s| !s.missing) && !current,
             startable: shelf.is_some_and(|s| !s.missing) && !current,
             // the model an engine is set to start stays, parked or not (for a pack delete_pack refuses it too)
-            // a Strata launcher with model files: core::strata_delete decides when it is asked
+            // a Strata launcher, its model files or itself: core::strata_delete decides when it is asked
             deletable: p.can_delete && !chosen && match file {
                 Some(f) => f.selectable,
-                None => p.engine == "strata" && shelf.is_some_and(|s| s.left),
+                None => p.engine == "strata" && shelf.is_some_and(|s| s.left || removes),
             },
+            removes,
             kept,
             kept_short: kept_short.into(),
             fav: facts.fav,
@@ -587,13 +599,19 @@ mod tests {
         assert!(!r[0].deletable && r[1].deletable);
         // parked behind another engine it stays just the same
         assert!(!rows(&page("strata", false, &sh, &[], &sizes, &[]))[0].deletable);
-        // one file gone: cannot be used, the rest may still go; all gone: nothing left to delete
+        // one file gone: cannot be used, the rest may still go; all gone: the launcher itself may
         sh[1].missing = true;
         let r = rows(&page("strata", true, &sh, &[], &sizes, &[]));
         assert_eq!((r[1].second.as_str(), r[1].warn.as_str(), r[1].missing), ("", "Model files missing", true));
-        assert!(!r[1].usable && r[1].deletable);
+        assert!(!r[1].usable && r[1].deletable && !r[1].removes);
         sh[1].left = false;
-        assert!(!rows(&page("strata", true, &sh, &[], &sizes, &[]))[1].deletable);
+        let r = rows(&page("strata", true, &sh, &[], &sizes, &[]));
+        assert!(r[1].deletable && r[1].removes && !r[0].removes);
+        // not the one Strata starts next
+        (sh[0].current, sh[1].current) = (false, true);
+        let r = rows(&page("strata", false, &sh, &[], &sizes, &[]));
+        assert!(!r[1].deletable && r[1].removes && r[1].kept_short == "Starts next", "{:?}", r[1]);
+        (sh[0].current, sh[1].current) = (true, false);
         // a question is up already, or a switch is on its way
         sh[1].left = true;
         assert!(!rows(&PageIn { can_delete: false, ..page("strata", true, &sh, &[], &sizes, &[]) })[1].deletable);
