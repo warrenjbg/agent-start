@@ -361,7 +361,9 @@ def test_real_launch() -> None:
         time.sleep(0.3)
         check("relaunched(): gone once the app has exited", reopen.relaunched() == set(), str(reopen.relaunched()))
         # cwd gone -> falls back to the exe's folder
-        r2 = LaunchRecord.from_dict({**r.to_dict(), "cwd": str(TMP / "gone-dir")})
+        gone = str(TMP / "gone-dir")
+        # sealed with that folder: a broken seal would start python without its script, and that ends at once
+        r2 = LaunchRecord.from_dict({**r.to_dict(), "cwd": gone, "argv_seal": reopen.seal_argv(r.exe, r.cmdline, gone)})
         ok, why = reopen.launch(r2)
         want = os.path.normcase(os.path.realpath(os.path.dirname(r.exe)))
         deadline, cwds = time.time() + 10, []           # a busy PC can need more than a second to start it
