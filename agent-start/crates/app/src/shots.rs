@@ -702,9 +702,12 @@ fn fit_states(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path::
            "Adjusted from this PC's runs, 20 Dec · 7 runs", "");
     shot("short");
     answer("Reads from SSD", 1, "about 15.9 GB needed · 15.9 GB free", "about 55.8 GB needed · 47.5 GB free",
-           "977,920 tokens", "Estimated by Basalt",
+           "up to 977,920 tokens", "Estimated by Basalt",
            "Basalt counts the picture reader in RAM; a patched Basalt may need less");
     shot("basalt");
+    answer("Needs system RAM", 0, "about 14.2 GB needed · 14.2 GB free", "about 16.2 GB needed · 47.4 GB free",
+           "up to 7,936 tokens fit in VRAM", "Estimated by llama.cpp", "");
+    shot("llama");
     answer("Does not fit", 2, "about 5.4 GB needed · 4.0 GB free", "", "", "Estimated from Strata's rules",
            "The card needs 1.4 GB more free to start");
     shot("no");

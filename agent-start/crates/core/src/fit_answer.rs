@@ -110,7 +110,8 @@ pub struct Answer {
     pub verdict: Verdict,
     pub vram: Amount,
     pub ram: Amount,
-    /// the largest context that starts with these settings, when the engine says it
+    /// the largest context that starts with these settings, when the engine says it (llama.cpp: the largest with
+    /// every layer on the card; a larger one still starts, with some in RAM)
     pub largest: Option<i64>,
     pub source: Source,
     /// a reason or a caveat, one line each
@@ -159,13 +160,14 @@ impl Answer {
         // an answer without a single figure is only its reason
         let figures = self.vram.need.is_some() || self.ram.need.is_some();
         let line = |a: &Amount| if figures { amount(a) } else { String::new() };
+        let on_card = if matches!(self.source, Source::LlamaTool | Source::File) { " fit in VRAM" } else { "" };
+        let largest = |n| format!("up to {} tokens{on_card}", crate::text_util::thousands(n));
         Shown {
             verdict: self.verdict.label(),
             tone: self.verdict.tone(),
             vram: line(&self.vram),
             ram: line(&self.ram),
-            largest: self.largest.filter(|n| *n > 0).map(|n| format!("{} tokens", crate::text_util::thousands(n)))
-                .unwrap_or_default(),
+            largest: self.largest.filter(|n| *n > 0).map(largest).unwrap_or_default(),
             source: self.source.text(),
             note: self.notes.join("\n"),
         }
@@ -207,7 +209,9 @@ mod tests {
         let s = a.shown();
         assert_eq!(s.vram, "not known");
         assert_eq!(s.ram, "about 55.8 GB needed · 47.5 GB free");
-        assert_eq!(s.largest, "977,920 tokens");
+        assert_eq!(s.largest, "up to 977,920 tokens");
+        let llama = Answer { largest: Some(7936), source: Source::LlamaTool, ..a.clone() };
+        assert_eq!(llama.shown().largest, "up to 7,936 tokens fit in VRAM", "a larger one starts too, partly in RAM");
         assert_eq!(s.source, "Measured on this PC, 20 Dec · 3 runs");
         assert_eq!(Source::Measured { runs: 1, on: None }.text(), "Measured on this PC · 1 run");
         assert_eq!(Source::Strata { older: true }.text(), "Estimated from an older Strata's rules");

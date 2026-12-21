@@ -182,7 +182,7 @@ It checks the settings the row would start with, a pick not used yet included. W
 "Checking… up to a minute" in `muted` beside it ("Stopping…" until the worker has ended), and the strip stays open. The answer goes
 under it, in the row: the verdict in `fs-body` 600 (`text`; `warn` for "~4.0 GB short" and "Reads from SSD"; `danger`
 for "Does not fit"), then VRAM and RAM lines (a 44 px `muted` label, the figures in `text-2`: "about 15.9 GB needed ·
-15.9 GB free", or "not known" when the source does not say), "Context up to 32,768 tokens" when the engine says it, the source in `muted` ("Measured on this PC,
+15.9 GB free", or "not known" when the source does not say), "Context up to 32,768 tokens" when the engine says it (llama.cpp: "… fit in VRAM"), the source in `muted` ("Measured on this PC,
 21 Dec · 3 runs", "Estimated by Basalt", "Estimated from Strata's rules") and its reasons under it. A failed check is
 one `warn` line, "Couldn't check · <why>". While any engine is on, starting or stopping the button is disabled and
 "Turn the engine off to check" stands beside it; an answer from a planner goes when an engine starts, one read from

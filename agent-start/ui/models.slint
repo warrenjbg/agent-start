@@ -860,7 +860,7 @@ component ModelRow inherits FocusScope {
                             accessible-label: "Check fit: " + ModelsData.fit-verdict
                                 + (ModelsData.fit-vram != "" ? ". VRAM " + ModelsData.fit-vram : "")
                                 + (ModelsData.fit-ram != "" ? ". RAM " + ModelsData.fit-ram : "")
-                                + (ModelsData.fit-largest != "" ? ". Context up to " + ModelsData.fit-largest : "")
+                                + (ModelsData.fit-largest != "" ? ". Context " + ModelsData.fit-largest : "")
                                 + (ModelsData.fit-source != "" ? ". " + ModelsData.fit-source : "")
                                 + (ModelsData.fit-note != "" ? ". " + ModelsData.fit-note : "");
                             Text {
@@ -874,7 +874,7 @@ component ModelRow inherits FocusScope {
                             if ModelsData.fit-ram != "": FitLine { label: "RAM"; value: ModelsData.fit-ram; }
                             if ModelsData.fit-largest != "": FitLine {
                                 label: "Context";
-                                value: "up to " + ModelsData.fit-largest;
+                                value: ModelsData.fit-largest;
                             }
                             if ModelsData.fit-source != "": Text {
                                 width: parent.width;
