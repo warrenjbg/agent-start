@@ -664,6 +664,53 @@ component NavItem inherits Rectangle {
     }
 }
 
+// Overview's close-apps answers: Close & start and Start without closing wait 0.4 s (as in Models' AppsToClose), so a
+// stray click closes no app; Cancel acts at once.
+component SweepActions inherits VerticalLayout {
+    in property <string> live;
+    in property <bool> live-warn;
+    in property <string> go-label;
+    in property <bool> go-enabled;
+    callback go();
+    callback skip();
+    callback cancel();
+    spacing: 8px;
+    property <bool> ready;
+    Timer {
+        interval: 400ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+    if root.live != "": Text {
+        text: root.live;
+        color: root.live-warn ? Theme.warn : Theme.muted;
+        font-size: Theme.fs-label;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    Button {
+        kind: 0;
+        h: Theme.button-height;
+        label: root.go-label;
+        enabled: root.go-enabled;
+        clicked => { if root.ready { root.go(); } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            horizontal-stretch: 1;
+            label: "Start without closing";
+            clicked => { if root.ready { root.skip(); } }
+        }
+        Button {
+            horizontal-stretch: 1;
+            kind: 2;
+            label: "Cancel";
+            clicked => { root.cancel(); }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Agent Start";
     // the title bar's icon (the exe's own icon resource does not reach a winit window); assets\app.png at 64 px
@@ -1118,36 +1165,14 @@ export component AppWindow inherits Window {
                     }
                     // the close-apps step: its verdict as the ticks change, then close and start / start without
                     // closing / cancel (the list itself is under the block)
-                    if root.sweep-open && root.ask-title == "": VerticalLayout {
-                        spacing: 8px;
-                        if root.sweep-live != "": Text {
-                            text: root.sweep-live;
-                            color: root.sweep-live-warn ? Theme.warn : Theme.muted;
-                            font-size: Theme.fs-label;
-                            horizontal-alignment: center;
-                            wrap: word-wrap;
-                        }
-                        Button {
-                            kind: 0;
-                            h: Theme.button-height;
-                            label: root.sweep-go-label;
-                            enabled: root.sweep-go-enabled;
-                            clicked => { root.sweep-go(); }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button {
-                                horizontal-stretch: 1;
-                                label: "Start without closing";
-                                clicked => { root.sweep-skip(); }
-                            }
-                            Button {
-                                horizontal-stretch: 1;
-                                kind: 2;
-                                label: "Cancel";
-                                clicked => { root.sweep-cancel(); }
-                            }
-                        }
+                    if root.sweep-open && root.ask-title == "": SweepActions {
+                        live: root.sweep-live;
+                        live-warn: root.sweep-live-warn;
+                        go-label: root.sweep-go-label;
+                        go-enabled: root.sweep-go-enabled;
+                        go => { root.sweep-go(); }
+                        skip => { root.sweep-skip(); }
+                        cancel => { root.sweep-cancel(); }
                     }
                 }
             }
