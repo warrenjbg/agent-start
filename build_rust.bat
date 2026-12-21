@@ -35,6 +35,7 @@ rem started or contacted)
 "%PY%" tools\check_rust_keys.py || goto :fail
 cargo test --manifest-path agent-start\Cargo.toml --release --locked -p agent-start-core --lib -q update_sig || goto :fail
 echo [3/5] cargo build --release
+set "AGENT_START_REQUIRE_RC=1"
 cargo build --manifest-path agent-start\Cargo.toml --release --locked -p agent-start || goto :fail
 echo [4/5] stage %OUT%
 rem The exe is not started here (the Python build's --selftest has no Rust twin yet, and a second copy of the app
@@ -42,7 +43,7 @@ rem would watch the same PC as the one in use); cargo test covers it.
 if exist "%OUT%" rmdir /s /q "%OUT%" || goto :fail
 mkdir "%OUT%" || goto :fail
 copy /y "%CARGO_TARGET_DIR%\release\agent-start.exe" "%OUT%\agent-start.exe" >nul || goto :fail
-rem the exe carries no icon resource of its own: shortcuts, Apps and the protocol point at this file
+rem kept beside the exe for shortcuts, Apps and the protocol (the exe also embeds its own icon and version resource via build.rs)
 copy /y assets\app.ico "%OUT%\app.ico" >nul || goto :fail
 echo [5/5] installer
 if not exist "%ISCC%" (echo Inno Setup not found at "%ISCC%" & goto :fail)

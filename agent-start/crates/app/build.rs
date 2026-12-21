@@ -37,12 +37,20 @@ fn exe_resources(ver: &str) {
     let icon = root.join("assets").join("app.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-env-changed=AGENT_START_RC");
+    println!("cargo:rerun-if-env-changed=AGENT_START_REQUIRE_RC");
+    let require_rc = std::env::var_os("AGENT_START_REQUIRE_RC").is_some_and(|v| !v.is_empty() && v != "0");
+    let fail_or_warn = |msg: String| {
+        if require_rc {
+            panic!("{msg} (AGENT_START_REQUIRE_RC is set)");
+        }
+        println!("cargo:warning={msg}");
+    };
     let Some(rc) = find_rc() else {
-        println!("cargo:warning=rc.exe (Windows SDK) not found: the exe is built without its icon and version resource");
+        fail_or_warn("rc.exe (Windows SDK) not found: the exe is built without its icon and version resource".into());
         return;
     };
     let Ok(icon) = icon.canonicalize() else {
-        println!("cargo:warning=assets\\app.ico not found: the exe is built without its icon and version resource");
+        fail_or_warn(r"assets\app.ico not found: the exe is built without its icon and version resource".into());
         return;
     };
     // "1.13.1" -> 1,13,1,0 (at most four parts, each a 16-bit number; build.rs checked they are digits)
@@ -84,7 +92,7 @@ END
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let (rc_file, res_file) = (out.join("agent-start.rc"), out.join("agent-start.res"));
     if let Err(e) = std::fs::write(&rc_file, rc_text) {
-        println!("cargo:warning=could not write {}: {e}; the exe is built without its icon", rc_file.display());
+        fail_or_warn(format!("could not write {}: {e}; the exe is built without its icon", rc_file.display()));
         return;
     }
     let status = std::process::Command::new(&rc)
@@ -95,8 +103,8 @@ END
         .status();
     match status {
         Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res_file.display()),
-        Ok(s) => println!("cargo:warning=rc.exe failed ({s}): the exe is built without its icon and version resource"),
-        Err(e) => println!("cargo:warning=rc.exe did not start ({e}): the exe is built without its icon"),
+        Ok(s) => fail_or_warn(format!("rc.exe failed ({s}): the exe is built without its icon and version resource")),
+        Err(e) => fail_or_warn(format!("rc.exe did not start ({e}): the exe is built without its icon")),
     }
 }
 
