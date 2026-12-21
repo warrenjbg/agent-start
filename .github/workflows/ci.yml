@@ -41,6 +41,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: "3.14"
@@ -53,6 +54,19 @@ jobs:
         run: .venv/Scripts/python.exe -m ruff check --output-format=github .
       - name: mypy
         run: .venv/Scripts/python.exe -m mypy
+      - name: Protected files touched (informational)
+        continue-on-error: true
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ -n "${GITHUB_BASE_REF:-}" ]; then
+            BASE="origin/$GITHUB_BASE_REF"
+          elif [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            BASE="$BEFORE_SHA"
+          else
+            BASE="origin/main"
+          fi
+          .venv/Scripts/python.exe tools/protected_changes.py "$BASE"
 
   tests:
     name: tests (Python ${{ matrix.python }})
@@ -113,13 +127,16 @@ jobs:
           .venv/Scripts/python.exe -m pip install -r requirements.txt
       - name: Install Rust
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c clippy --no-self-update
           rustup override set "$RUST_TOOLCHAIN"
           cargo --version
       - name: Golden key file and upgrade fixtures are current
         run: |
           .venv/Scripts/python.exe tools/check_rust_keys.py
           .venv/Scripts/python.exe agent-start/xtask/upgrade_fixtures.py --check
+      - name: cargo clippy --workspace --all-targets
+        working-directory: agent-start
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test --workspace
         working-directory: agent-start
         run: cargo test --workspace --locked
