@@ -20,7 +20,7 @@ CASES = [
     ("pythonw / python3.14 variants", "python3.14.exe", ["python3.14", S + r"\serve\server.py"], True),
     ("forward slashes", "python.exe", ["python", "C:/x/serve/server.py"], True),
     ("hermes chat mentioning the path", "hermes.exe",
-     ["hermes", "-p", "korra", "chat", "--oneshot", "-q", r"fix C:\x\serve\server.py please"], False),
+     ["hermes", "-p", "demo-profile", "chat", "--oneshot", "-q", r"fix C:\x\serve\server.py please"], False),
     ("bash -c running python", "bash.exe", ["bash", "-c", ".venv/Scripts/python.exe serve/server.py"], False),
     ("cmd /k", "cmd.exe", ["cmd", "/k", r"python C:\x\serve\server.py"], False),
     ("VS Code with the file open", "Code.exe", [r"C:\VSCode\Code.exe", S + r"\serve\server.py"], False),
