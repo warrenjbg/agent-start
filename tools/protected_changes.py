@@ -45,6 +45,8 @@ PROTECTED: tuple[tuple[str, str], ...] = (
     (".github/workflows/*", "what runs on every push"),
     # The Rust app: the same concerns in their Rust homes (a name on the list is protected in every crate).
     ("agent-start/crates/*/detector.rs", "decides which processes may be closed"),
+    ("agent-start/crates/system/src/scan.rs",
+     "reads the process table, exe paths, command lines, windows and GPU memory for the detector"),
     ("agent-start/crates/*/sweep.rs", "closes apps before a start and starts them again after a turn off"),
     ("agent-start/crates/*/server_manager.rs",
      "starts the engine and decides which process is the engine before stopping it"),
@@ -76,6 +78,7 @@ PROTECTED: tuple[tuple[str, str], ...] = (
     ("agent-start/crates/*/fit_check.rs", "decides whether a GPU-fit tool may run, and with what arguments"),
     ("agent-start/crates/system/src/fit_run.rs", "runs the GPU-fit tool"),
     ("agent-start/crates/*/basalt_plan.rs", "decides what Basalt's planner is asked, and reads its answer"),
+    ("agent-start/crates/core/src/basalt_launch.rs", "builds and edits Basalt's launch command line"),
     ("agent-start/crates/system/src/job.rs", "ends a planner and every process it started"),
     ("agent-start/crates/app/src/fit_ctl.rs", "decides when Check fit may run a planner"),
     ("agent-start/crates/*/strata_trust.rs", "decides whether a Strata install nobody picked may be offered"),

@@ -80,6 +80,7 @@ concerns in their Rust homes: a file whose name is on the list is protected in e
 | `installer/*.iss` | what the installer does on a user's PC |
 | `.github/workflows/*` | what runs on every push |
 | `agent-start/crates/*/detector.rs` | decides which processes may be closed |
+| `agent-start/crates/system/src/scan.rs` | reads the process table, exe paths, command lines, windows and GPU memory for the detector |
 | `agent-start/crates/*/sweep.rs` | closes apps before a start and starts them again after a turn off |
 | `agent-start/crates/*/server_manager.rs` | starts the engine and decides which process is the engine before stopping it |
 | `agent-start/crates/core/src/engines/*.rs` | each engine's identity check for the stop path, and its launch plan |
@@ -108,6 +109,7 @@ concerns in their Rust homes: a file whose name is on the list is protected in e
 | `agent-start/crates/*/fit_check.rs` | decides whether a GPU-fit tool may run, and with what arguments |
 | `agent-start/crates/system/src/fit_run.rs` | runs the GPU-fit tool |
 | `agent-start/crates/*/basalt_plan.rs` | decides what Basalt's planner is asked, and reads its answer |
+| `agent-start/crates/core/src/basalt_launch.rs` | builds and edits Basalt's launch command line |
 | `agent-start/crates/system/src/job.rs` | ends a planner and every process it started |
 | `agent-start/crates/app/src/fit_ctl.rs` | decides when Check fit may run a planner |
 | `agent-start/crates/*/strata_trust.rs` | decides whether a Strata install nobody picked may be offered |
