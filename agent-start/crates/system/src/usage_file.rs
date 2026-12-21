@@ -42,6 +42,11 @@ pub fn day_of(t: f64) -> String {
     }
 }
 
+/// "14:32": the local time of Unix seconds `t` ("" when it cannot be converted).
+pub fn clock(t: f64) -> String {
+    local(t).map_or_else(String::new, |(.., h, m, _)| format!("{h:02}:{m:02}"))
+}
+
 pub fn now_s() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }

@@ -1,11 +1,10 @@
 // Models: the models each engine can start, one engine at a time (the tabs on top): llama.cpp's .gguf files, Basalt's
-// packs, Strata's launchers. One row each on dividers (the name, then its size and one useful fact, quieter),
-// favourites first. While the pointer is over a row or it has the keyboard's focus, a strip unfolds under it: Use (the
-// picker's switch; a model of another engine brings its engine), Open folder and delete, or why it has no delete. The
-// delete question opens over the window (DeletePanel), naming the files and sizes; a switch that turns an engine off is
-// asked in the strip's place. "Download" opens a sub-page for a .gguf from a public Hugging Face repo. All behaviour
-// lives in Rust (core::folder_flow, model_files, hf_download; app::models_ctl, models_page, picker_ctl); this file only
-// draws and forwards, through the ModelsData global.
+// packs, Strata's launchers. One row each on dividers (the name, then its size and context, quieter), favourites
+// first. A row that is pointed at offers Use; a click opens it into a box with its controls, Check fit and what that
+// found (ModelRow). The delete question opens over the window (DeletePanel), naming the files and sizes; a switch that
+// turns an engine off, or a restart, is asked in the controls' place. "Download" opens a sub-page for a .gguf from a
+// public Hugging Face repo. All behaviour lives in Rust (core::folder_flow, model_files, hf_download; app::models_ctl,
+// models_page, run_fit, picker_ctl); this file only draws and forwards, through the ModelsData global.
 import { Theme, Motion } from "theme.slint";
 import { Button, Divider, Link, Badge, Tick, Bar, Segment, SegmentBar, Toggle } from "widgets.slint";
 import { LineEdit, ScrollView } from "std-widgets.slint";
@@ -13,24 +12,56 @@ import { LineEdit, ScrollView } from "std-widgets.slint";
 export struct FileRow {
     id: string,         // the list: what a click is about (the model's path)
     name: string,
-    size: string,       // the quieter second line: size and one fact
-    note: string,       // a small badge ("in use", "current"); empty: none
+    size: string,       // the quieter second line ("In use · 34.0 GB", "59.8 GB · 1M context")
+    // the download's files
+    note: string,       // a small badge ("not supported"); empty: none
     selectable: bool,
-    chosen: bool,       // the download: a ticked file
-    usable: bool,       // the list: Use can switch to it now (not the current model, not while starting / stopping)
-    current: bool,      // the model configured (or loaded now): the raised row with the accent bar and a check
-    deletable: bool,    // the list: the folder view takes a delete question about it now
-    fav: bool,          // the list: a favourite (listed first, its star always shown)
-    kept: string,       // the list: why it has no delete (empty: nothing to say)
-    ctx: string,        // the list: the context it starts with ("512K"; empty: not chosen here)
-    vision: bool,       // the list: pictures can be set for this row (a projector or Basalt)
-    vision-on: bool,    // the list: the picked or current pictures state shown by the toggle
-    projector: string,  // the list: the projector file pictures use, said under the toggle (empty: nothing to say)
-    apply: string,      // the model in use with another context picked: "Restart" / "Save" (empty: nothing to do)
-    tunable: bool,      // the list: its sampling values can be set (Tuning)
-    group: string,      // the list: the heading above this row (empty: none), and how many models are under it
+    chosen: bool,       // ticked
+    // the list's models
+    size-open: string,  // the second line in the box, without what its controls show
+    warn: string,       // the line's last part, in the warning colour ("9.9 GB on the SSD"; empty: none)
+    about: string,      // for a screen reader: the launcher's file, the precision, the sampling values
+    current: bool,      // the model configured (or loaded now)
+    in-use: bool,       // a running engine has it: the green dot
+    checked: bool,      // the check at the right: current, with nothing to change
+    restarting: bool,
+    missing: bool,      // its model files are gone
+    startable: bool,    // it has a Use button ...
+    usable: bool,       // ... that can be pressed now (not while an engine starts or stops)
+    deletable: bool,    // the folder view takes a delete question about it now
+    kept: string,       // why it has no delete (empty: nothing to say), and the same in two words
+    kept-short: string,
+    fav: bool,          // a favourite (listed first, its star always shown)
+    ctx: string,        // the context it starts with ("512K"; empty: not chosen here)
+    vision: bool,       // pictures can be set for this row (a projector or Basalt)
+    vision-on: bool,    // the picked or current pictures state shown by the toggle
+    projector: string,  // the projector file pictures use, in the toggle's label (empty: nothing to say)
+    apply: string,      // the model in use with something else picked: "Restart" / "Save" (empty: nothing to do)
+    tunable: bool,      // its sampling values can be set (Tuning)
+    group: string,      // the heading above this row (empty: none), and how many models are under it
     group-note: string,
-    hint: string,       // muted beside the name: what tells two launchers of one model apart ("512K context")
+}
+
+// A line of a result's Details.
+export struct FitFact {
+    label: string,
+    value: string,
+}
+
+// A result on a row: Check fit's, what the running model's log says, or how a restart goes.
+export struct FitView {
+    verdict: string,    // the headline (empty: nothing to show) and its tone: 0 plain, 1 warn, 2 error, 3 not known,
+    tone: int,          // 4 quieter (something under way)
+    left: string,       // the figures beside it
+    right: string,
+    note: string,       // the reason, which drops down (empty: none)
+    main: float,        // the bar's parts, as shares (all 0: no bar)
+    second: float,
+    warn: float,
+    danger: float,
+    spare: float,
+    lines: [FitFact],   // Details
+    said: string,       // all of it, for a screen reader, with the model's name
 }
 
 // One setting of a row's Tuning.
@@ -62,10 +93,9 @@ export global ModelsData {
     in-out property <string> keep-label: "Keep";
     in-out property <bool> can-mute;        // the question can be left out from now on ("Don't ask again")
     in-out property <bool> mute;            // … and that is ticked
-    // the model in use is being restarted (or was): what happens, on its row, and a running reply's answers
-    in-out property <string> restart-text;
-    in-out property <int> restart-tone;
-    in-out property <float> restart-frac: -1;
+    // the model in use is being restarted (or was): how it goes, or a question in its headline and the answers
+    in-out property <FitView> restart;
+    in-out property <bool> restart-asks;
     in-out property <string> restart-later;
     in-out property <string> restart-now;
     in-out property <string> restart-not;
@@ -122,39 +152,18 @@ export global ModelsData {
     in-out property <bool> can-discard;
     callback discard-partial();
     // Check fit, on one row at a time: the row ("": none), its state (0 idle, 1 checking, 2 stopping, 3 an answer,
-    // 4 failed), the answer's lines (empty: left out), and why no check can run now ("": it can)
+    // 4 failed), the answer, and why no check can run now ("": it can)
     in-out property <string> fit-row;
     in-out property <int> fit-state;
-    in-out property <string> fit-verdict;
-    in-out property <int> fit-tone;
-    in-out property <string> fit-vram;
-    in-out property <string> fit-ram;
-    in-out property <string> fit-largest;
-    in-out property <string> fit-source;
-    in-out property <string> fit-note;
+    in-out property <FitView> fit;
     in-out property <string> fit-off;
+    in-out property <FitView> run;          // the model in use: where it is now, from its start log
+    // what is open in the list: a row, its Details, its whole name
+    in-out property <string> open-row;
+    in-out property <string> details-row;
+    in-out property <string> name-row;
     callback check-fit(string);
     callback cancel-fit();
-}
-
-// A line of a Check fit answer: what it is about, then its figures.
-component FitLine inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> value;
-    spacing: 8px;
-    Text {
-        width: 44px;
-        text: root.label;
-        color: Theme.muted;
-        font-size: Theme.fs-label;
-    }
-    Text {
-        horizontal-stretch: 1;
-        text: root.value;
-        color: Theme.text-2;
-        font-size: Theme.fs-label;
-        wrap: word-wrap;
-    }
 }
 
 component Tone inherits Text {
@@ -168,6 +177,7 @@ component IconButton inherits Rectangle {
     in property <string> icon;
     in property <color> tint: Theme.text-2;
     in property <string> label;
+    in property <length> icon-size: 14px;
     in property <bool> filled;      // beside filled buttons: the same fill
     in property <brush> fill: Theme.neutral-fill;
     // a tooltip under the button while the pointer is over it (empty: none); drawn above everything
@@ -211,7 +221,7 @@ component IconButton inherits Rectangle {
     Text {
         text: root.icon;
         font-family: Theme.icon-font;
-        font-size: 13px;
+        font-size: root.icon-size;
         color: root.tint;
     }
     ta := TouchArea {
@@ -231,6 +241,8 @@ export component PickMenu inherits FocusScope {
     in property <length> menu-width: 216px;
     in property <brush> fill: Theme.neutral-fill;
     in property <bool> quick: true;      // closed, Up and Down change the choice
+    in property <bool> joined;           // a part of a strip that has the fill: solid while its menu is open
+    property <bool> solid: root.joined && root.open;
     out property <bool> open: menu.is-open;
     callback opening();                  // right before it opens: the names may be filled in here
     callback picked(int);
@@ -238,8 +250,9 @@ export component PickMenu inherits FocusScope {
         root.opening();
         menu.show();
     }
-    width: face.preferred-width;
-    height: 30px;
+    min-width: face.preferred-width;
+    max-width: root.joined ? 10000px : face.preferred-width;
+    height: root.joined ? 32px : 30px;
     focus-on-click: false;
     accessible-role: combobox;
     accessible-label: root.label;
@@ -256,7 +269,8 @@ export component PickMenu inherits FocusScope {
     }
     Rectangle {
         border-radius: Theme.radius-button;
-        background: root.fill;
+        background: root.solid ? Theme.accent : root.joined ? transparent : root.fill;
+        animate background { duration: Theme.fast; easing: Motion.ease; }
         border-width: root.has-focus ? 1px : 0px;
         border-color: Theme.accent;
         Rectangle {
@@ -266,18 +280,19 @@ export component PickMenu inherits FocusScope {
         }
     }
     face := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 10px;
+        alignment: center;
+        padding-left: root.joined ? 8px : 12px;
+        padding-right: root.joined ? 8px : 10px;
         spacing: 6px;
         Text {
             text: root.label;
-            color: Theme.muted;
+            color: root.solid ? Theme.on-accent : Theme.muted;
             font-size: Theme.fs-body;
             vertical-alignment: center;
         }
         Text {
             text: root.value;
-            color: Theme.text;
+            color: root.solid ? Theme.on-accent : Theme.text;
             font-size: Theme.fs-body;
             font-weight: 600;
             vertical-alignment: center;
@@ -285,8 +300,8 @@ export component PickMenu inherits FocusScope {
         Text {
             text: Theme.i-chevron-down;
             font-family: Theme.icon-font;
-            font-size: 10px;
-            color: Theme.text-2;
+            font-size: root.joined ? 9px : 10px;
+            color: root.solid ? Theme.on-accent : Theme.text-2;
             vertical-alignment: center;
         }
     }
@@ -364,19 +379,121 @@ export component PickMenu inherits FocusScope {
     }
 }
 
-// One setting of Tuning: its name, its value (typed; empty: "Default"), and a step down or up.
+// The check at the right of the model in use.
+component RowCheck inherits Text {
+    width: Theme.hit;
+    text: Theme.i-check;
+    font-family: Theme.icon-font;
+    font-size: 14px;
+    color: Theme.text-2;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// A quiet link with a line under it.
+component LineLink inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: link.preferred-width;
+    link := Link {
+        text: root.text;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        y: (parent.height + link.preferred-height) / 2;
+        height: 1px;
+        background: link.color;
+    }
+}
+
+// A question in the place of a row's controls: its words, two answers of one width, and one more under them or
+// "Don't ask again".
+component Question inherits VerticalLayout {
+    in property <string> text;
+    in property <string> left;
+    in property <string> right;
+    in property <int> right-kind: 0;
+    in property <string> under;
+    in property <bool> mute;
+    callback left-clicked();
+    callback right-clicked();
+    callback under-clicked();
+    padding-top: 10px;
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        padding-top: 10px;
+        spacing: 8px;
+        Button {
+            horizontal-stretch: 1;
+            min-width: 1px;      // both as wide as each other
+            preferred-width: 1px;
+            label: root.left;
+            clicked => { root.left-clicked(); }
+        }
+        Button {
+            horizontal-stretch: 1;
+            min-width: 1px;      // both as wide as each other
+            preferred-width: 1px;
+            kind: root.right-kind;
+            label: root.right;
+            clicked => { root.right-clicked(); }
+        }
+    }
+    if root.under != "": VerticalLayout {
+        padding-top: 8px;
+        Button {
+            label: root.under;
+            clicked => { root.under-clicked(); }
+        }
+    }
+    if root.mute: HorizontalLayout {
+        padding-top: 6px;
+        alignment: center;
+        TouchArea {
+            width: mute-lay.preferred-width;
+            height: 24px;
+            mouse-cursor: pointer;
+            accessible-role: checkbox;
+            accessible-label: "Don't ask again";
+            accessible-checkable: true;
+            accessible-checked: ModelsData.mute;
+            accessible-action-default => { ModelsData.mute = !ModelsData.mute; }
+            clicked => { ModelsData.mute = !ModelsData.mute; }
+            mute-lay := HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Tick { checked: ModelsData.mute; }
+                }
+                Text {
+                    text: "Don't ask again";
+                    color: Theme.text-2;
+                    font-size: Theme.fs-body;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// One setting of Tuning: its name, back to the default (when it is set), and its value between a step down and up
+// (typed; grey: the model's default).
 component TuneRow inherits VerticalLayout {
     in property <TuneLine> line;
     in property <int> at;
-    in property <bool> on-raised;       // on the current row's fill
     in property <int> resets;           // counts Reset: the field shows its value again
     property <bool> wrong: root.line.wrong != "";
-    property <color> fill: root.on-raised ? Theme.surface : Theme.neutral-fill;
     changed resets => { edit.text = root.line.value; }
-    spacing: 2px;
     HorizontalLayout {
+        padding-top: 3px;
+        padding-bottom: 3px;
         spacing: 4px;
-        height: 30px;
+        height: 34px;
         Text {
             text: root.line.label;
             color: Theme.text;
@@ -386,8 +503,6 @@ component TuneRow inherits VerticalLayout {
             horizontal-stretch: 1;
         }
         if root.line.value != "": IconButton {
-            width: 28px;
-            height: 28px;
             icon: "\u{E7A7}";
             label: "Reset " + root.line.label + " to the default";
             clicked => {
@@ -396,56 +511,58 @@ component TuneRow inherits VerticalLayout {
             }
         }
         Rectangle {
-            width: 88px;
+            width: 124px;
             height: 28px;
-            border-radius: 6px;
-            background: root.fill;
+            border-radius: Theme.radius-button;
+            background: Theme.neutral-fill;
             border-width: edit.has-focus || root.wrong ? 1px : 0px;
             border-color: root.wrong ? Theme.danger : Theme.accent;
-            TouchArea {
-                mouse-cursor: text;
-                clicked => { edit.focus(); }
+            for up in [false, true]: IconButton {
+                x: up ? parent.width - self.width : 0px;
+                icon: up ? "\u{E710}" : "\u{E738}";
+                icon-size: 10px;
+                label: (up ? "Raise " : "Lower ") + root.line.label;
+                clicked => {
+                    ModelsData.tune-step(root.at, up);
+                    edit.text = root.line.value;
+                }
             }
-            if edit.text == "": Text {
-                x: 8px;
-                width: parent.width - 16px;
-                text: root.line.fallback != "" ? root.line.fallback : "Default";
-                color: Theme.muted;
-                font-size: Theme.fs-label;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-            }
-            edit := TextInput {
-                x: 8px;
-                width: parent.width - 16px;
-                height: parent.height;
-                text: root.line.value;
-                color: Theme.text;
-                font-size: Theme.fs-label;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                single-line: true;
-                accessible-role: text-input;
-                accessible-label: root.line.label;
-                accessible-value: self.text;
-                accessible-placeholder-text: root.line.fallback != "" ? "Default " + root.line.fallback : "Default";
-                edited => { ModelsData.tune-type(root.at, self.text); }
-                accepted => { self.tidy(); }
-                changed has-focus => { if !self.has-focus { self.tidy(); } }
-                // as it was understood ("1,070" is 1.07); a value that is wrong stays to be put right
-                function tidy() { if !root.wrong { self.text = root.line.value; } }
-            }
-        }
-        for up in [false, true]: IconButton {
-            filled: true;
-            fill: root.fill;
-            width: 28px;
-            height: 28px;
-            icon: up ? "\u{E710}" : "\u{E738}";
-            label: (up ? "Raise " : "Lower ") + root.line.label;
-            clicked => {
-                ModelsData.tune-step(root.at, up);
-                edit.text = root.line.value;
+            Rectangle {
+                x: 28px;
+                width: parent.width - 56px;
+                TouchArea {
+                    mouse-cursor: text;
+                    clicked => { edit.focus(); }
+                }
+                if edit.text == "": Text {
+                    width: parent.width;
+                    text: root.line.fallback != "" ? root.line.fallback : "Default";
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                edit := TextInput {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.line.value;
+                    color: Theme.text;
+                    font-size: Theme.fs-label;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accessible-role: text-input;
+                    accessible-label: root.line.label;
+                    accessible-value: self.text;
+                    accessible-description: root.line.wrong;
+                    accessible-placeholder-text: root.line.fallback != "" ? "Default " + root.line.fallback : "Default";
+                    edited => { ModelsData.tune-type(root.at, self.text); }
+                    accepted => { self.tidy(); }
+                    changed has-focus => { if !self.has-focus { self.tidy(); } }
+                    // as it was understood ("1,070" is 1.07); a value that is wrong stays to be put right
+                    function tidy() { if !root.wrong { self.text = root.line.value; } }
+                }
             }
         }
     }
@@ -453,27 +570,197 @@ component TuneRow inherits VerticalLayout {
         text: root.line.wrong;
         color: Theme.danger;
         font-size: Theme.fs-label;
-        wrap: word-wrap;
+        horizontal-alignment: right;
+        height: 20px;
     }
 }
 
-// One model on a divider: the name, then size and fact, quieter; the "in use" badge. In the list, a strip with Use,
-// Open folder and delete unfolds under it while the pointer is over the row or it has the focus (Tab; Enter uses it, O
-// opens its folder, Delete asks to delete it); a question unfolds in its place. In the download, a tick says the file
-// is picked.
+// One part of an open row's strip of controls: its face, solid while what it opens is open.
+component StripPart inherits Rectangle {
+    in property <bool> on;
+    in property <bool> hot;
+    in property <bool> down;
+    height: 32px;
+    border-radius: Theme.radius-button;
+    background: root.on ? Theme.accent : root.down ? Theme.press : root.hot ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; easing: Motion.ease; }
+}
+
+// The thin line between two parts of the strip.
+component StripLine inherits VerticalLayout {
+    in property <bool> hidden;      // beside a solid part
+    alignment: center;
+    Rectangle {
+        width: 1px;
+        height: 16px;
+        background: root.hidden ? transparent : Theme.second;
+    }
+}
+
+// Where a model's memory goes, as shares of the bar: on the card (or simply needed), in RAM, on the SSD or missing,
+// missing so that it cannot start, and what stays free (an outline).
+component FitBar inherits Rectangle {
+    in property <FitView> v;
+    height: Theme.bar-height;
+    property <int> parts: (root.v.main > 0 ? 1 : 0) + (root.v.second > 0 ? 1 : 0) + (root.v.warn > 0 ? 1 : 0)
+        + (root.v.danger > 0 ? 1 : 0) + (root.v.spare > 0 ? 1 : 0);
+    property <length> room: max(0px, root.width - max(0, root.parts - 1) * Theme.bar-gap);
+    pure function part(share: float) -> length { return share > 0 ? max(3px, root.room * share) : 0px; }
+    pure function after(x: length, w: length) -> length { return w > 0px ? x + w + Theme.bar-gap : x; }
+    property <length> w2: root.part(root.v.second);
+    property <length> w3: root.part(root.v.warn);
+    property <length> w4: root.part(root.v.danger);
+    property <length> w5: root.part(root.v.spare);
+    // the first part gives way to the least width of the others
+    property <length> w1: root.v.main > 0 ? max(3px, root.room - root.w2 - root.w3 - root.w4 - root.w5) : 0px;
+    property <length> x2: root.after(0px, root.w1);
+    property <length> x3: root.after(root.x2, root.w2);
+    property <length> x4: root.after(root.x3, root.w3);
+    property <length> x5: root.after(root.x4, root.w4);
+    Rectangle { x: 0; width: root.w1; border-radius: Theme.radius-bar; background: Theme.accent; }
+    Rectangle { x: root.x2; width: root.w2; border-radius: Theme.radius-bar; background: Theme.second; }
+    Rectangle { x: root.x3; width: root.w3; border-radius: Theme.radius-bar; background: Theme.warn; }
+    Rectangle { x: root.x4; width: root.w4; border-radius: Theme.radius-bar; background: Theme.danger; }
+    Rectangle {
+        x: root.x5;
+        width: root.w5;
+        border-radius: Theme.radius-bar;
+        background: Theme.track;
+        border-width: 1px;
+        border-color: Theme.second;
+    }
+}
+
+// A result: its headline in the middle (a chevron: there is a reason to read), a figure on each side, the bar.
+component FitHead inherits Rectangle {
+    in property <FitView> v;
+    in property <bool> opened;      // the reason is open
+    in property <length> h: 26px;
+    callback pointed(bool);
+    property <bool> bar: root.v.main + root.v.second + root.v.warn + root.v.danger + root.v.spare > 0;
+    height: root.h + (root.bar ? 4px + Theme.bar-height : 0px);
+    accessible-role: text;
+    accessible-label: root.v.said;
+    init => { root.pointed(false); }
+    property <bool> hot: ta.has-hover;
+    changed hot => { root.pointed(self.hot); }
+    // down to the box's edge, where the reason begins
+    ta := TouchArea {
+        y: 0;
+        height: parent.height + 16px;
+        enabled: root.v.note != "";
+    }
+    if root.v.left != "": Text {
+        x: 0;
+        y: (root.h - self.height) / 2;
+        text: root.v.left;
+        color: Theme.text-2;
+        font-size: Theme.fs-label;
+    }
+    mid := HorizontalLayout {
+        x: (parent.width - self.width) / 2;
+        y: 0;
+        width: self.preferred-width;
+        height: root.h;
+        spacing: 5px;
+        Text {
+            text: root.v.verdict;
+            color: root.v.tone == 1 ? Theme.warn : root.v.tone == 2 ? Theme.danger : root.v.tone == 3 ? Theme.muted
+                : root.v.tone == 4 ? Theme.text-2 : Theme.text;
+            font-size: Theme.fs-name;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if root.v.note != "": Text {
+            text: root.opened ? Theme.i-chevron-up : Theme.i-chevron-down;
+            font-family: Theme.icon-font;
+            font-size: 8px;
+            color: Theme.text-2;
+            vertical-alignment: center;
+        }
+    }
+    if root.v.right != "": Text {
+        x: parent.width - self.width;
+        y: (root.h - self.height) / 2;
+        text: root.v.right;
+        color: Theme.text-2;
+        font-size: Theme.fs-label;
+    }
+    if root.bar: FitBar {
+        y: root.h + 4px;
+        v: root.v;
+    }
+}
+
+struct RowAction {
+    icon: string,
+    label: string,
+    key: string,        // its key, or why it cannot be chosen
+    act: int,           // 0 check again, 1 details, 2 open folder, 3 delete
+    on: bool,
+}
+
+// One model. Closed: its name over a quieter line; pointed at, Use at the right. A click (or the keyboard coming to
+// it) opens it into a box, one at a time: the … menu, the star and Use, a strip with Context, Tuning and Pictures, and
+// Check fit or its result, whose reason drops down over the rows under it. A question about the row, or its restart,
+// stands in the place of its controls. Keys: Enter uses it, O folder, F favourite, C context, T Tuning, V pictures,
+// K Check fit, M the menu, Delete.
 component ModelRow inherits FocusScope {
     in property <FileRow> item;
     in property <bool> first;
-    in property <bool> after-current; // the row above is the current one (its fill ends where the divider would be)
-    in property <bool> actions;       // the list (Use / delete); false: the download's files (a tick)
-    callback choose();
+    in property <bool> after-open;    // the row above is open: no line between the two
     callback use();
     callback delete();
     callback star();
     callback open-folder();
-    property <bool> asked: root.actions && root.item.id == ModelsData.asking && ModelsData.question != "";
+    property <bool> asked: root.item.id == ModelsData.asking && ModelsData.question != "";
     property <bool> asking: root.asked && !ModelsData.confirm-deletes;
     property <bool> deleting: root.asked && ModelsData.confirm-deletes;
+    property <bool> waits: root.item.current && ModelsData.restart-asks;
+    property <bool> open: ModelsData.open-row == root.item.id || root.asking || root.waits;
+    property <bool> controls: root.open && !root.asking && !root.waits;
+    property <bool> tuning: root.item.tunable && ModelsData.tuning == root.item.id;
+    property <int> resets;
+    property <int> menu-asked;        // counts the C key: its context menu opens
+    property <bool> ctx-open;
+    property <bool> serves: root.item.in-use && root.item.current;
+    property <int> fit-state: ModelsData.fit-row == root.item.id ? ModelsData.fit-state : 0;
+    property <bool> can-check: ModelsData.fit-off == "" && ModelsData.fit-state != 1 && ModelsData.fit-state != 2;
+    property <bool> restart-said: root.item.current && ModelsData.restart.verdict != "" && !ModelsData.restart-asks;
+    // which result the row shows: 0 none, 1 its restart, 2 the running model's log, 3 Check fit's answer, 4 no files
+    property <int> shows: root.item.missing ? 4 : root.restart-said ? 1
+        : root.serves ? (root.item.apply == "" && ModelsData.run.verdict != "" ? 2 : 0)
+        : root.fit-state == 3 ? 3 : 0;
+    property <FitView> nothing;
+    property <FitView> result: root.shows == 1 ? ModelsData.restart : root.shows == 2 ? ModelsData.run
+        : root.shows == 3 ? ModelsData.fit : root.nothing;
+    // Check fit's button: not on the model in use, whose log says more
+    property <bool> has-check: (root.item.startable || root.item.current) && root.shows == 0 && !root.serves
+        && !root.item.restarting;
+    property <bool> details: ModelsData.details-row == root.item.id && root.result.lines.length > 0;
+    property <string> reason: root.has-check && root.fit-state == 4 ? ModelsData.fit.note
+        : root.details ? "" : root.result.note;
+    property <bool> unfolded: root.open && names.cut && (name-ta.has-hover || ModelsData.name-row == root.item.id);
+    // the reason is open: the list draws this row over the ones under it
+    property <bool> pointed;
+    out property <bool> dropped: root.controls && root.reason != "" && (root.pointed || pop-ta.has-hover
+        || root.has-focus);
+    out property <bool> over: root.dropped || pop.height > 0px;
+    // the controls stay until the box has folded
+    property <bool> linger;
+    Timer {
+        interval: 220ms;
+        running: root.linger && !root.open;
+        triggered => { root.linger = false; }
+    }
+    changed open => { if self.open { root.linger = true; } }
+    // the menu has the keys and gives them back to this row, which keeps its ring meanwhile
+    property <bool> lent;
+    function show-menu() {
+        root.lent = root.has-focus;
+        menu.show();
+    }
+    property <bool> ring: root.has-focus || root.lent;
     property <bool> refocus;          // Delete was pressed here: the keys come back when its question closes
     changed deleting => {
         if !self.deleting && root.refocus {
@@ -481,28 +768,48 @@ component ModelRow inherits FocusScope {
             root.focus();
         }
     }
-    property <bool> tuning: root.actions && root.item.tunable && ModelsData.tuning == root.item.id;
-    property <int> resets;
-    property <int> menu-asked;        // counts the C key: its context menu opens
-    property <bool> menu-open;        // its context menu: the strip stays open under it
-    // Check fit runs on this row, or shows its answer: the strip stays open
-    property <bool> fitting: root.actions && ModelsData.fit-row == root.item.id && ModelsData.fit-state != 0;
-    property <bool> fit-busy: root.fitting && (ModelsData.fit-state == 1 || ModelsData.fit-state == 2);
-    property <bool> show: root.actions && !root.asking && (rt.has-hover || root.has-focus || root.menu-open
-        || root.tuning || root.fitting);
-    height: lay.preferred-height;
-    focus-on-click: false;
-    focus-on-tab-navigation: root.actions || root.item.selectable;
-    accessible-role: list-item;
-    accessible-label: root.item.name + (root.item.hint != "" ? ", " + root.item.hint : "")
-        + (root.item.current ? (ModelsData.serving ? ", in use" : ", selected") : "")
-        + (root.item.fav ? ", favourite" : "")
-        + (root.item.note != "" ? ", " + root.item.note : "");
-    accessible-description: root.item.size;
-    accessible-item-selected: root.item.chosen;
-    accessible-action-default => {
-        if !root.actions { root.choose(); } else if root.item.usable { root.use(); }
+    function toggle() {
+        ModelsData.name-row = "";
+        ModelsData.open-row = ModelsData.open-row == root.item.id ? "" : root.item.id;
     }
+    function check() {
+        if (root.has-check || root.shows == 3) && root.can-check { ModelsData.check-fit(root.item.id); }
+    }
+    function use-now() {
+        if root.item.apply != "" { ModelsData.open-row = root.item.id; }  // its question, and how it goes
+        root.use();
+    }
+    function chosen(act: int) {
+        if act == 0 { root.check(); }
+        if act == 1 { ModelsData.details-row = root.details ? "" : root.item.id; }
+        if act == 2 { root.open-folder(); }
+        if act == 3 {
+            root.refocus = root.has-focus;
+            root.delete();
+        }
+    }
+    height: root.open ? 30px + head.preferred-height + body.preferred-height : 18px + head.preferred-height;
+    animate height { duration: Theme.fold; easing: Motion.ease; }
+    focus-on-click: false;
+    focus-on-tab-navigation: true;
+    focus-gained(why) => {
+        root.lent = false;
+        if why == FocusReason.tab-navigation && ModelsData.open-row != root.item.id {
+            ModelsData.name-row = "";
+            ModelsData.open-row = root.item.id;
+        }
+    }
+    accessible-role: list-item;
+    accessible-label: root.item.name
+        + (root.item.current ? (ModelsData.serving ? ", in use" : ", selected") : "")
+        + (root.item.fav ? ", favourite" : "");
+    accessible-description: root.item.size + (root.item.size != "" && root.item.warn != "" ? " · " : "")
+        + root.item.warn + (root.item.about != "" ? " · " + root.item.about : "");
+    accessible-item-selected: root.item.current;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-expand => { root.toggle(); }
+    accessible-action-default => { if root.item.usable { root.use-now(); } }
     key-pressed(e) => {
         // a question is open on this row: Escape keeps, every other key waits for its buttons
         if root.asking {
@@ -511,495 +818,581 @@ component ModelRow inherits FocusScope {
         }
         // a key a Tuning field has no use for (Delete at its end, …) is not the row's
         if !root.has-focus { return reject; }
-        if !root.actions && (e.text == Key.Return || e.text == " ") { root.choose(); return accept; }
-        if root.actions && e.text == Key.Return && (root.item.usable || root.item.apply != "") {
-            root.use();
-            return accept;
-        }
-        if root.actions && e.text == Key.Delete && root.item.deletable {
-            root.refocus = true;
-            root.delete();
-            return accept;
-        }
-        if root.actions && root.item.ctx != "" && (e.text == "c" || e.text == "C") {
+        if e.text == Key.Return && (root.item.usable || root.item.apply != "") { root.use-now(); return accept; }
+        if e.text == Key.Delete && root.item.deletable { root.chosen(3); return accept; }
+        if root.item.ctx != "" && !root.item.missing && (e.text == "c" || e.text == "C") {
             root.menu-asked += 1;
             return accept;
         }
-        if root.actions && root.item.vision && (e.text == "v" || e.text == "V") {
+        if root.item.vision && !root.item.missing && (e.text == "v" || e.text == "V") {
             ModelsData.pick-vision(root.item.id, !root.item.vision-on);
             return accept;
         }
-        if root.actions && root.item.tunable && (e.text == "t" || e.text == "T") {
+        if root.item.tunable && !root.item.missing && (e.text == "t" || e.text == "T") {
             ModelsData.toggle-tuning(root.item.id);
             return accept;
         }
-        if root.actions && (e.text == "o" || e.text == "O") { root.open-folder(); return accept; }
-        if root.actions && (e.text == "f" || e.text == "F") { root.star(); return accept; }
+        if e.text == "k" || e.text == "K" { root.check(); return accept; }
+        if e.text == "m" || e.text == "M" { root.show-menu(); return accept; }
+        if e.text == "o" || e.text == "O" { root.open-folder(); return accept; }
+        if e.text == "f" || e.text == "F" { root.star(); return accept; }
         return reject;
     }
-    if !root.first && !root.item.current && !root.after-current: Rectangle {
+    if !root.first && !root.open && !root.after-open: Rectangle {
         y: 0;
         height: 1px;
         background: Theme.divider;
     }
-    // the current model: a raised fill across the row, a 2 px accent bar at its left edge
-    if root.item.current: Rectangle {
+    // pointed at, or the keyboard's focus on a row that was closed again
+    if !root.open: Rectangle {
         x: -8px;
         width: parent.width + 16px;
-        background: Theme.neutral-fill;
         border-radius: Theme.radius-button;
-        Rectangle {
-            x: 0;
-            y: 8px;
-            width: 2px;
-            height: parent.height - 16px;
-            border-radius: 1px;
-            background: Theme.accent;
-        }
-    }
-    // the keyboard's focus: a ring around the row
-    if root.has-focus: Rectangle {
-        x: -6px;
-        width: parent.width + 12px;
-        border-radius: Theme.radius-button;
-        border-width: 1px;
+        background: rt.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.fast; easing: Motion.ease; }
+        border-width: root.ring ? 2px : 0px;
         border-color: Theme.accent;
     }
-    // the row's buttons sit inside its touch area: it keeps its hover while the pointer is over them
+    box := Rectangle {
+        x: -8px;
+        y: 2px;
+        width: parent.width + 16px;
+        height: parent.height - 6px;
+        visible: root.open || root.linger;
+        opacity: root.open ? 1 : 0;
+        animate opacity { duration: Theme.fold; easing: Motion.ease; }
+        background: Theme.surface;
+        border-radius: Theme.radius-block;
+        border-width: root.ring ? 2px : 1px;
+        border-color: root.ring ? Theme.accent : Theme.border;
+    }
+    // the name and its line, on the closed row and in the box: a click opens or closes it
     rt := TouchArea {
-        enabled: root.actions || root.item.selectable;
-        mouse-cursor: root.item.selectable && !root.actions ? pointer : default;
-        clicked => { if !root.actions { root.choose(); } }
-        lay := VerticalLayout {
-            padding-top: 9px;
-            padding-bottom: 9px;
-            spacing: 0px;
-            HorizontalLayout {
-                spacing: 8px;
-                height: max(Theme.hit, names.preferred-height);
-                // a file that cannot be downloaded ("not supported") has no tick, only its place
-                if !root.actions: VerticalLayout {
-                    alignment: center;
-                    width: 16px;
-                    if root.item.selectable || root.item.chosen || root.item.note == "": Tick {
-                        checked: root.item.chosen;
+        y: 0;
+        height: root.open ? 19px + head.preferred-height : parent.height;
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+        head := HorizontalLayout {
+            x: root.open ? 4px : 0px;
+            y: root.open ? 14px : 9px;
+            animate x, y { duration: Theme.fold; easing: Motion.ease; }
+            width: parent.width - (root.open ? 8px : 0px);
+            height: self.preferred-height;
+            spacing: root.open ? 2px : 8px;
+            names := VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                alignment: center;
+                property <bool> cut: probe.preferred-width > self.width;
+                name-ta := TouchArea {
+                    height: name.preferred-height;
+                    enabled: names.cut && root.open;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        ModelsData.name-row = ModelsData.name-row == root.item.id ? "" : root.item.id;
+                    }
+                    if root.unfolded && name-ta.has-hover: Rectangle {
+                        x: -4px;
+                        y: -2px;
+                        width: parent.width + 8px;
+                        height: parent.height + 4px;
+                        border-radius: 5px;
+                        background: Theme.hover;
+                    }
+                    // how wide the whole name is
+                    probe := Text {
+                        visible: false;
+                        text: root.item.name;
+                        font-size: Theme.fs-body;
+                        font-weight: root.open ? 600 : 400;
+                    }
+                    name := Text {
+                        x: 0;
+                        y: 0;
+                        width: root.unfolded ? parent.width
+                            : min(probe.preferred-width, parent.width - (mark.visible ? 16px : 0px));
+                        text: root.item.name;
+                        color: Theme.text;
+                        font-size: Theme.fs-body;
+                        font-weight: root.open ? 600 : 400;
+                        wrap: root.unfolded ? word-wrap : no-wrap;
+                        overflow: elide;
+                    }
+                    // a favourite's mark; its button is in the box
+                    mark := Text {
+                        x: name.width + 6px;
+                        visible: root.item.fav && !root.open;
+                        text: Theme.i-starred;
+                        font-family: Theme.icon-font;
+                        font-size: 10px;
+                        color: Theme.text-2;
                     }
                 }
-                names := VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    spacing: 1px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: root.item.name;
-                            color: root.item.selectable || root.item.note != "" || root.item.current ? Theme.text
-                                : Theme.muted;
-                            font-size: Theme.fs-body;
-                            font-weight: root.item.current ? 600 : 400;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                            max-width: self.preferred-width;
-                        }
-                        // two launchers of one model: what tells them apart
-                        if root.item.hint != "": Text {
-                            text: root.item.hint;
-                            color: Theme.muted;
-                            font-size: Theme.fs-label;
-                            vertical-alignment: center;
-                        }
-                        // a favourite's mark; its button is in the strip
-                        if root.item.fav: Text {
-                            text: Theme.i-starred;
-                            font-family: Theme.icon-font;
-                            font-size: 10px;
-                            color: Theme.text-2;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 0.001; }
+                property <string> line: root.open ? root.item.size-open : root.item.size;
+                // in the box its result says the amber part
+                property <string> amber: root.open && !root.item.restarting ? "" : root.item.warn;
+                if names.line != "" || names.amber != "": HorizontalLayout {
+                    if root.item.in-use: HorizontalLayout {
+                        cross-axis-alignment: center;
+                        padding-right: 5px;
+                        Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.ok; }
                     }
-                    if root.item.size != "": Text {
-                        text: root.item.size;
+                    if names.line != "": Text {
+                        text: names.line;
                         color: Theme.muted;
                         font-size: Theme.fs-label;
                         overflow: elide;
                     }
-                }
-                if root.item.note != "": VerticalLayout {
-                    alignment: center;
-                    Badge { label: root.item.note; }
-                }
-                // the current model: a check
-                if root.actions && root.item.current: Text {
-                    width: Theme.hit;
-                    text: Theme.i-check;
-                    font-family: Theme.icon-font;
-                    font-size: 13px;
-                    color: Theme.accent;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-            // a restart of this model: what happens now, whether the row is pointed at or not
-            if root.actions && root.item.current && ModelsData.restart-text != "": VerticalLayout {
-                padding-top: 6px;
-                padding-bottom: 2px;
-                spacing: 8px;
-                Tone {
-                    text: ModelsData.restart-text;
-                    tone: ModelsData.restart-tone;
-                }
-                if ModelsData.restart-frac >= 0: Bar { a: ModelsData.restart-frac; }
-                if ModelsData.restart-now != "" || ModelsData.restart-overview: HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    if ModelsData.restart-later != "": Button {
-                        kind: 0;
-                        h: 30px;
-                        label: ModelsData.restart-later;
-                        clicked => { ModelsData.restart-answer(0); }
-                    }
-                    if ModelsData.restart-now != "": Button {
-                        kind: 3;
-                        h: 30px;
-                        label: ModelsData.restart-now;
-                        clicked => { ModelsData.restart-answer(1); }
-                    }
-                    if ModelsData.restart-overview: Button {
-                        kind: 0;
-                        h: 30px;
-                        label: "Open Overview";
-                        clicked => { ModelsData.open-overview(); }
-                    }
-                }
-                if ModelsData.restart-not != "": HorizontalLayout {
-                    alignment: start;
-                    height: 24px;
-                    Link {
-                        text: ModelsData.restart-not;
-                        clicked => { ModelsData.restart-answer(2); }
-                    }
-                }
-            }
-            // the strip: folded away until the row is pointed at or a question is about it. Its parts keep their own
-            // height and are clipped, so they slide into view
-            if root.actions: strip := Rectangle {
-                clip: true;
-                height: root.asking ? question.preferred-height : root.show ? tools.preferred-height : 0px;
-                animate height { duration: Theme.fold; easing: Motion.ease; }
-                tools := VerticalLayout {
-                    y: 0;
-                    width: parent.width;
-                    height: self.preferred-height;
-                    visible: !root.asking && strip.height > 0;
-                    opacity: root.show ? 1 : 0;
-                    animate opacity { duration: Theme.fold; easing: Motion.ease; }
-                    padding-top: 8px;
-                    spacing: 6px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        height: Theme.hit;
-                        if root.item.usable: Button {
-                            kind: 1;
-                            h: 28px;
-                            label: "Use";
-                            clicked => { root.use(); }
-                        }
-                        if root.item.apply != "": Button {
-                            kind: 0;
-                            h: 28px;
-                            label: root.item.apply;
-                            clicked => { root.use(); }
-                        }
-                        Button {
-                            kind: 1;
-                            h: 28px;
-                            label: "Open folder";
-                            clicked => { root.open-folder(); }
-                        }
-                        IconButton {
-                            filled: true;
-                            icon: root.item.fav ? Theme.i-starred : Theme.i-star;
-                            tint: root.item.fav ? Theme.text : Theme.text-2;
-                            label: (root.item.fav ? "Remove from favourites: " : "Add to favourites: ")
-                                + root.item.name;
-                            clicked => { root.star(); }
-                        }
-                        if root.item.deletable: IconButton {
-                            filled: true;
-                            icon: "\u{E74D}";
-                            tint: Theme.danger;
-                            label: "Delete " + root.item.name;
-                            clicked => { root.delete(); }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                    if root.item.ctx != "" || root.item.tunable || root.item.vision: HorizontalLayout {
-                        alignment: start;
-                        cross-axis-alignment: center;
-                        spacing: 6px;
-                        if root.item.ctx != "": PickMenu {
-                            label: "Context";
-                            value: root.item.ctx;
-                            names: ModelsData.ctxs;
-                            at: ModelsData.ctx-at;
-                            menu-width: 136px;
-                            fill: root.item.current ? Theme.surface : Theme.neutral-fill; // seen on the raised row
-                            quick: false;
-                            // as the strip's other buttons it is no Tab stop: the row keeps the focus, C opens it
-                            focus-on-tab-navigation: false;
-                            property <int> asked: root.menu-asked;
-                            changed asked => { self.open-menu(); }
-                            opening => { ModelsData.open-context(root.item.id); }
-                            picked(i) => { ModelsData.pick-context(i); }
-                            changed open => { root.menu-open = self.open; }
-                        }
-                        if root.item.tunable: Rectangle {
-                            height: 30px;
-                            border-radius: Theme.radius-button;
-                            background: root.item.current ? Theme.surface : Theme.neutral-fill;
-                            accessible-role: button;
-                            accessible-label: "Tuning";
-                            accessible-expandable: true;
-                            accessible-expanded: root.tuning;
-                            accessible-action-default => { ModelsData.toggle-tuning(root.item.id); }
-                            Rectangle {
-                                border-radius: parent.border-radius;
-                                background: fold-ta.pressed ? Theme.press : fold-ta.has-hover ? Theme.hover
-                                    : transparent;
-                                animate background { duration: Theme.fast; easing: Motion.ease; }
-                            }
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 10px;
-                                spacing: 6px;
-                                Text {
-                                    text: "Tuning";
-                                    color: Theme.text;
-                                    font-size: Theme.fs-label;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    text: root.tuning ? Theme.i-chevron-up : Theme.i-chevron-down;
-                                    font-family: Theme.icon-font;
-                                    font-size: 9px;
-                                    color: Theme.text-2;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            fold-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { ModelsData.toggle-tuning(root.item.id); }
-                            }
-                        }
-                        if root.item.vision: HorizontalLayout {
-                            spacing: 6px;
-                            cross-axis-alignment: center;
-                            Text {
-                                text: "Pictures";
-                                color: Theme.text;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                            }
-                            Toggle {
-                                checked: root.item.vision-on;
-                                // off, its outline carries it: the track alone is too close to the row's fill
-                                background: self.checked ? Theme.accent
-                                    : root.item.current ? Theme.surface : Theme.neutral-fill;
-                                border-width: 1px;
-                                border-color: self.checked ? Theme.border : Theme.muted;
-                                accessible-label: "Pictures (vision) " + root.item.name
-                                    + (root.item.projector != "" ? ", " + root.item.projector : "");
-                                toggled(on) => { ModelsData.pick-vision(root.item.id, on); }
-                            }
-                        }
-                    }
-                    if root.item.vision && root.item.projector != "": Text {
-                        width: parent.width;
-                        text: "Pictures use " + root.item.projector;
+                    if names.amber != "" && names.line != "": Text {
+                        text: " · ";
                         color: Theme.muted;
                         font-size: Theme.fs-label;
-                        wrap: word-wrap;
                     }
-                    // Check fit: will it load with these settings (the ones picked above included), and from what
-                    VerticalLayout {
-                        spacing: 6px;
+                    if names.amber != "": Text {
+                        text: names.amber;
+                        color: Theme.warn;
+                        font-size: Theme.fs-label;
+                        overflow: elide;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            if root.controls: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                HorizontalLayout {
+                    height: Theme.hit;
+                    IconButton {
+                        icon: "\u{E712}";
+                        label: "More for " + root.item.name;
+                        clicked => { root.show-menu(); }
+                    }
+                    IconButton {
+                        icon: root.item.fav ? Theme.i-starred : Theme.i-star;
+                        label: (root.item.fav ? "Remove from favourites: " : "Add to favourites: ") + root.item.name;
+                        clicked => { root.star(); }
+                    }
+                    if root.item.startable || root.item.apply != "": Rectangle { width: 3px; }
+                    if root.item.startable: Button {
+                        horizontal-stretch: 0;
+                        least: 46px;
+                        kind: 0;
+                        h: 28px;
+                        label: "Use";
+                        enabled: root.item.usable;
+                        clicked => { root.use-now(); }
+                    }
+                    if root.item.apply != "": Button {
+                        kind: 0;
+                        h: 28px;
+                        label: root.item.apply;
+                        clicked => { root.use-now(); }
+                    }
+                    if root.item.checked: RowCheck { }
+                }
+            }
+            if !root.open && (root.item.current || root.item.usable): VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                HorizontalLayout {
+                    height: Theme.hit;
+                    if root.item.usable && rt.has-hover: Button {
+                        kind: 4;
+                        h: 28px;
+                        label: "Use";
+                        clicked => { root.use-now(); }
+                    }
+                    if root.item.apply != "": Button {
+                        kind: 1;
+                        h: 28px;
+                        label: root.item.apply;
+                        clicked => { root.use-now(); }
+                    }
+                    if root.item.checked: RowCheck { }
+                }
+            }
+        }
+    }
+    // the controls: folded away with the box, clipped, so they slide into view
+    inside := Rectangle {
+        x: 4px;
+        y: 14px + head.preferred-height;
+        width: parent.width - 8px;
+        height: max(0px, parent.height - self.y - 5px);
+        clip: true;
+        opacity: root.open ? 1 : 0;
+        animate opacity { duration: Theme.fold; easing: Motion.ease; }
+        body := VerticalLayout {
+            y: 0;
+            width: parent.width;
+            height: self.preferred-height;
+            if (root.open || root.linger) && !root.asking && !root.waits: VerticalLayout {
+                if !root.item.missing
+                    && (root.item.ctx != "" || root.item.tunable || root.item.vision): VerticalLayout {
+                    padding-top: 10px;
+                    Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-button;
+                        background: Theme.neutral-fill;
                         HorizontalLayout {
-                            alignment: start;
-                            spacing: 8px;
-                            height: Theme.hit;
-                            if !root.fit-busy: Button {
-                                kind: 1;
-                                h: 28px;
-                                label: "Check fit";
-                                // one check at a time, never beside a running engine
-                                enabled: ModelsData.fit-off == "" && ModelsData.fit-state != 1
-                                    && ModelsData.fit-state != 2;
-                                clicked => { ModelsData.check-fit(root.item.id); }
-                            }
-                            if root.fit-busy: Button {
-                                kind: 1;
-                                h: 28px;
-                                label: "Cancel";
-                                enabled: ModelsData.fit-state == 1;
-                                clicked => { ModelsData.cancel-fit(); }
-                            }
-                            if root.fit-busy || (ModelsData.fit-off != "" && !root.fitting): Text {
-                                // a planner may take up to a minute: said, so a wait is not taken for a hang
-                                text: ModelsData.fit-state == 1 && root.fit-busy ? "Checking… up to a minute"
-                                    : root.fit-busy ? "Stopping…" : ModelsData.fit-off;
-                                color: Theme.muted;
-                                font-size: Theme.fs-label;
-                                vertical-alignment: center;
-                            }
-                        }
-                        if root.fitting && ModelsData.fit-state == 3: VerticalLayout {
-                            spacing: 3px;
-                            accessible-role: text;
-                            accessible-label: "Check fit: " + ModelsData.fit-verdict
-                                + (ModelsData.fit-vram != "" ? ". VRAM " + ModelsData.fit-vram : "")
-                                + (ModelsData.fit-ram != "" ? ". RAM " + ModelsData.fit-ram : "")
-                                + (ModelsData.fit-largest != "" ? ". Context " + ModelsData.fit-largest : "")
-                                + (ModelsData.fit-source != "" ? ". " + ModelsData.fit-source : "")
-                                + (ModelsData.fit-note != "" ? ". " + ModelsData.fit-note : "");
-                            Text {
-                                text: ModelsData.fit-verdict;
-                                color: ModelsData.fit-tone == 2 ? Theme.danger : ModelsData.fit-tone == 1 ? Theme.warn
-                                    : Theme.text;
-                                font-size: Theme.fs-body;
-                                font-weight: 600;
-                            }
-                            if ModelsData.fit-vram != "": FitLine { label: "VRAM"; value: ModelsData.fit-vram; }
-                            if ModelsData.fit-ram != "": FitLine { label: "RAM"; value: ModelsData.fit-ram; }
-                            if ModelsData.fit-largest != "": FitLine {
+                            if root.item.ctx != "": PickMenu {
+                                horizontal-stretch: 1;
+                                joined: true;
                                 label: "Context";
-                                value: ModelsData.fit-largest;
+                                value: root.item.ctx;
+                                names: ModelsData.ctxs;
+                                at: ModelsData.ctx-at;
+                                menu-width: 136px;
+                                quick: false;
+                                // no Tab stop: the row keeps the focus, C opens it
+                                focus-on-tab-navigation: false;
+                                property <int> asked: root.menu-asked;
+                                changed asked => { self.open-menu(); }
+                                opening => { ModelsData.open-context(root.item.id); }
+                                picked(i) => { ModelsData.pick-context(i); }
+                                changed open => { root.ctx-open = self.open; }
                             }
-                            if ModelsData.fit-source != "": Text {
-                                width: parent.width;
-                                text: ModelsData.fit-source;
-                                color: Theme.muted;
-                                font-size: Theme.fs-label;
-                                wrap: word-wrap;
+                            if root.item.ctx != "" && (root.item.tunable || root.item.vision): StripLine {
+                                hidden: root.ctx-open || root.tuning;
                             }
-                            if ModelsData.fit-note != "": Text {
-                                width: parent.width;
-                                text: ModelsData.fit-note;
-                                color: Theme.muted;
-                                font-size: Theme.fs-label;
-                                wrap: word-wrap;
+                            if root.item.tunable: StripPart {
+                                horizontal-stretch: 1;
+                                on: root.tuning;
+                                hot: fold-ta.has-hover;
+                                down: fold-ta.pressed;
+                                accessible-role: button;
+                                accessible-label: "Tuning";
+                                accessible-expandable: true;
+                                accessible-expanded: root.tuning;
+                                accessible-action-default => { ModelsData.toggle-tuning(root.item.id); }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Tuning";
+                                        color: root.tuning ? Theme.on-accent : Theme.text;
+                                        font-size: Theme.fs-label;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.tuning ? Theme.i-chevron-up : Theme.i-chevron-down;
+                                        font-family: Theme.icon-font;
+                                        font-size: 9px;
+                                        color: root.tuning ? Theme.on-accent : Theme.text-2;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                fold-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { ModelsData.toggle-tuning(root.item.id); }
+                                }
                             }
-                        }
-                        if root.fitting && ModelsData.fit-state == 4: Tone {
-                            width: parent.width;
-                            text: "Couldn't check · " + ModelsData.fit-note;
-                            tone: 1;
+                            if root.item.tunable && root.item.vision: StripLine { hidden: root.tuning; }
+                            if root.item.vision: HorizontalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                cross-axis-alignment: center;
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 6px;
+                                Text {
+                                    text: "Pictures";
+                                    color: Theme.text;
+                                    font-size: Theme.fs-label;
+                                    vertical-alignment: center;
+                                }
+                                Toggle {
+                                    checked: root.item.vision-on;
+                                    background: self.checked ? Theme.accent : transparent;
+                                    border-width: 1px;
+                                    border-color: self.checked ? Theme.accent : Theme.muted;
+                                    accessible-label: "Pictures (vision) " + root.item.name
+                                        + (root.item.projector != "" ? ", " + root.item.projector : "");
+                                    toggled(on) => { ModelsData.pick-vision(root.item.id, on); }
+                                }
+                            }
                         }
                     }
-                    if root.tuning: VerticalLayout {
-                        padding-top: 4px;
-                        padding-bottom: 4px;
-                        spacing: 4px;
-                        for line[i] in ModelsData.tune-lines: TuneRow {
-                            line: line;
-                            at: i;
-                            on-raised: root.item.current;
-                            resets: root.resets;
-                        }
+                }
+                if root.tuning && !root.item.missing: VerticalLayout {
+                    padding-top: 6px;
+                    for line[i] in ModelsData.tune-lines: TuneRow {
+                        line: line;
+                        at: i;
+                        resets: root.resets;
+                    }
+                    VerticalLayout {
+                        padding-top: 6px;
                         Text {
-                            text: "Grey values are the model's defaults. Changes are used from the next start. "
-                                + "An app that sends its own values still gets those.";
+                            text: "Grey is the model's default. Used from the next start, unless an app sends its own.";
                             color: Theme.muted;
                             font-size: Theme.fs-label;
                             wrap: word-wrap;
                         }
-                        if ModelsData.tune-set: HorizontalLayout {
-                            alignment: start;
-                            height: 24px;
-                            Link {
-                                text: "Reset all to defaults";
-                                clicked => {
-                                    ModelsData.tune-defaults();
-                                    root.resets += 1;
-                                }
-                            }
-                        }
-                        if ModelsData.tune-leaves-file: HorizontalLayout {
-                            alignment: start;
-                            height: 24px;
-                            Link {
-                                text: "Reset to the launcher's values";
-                                clicked => {
-                                    ModelsData.tune-reset();
-                                    root.resets += 1;
-                                }
-                            }
-                        }
                     }
-                    if root.item.kept != "": Text {
-                        width: parent.width;
-                        text: root.item.kept;
-                        color: Theme.muted;
-                        font-size: Theme.fs-label;
-                        wrap: word-wrap;
+                    if ModelsData.tune-set || ModelsData.tune-leaves-file: HorizontalLayout {
+                        alignment: start;
+                        spacing: 16px;
+                        height: 32px;
+                        if ModelsData.tune-set: LineLink {
+                            text: "Reset all";
+                            clicked => {
+                                ModelsData.tune-defaults();
+                                root.resets += 1;
+                            }
+                        }
+                        if ModelsData.tune-leaves-file: LineLink {
+                            text: "Use the launcher's values";
+                            clicked => {
+                                ModelsData.tune-reset();
+                                root.resets += 1;
+                            }
+                        }
                     }
                 }
-                // the question: what a switch turns off
-                question := VerticalLayout {
-                    y: 0;
-                    width: parent.width;
-                    height: self.preferred-height;
-                    visible: root.asking;
-                    opacity: root.asking ? 1 : 0;
-                    animate opacity { duration: Theme.fold; easing: Motion.ease; }
+                // Check fit, one button that never moves: Check fit, Cancel, Try again
+                if root.has-check: VerticalLayout {
                     padding-top: 8px;
-                    spacing: 8px;
-                    Text {
-                        width: parent.width;
-                        text: root.asking ? ModelsData.question : "";
-                        color: Theme.text;
-                        font-size: Theme.fs-body;
-                        wrap: word-wrap;
+                    Button {
+                        kind: 1;
+                        label: root.fit-state == 1 || root.fit-state == 2 ? "Cancel"
+                            : ModelsData.fit-off != "" ? ModelsData.fit-off
+                            : root.fit-state == 4 ? "Try again" : "Check fit";
+                        enabled: root.fit-state == 1 || (root.fit-state != 2 && root.can-check);
+                        clicked => {
+                            if root.fit-state == 1 { ModelsData.cancel-fit(); } else { root.check(); }
+                        }
                     }
-                    if root.asking && ModelsData.can-mute: TouchArea {
-                        height: 24px;
-                        mouse-cursor: pointer;
-                        accessible-role: checkbox;
-                        accessible-label: "Don't ask again";
-                        accessible-checkable: true;
-                        accessible-checked: ModelsData.mute;
-                        accessible-action-default => { ModelsData.mute = !ModelsData.mute; }
-                        clicked => { ModelsData.mute = !ModelsData.mute; }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 8px;
-                            VerticalLayout {
-                                alignment: center;
-                                Tick { checked: ModelsData.mute; }
+                }
+                if root.has-check && (root.fit-state == 1 || root.fit-state == 2): HorizontalLayout {
+                    padding-top: 6px;
+                    height: 26px;
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: root.fit-state == 1 ? "Checking…" : "Stopping…";
+                        color: root.fit-state == 1 ? Theme.text-2 : Theme.muted;
+                        font-size: Theme.fs-name;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    // a planner may take that long: said, so a wait is not taken for a hang
+                    if root.fit-state == 1: Text {
+                        text: "up to a minute";
+                        color: Theme.text-2;
+                        font-size: Theme.fs-label;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.has-check && root.fit-state == 4: VerticalLayout {
+                    padding-top: 6px;
+                    FitHead {
+                        h: 20px;
+                        opened: root.dropped;
+                        v: ModelsData.fit;
+                        pointed(on) => { root.pointed = on; }
+                    }
+                }
+                if root.shows == 1 && ModelsData.restart-overview: VerticalLayout {
+                    padding-top: 8px;
+                    Button {
+                        kind: 1;
+                        label: "Open Overview";
+                        clicked => { ModelsData.open-overview(); }
+                    }
+                }
+                if root.shows == 4: VerticalLayout {
+                    padding-top: 8px;
+                    FitHead { v: { verdict: "Model files missing", tone: 1, said: "Model files missing" }; }
+                }
+                if root.shows > 0 && root.shows < 4: VerticalLayout {
+                    padding-top: root.shows == 1 && ModelsData.restart-overview ? 4px : 10px;
+                    padding-bottom: 2px;
+                    FitHead {
+                        v: root.result;
+                        opened: root.dropped || root.details;
+                        pointed(on) => { root.pointed = on; }
+                    }
+                    // Details, with the reason above them: nothing is left to drop down
+                    if root.details: VerticalLayout {
+                        padding-top: 8px;
+                        spacing: 3px;
+                        if root.result.note != "": Text {
+                            text: root.result.note;
+                            color: Theme.text;
+                            font-size: Theme.fs-label;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        VerticalLayout {
+                            padding-top: 5px;
+                            padding-bottom: 4px;
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border;
+                            }
+                        }
+                        for l in root.result.lines: HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: l.label;
+                                color: Theme.muted;
+                                font-size: Theme.fs-label;
                             }
                             Text {
-                                text: "Don't ask again";
-                                color: Theme.text-2;
-                                font-size: Theme.fs-body;
-                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                text: l.value;
+                                color: Theme.text;
+                                font-size: Theme.fs-label;
+                                horizontal-alignment: right;
+                                wrap: word-wrap;
                             }
                         }
                     }
+                }
+            }
+            // a question in the controls' place: what a switch turns off, or whether to restart
+            if root.asking: Question {
+                text: ModelsData.question;
+                left: ModelsData.keep-label;
+                right: ModelsData.confirm-label;
+                mute: ModelsData.can-mute;
+                left-clicked => { ModelsData.keep(); }
+                right-clicked => { ModelsData.confirm(); }
+            }
+            // a reply runs: when to restart; then the wait for it to end
+            if root.waits && !root.asking: Question {
+                text: ModelsData.restart.verdict;
+                left: ModelsData.restart-later != "" ? ModelsData.restart-now : ModelsData.restart-not;
+                right: ModelsData.restart-later != "" ? ModelsData.restart-later : ModelsData.restart-now;
+                right-kind: ModelsData.restart-later != "" ? 0 : 1;
+                under: ModelsData.restart-later != "" ? ModelsData.restart-not : "";
+                left-clicked => { ModelsData.restart-answer(ModelsData.restart-later != "" ? 1 : 2); }
+                right-clicked => { ModelsData.restart-answer(ModelsData.restart-later != "" ? 0 : 1); }
+                under-clicked => { ModelsData.restart-answer(2); }
+            }
+        }
+    }
+    // the reason: the box grows down over the row under it, and pushes nothing
+    pop := Rectangle {
+        x: -8px;
+        y: parent.height - 14px;
+        width: parent.width + 16px;
+        height: root.dropped ? pop-lay.preferred-height + 8px : 0px;
+        animate height { duration: Theme.fast; easing: Motion.ease; }
+        visible: self.height > 0px;
+        clip: true;
+        Rectangle {
+            y: -20px;
+            height: parent.height + 20px;
+            background: Theme.surface;
+            border-radius: Theme.radius-block;
+            border-width: box.border-width;
+            border-color: box.border-color;
+        }
+        pop-ta := TouchArea { }
+        pop-lay := VerticalLayout {
+            x: 12px;
+            y: 0;
+            width: parent.width - 24px;
+            height: self.preferred-height;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            Text {
+                text: root.reason;
+                color: Theme.text;
+                font-size: Theme.fs-label;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+    property <RowAction> it-again: { icon: "\u{E72C}", label: "Check again", act: 0, on: root.can-check,
+        key: root.can-check ? "K" : ModelsData.fit-off != "" ? "Engine is on" : "" };
+    property <RowAction> it-details: { icon: "\u{E946}", label: root.details ? "Hide details" : "Details", key: "",
+        act: 1, on: true };
+    property <RowAction> it-folder: { icon: "\u{E8B7}", label: "Open folder", key: "O", act: 2, on: true };
+    property <RowAction> it-delete: { icon: "\u{E74D}", label: "Delete", act: 3, on: root.item.deletable,
+        key: root.item.deletable ? "Del" : root.item.kept-short };
+    property <[RowAction]> menu-items: root.shows == 3
+        ? [root.it-again, root.it-details, root.it-folder, root.it-delete]
+        : root.result.lines.length > 0 ? [root.it-details, root.it-folder, root.it-delete]
+        : [root.it-folder, root.it-delete];
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: 48px;
+        width: root.item.kept-short != "" || (root.shows == 3 && !root.can-check) ? 200px : 176px;
+        height: root.menu-items.length * 30px + 8px;
+        menu-keys := FocusScope {
+            property <int> at: 0;
+            init => { self.focus(); }
+            function pick(i: int) {
+                if root.menu-items[i].on {
+                    menu.close();
+                    root.chosen(root.menu-items[i].act);
+                }
+            }
+            key-pressed(e) => {
+                if e.text == Key.DownArrow {
+                    menu-keys.at = min(menu-keys.at + 1, root.menu-items.length - 1);
+                    return accept;
+                }
+                if e.text == Key.UpArrow { menu-keys.at = max(menu-keys.at - 1, 0); return accept; }
+                if e.text == Key.Return || e.text == " " { menu-keys.pick(menu-keys.at); return accept; }
+                return reject;
+            }
+        }
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.radius-button;
+            border-width: 1px;
+            border-color: Theme.second;
+            VerticalLayout {
+                padding: 4px;
+                for it[i] in root.menu-items: Rectangle {
+                    property <color> ink: !it.on ? Theme.muted : it.act == 3 ? Theme.danger : Theme.text;
+                    height: 30px;
+                    border-radius: 5px;
+                    background: it-ta.has-hover || menu-keys.at == i ? Theme.neutral-fill : transparent;
+                    accessible-role: button;
+                    accessible-label: it.label;
+                    accessible-description: it.act == 3 && !it.on ? root.item.kept : it.key;
+                    accessible-enabled: it.on;
+                    accessible-action-default => { menu-keys.pick(i); }
                     HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Button {
-                            kind: ModelsData.can-mute ? 0 : 1; // a restart is asked on the raised row: filled
-                            h: 30px;
-                            label: ModelsData.confirm-label;
-                            clicked => { ModelsData.confirm(); }
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text {
+                            width: 14px;
+                            text: it.icon;
+                            font-family: Theme.icon-font;
+                            font-size: 14px;
+                            color: ink;
+                            vertical-alignment: center;
                         }
-                        Button {
-                            h: 30px;
-                            label: ModelsData.keep-label;
-                            clicked => { ModelsData.keep(); }
+                        Text {
+                            text: it.label;
+                            color: ink;
+                            font-size: Theme.fs-body;
+                            vertical-alignment: center;
                         }
+                        Text {
+                            text: it.key;
+                            color: Theme.muted;
+                            font-size: Theme.fs-label;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    it-ta := TouchArea {
+                        mouse-cursor: it.on ? pointer : default;
+                        clicked => { menu-keys.pick(i); }
                     }
                 }
             }
@@ -1007,7 +1400,77 @@ component ModelRow inherits FocusScope {
     }
 }
 
-// "Are you sure you want to delete …?" over the whole window: the files and their sizes, then Delete for good or Keep.
+// A file of the download's list: a tick, its name and size.
+component PickFile inherits FocusScope {
+    in property <FileRow> item;
+    in property <bool> first;
+    callback choose();
+    height: lay.preferred-height;
+    focus-on-click: false;
+    focus-on-tab-navigation: root.item.selectable;
+    accessible-role: list-item;
+    accessible-label: root.item.name + (root.item.note != "" ? ", " + root.item.note : "");
+    accessible-description: root.item.size;
+    accessible-item-selected: root.item.chosen;
+    accessible-action-default => { root.choose(); }
+    key-pressed(e) => {
+        if e.text == Key.Return || e.text == " " { root.choose(); return accept; }
+        return reject;
+    }
+    if !root.first: Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.divider;
+    }
+    if root.has-focus: Rectangle {
+        x: -6px;
+        width: parent.width + 12px;
+        border-radius: Theme.radius-button;
+        border-width: 1px;
+        border-color: Theme.accent;
+    }
+    TouchArea {
+        enabled: root.item.selectable;
+        mouse-cursor: root.item.selectable ? pointer : default;
+        clicked => { root.choose(); }
+        lay := HorizontalLayout {
+            padding-top: 9px;
+            padding-bottom: 9px;
+            spacing: 8px;
+            // a file that cannot be downloaded ("not supported") has no tick, only its place
+            VerticalLayout {
+                alignment: center;
+                width: 16px;
+                if root.item.selectable || root.item.chosen || root.item.note == "": Tick {
+                    checked: root.item.chosen;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text {
+                    text: root.item.name;
+                    color: root.item.selectable || root.item.note != "" ? Theme.text : Theme.muted;
+                    font-size: Theme.fs-body;
+                    overflow: elide;
+                }
+                if root.item.size != "": Text {
+                    text: root.item.size;
+                    color: Theme.muted;
+                    font-size: Theme.fs-label;
+                    overflow: elide;
+                }
+            }
+            if root.item.note != "": VerticalLayout {
+                alignment: center;
+                Badge { label: root.item.note; }
+            }
+        }
+    }
+}
+
+// "Delete …?" over the whole window: the files and their sizes, then Keep or Delete for good.
 // Escape, or a click beside it, keeps; no other key does anything.
 export component DeletePanel inherits Rectangle {
     background: Theme.bg.with-alpha(0.72);
@@ -1048,7 +1511,7 @@ export component DeletePanel inherits Rectangle {
             padding: 16px;
             padding-bottom: 8px;
             title := Text {
-                text: "Are you sure you want to delete " + ModelsData.asking-name + "?";
+                text: "Delete " + ModelsData.asking-name + "?";
                 color: Theme.text;
                 font-size: Theme.fs-name;
                 font-weight: 600;
@@ -1080,14 +1543,19 @@ export component DeletePanel inherits Rectangle {
             width: parent.width;
             height: self.preferred-height;
             padding: 16px;
-            padding-top: 14px;
+            padding-top: 12px;
             spacing: 8px;
-            alignment: end;
             Button {
+                horizontal-stretch: 1;
+                min-width: 1px;      // both as wide as each other
+                preferred-width: 1px;
                 label: "Keep";
                 clicked => { ModelsData.keep(); }
             }
             Button {
+                horizontal-stretch: 1;
+                min-width: 1px;      // both as wide as each other
+                preferred-width: 1px;
                 kind: 3;
                 label: ModelsData.confirm-label;
                 clicked => { if root.ready { ModelsData.confirm(); } }
@@ -1110,7 +1578,12 @@ export component ModelsView inherits Rectangle {
                     horizontal-stretch: 1;
                     label: name;
                     on: ModelsData.tab == i;
-                    clicked => { ModelsData.pick-tab(i); }
+                    clicked => {
+                        ModelsData.open-row = "";
+                        ModelsData.details-row = "";
+                        ModelsData.name-row = "";
+                        ModelsData.pick-tab(i);
+                    }
                 }
             }
             // the folder's name, then its facts; Download and refresh at the right
@@ -1172,7 +1645,9 @@ export component ModelsView inherits Rectangle {
             }
             VerticalLayout {
                 spacing: 0px;
+                z: 1; // a reason drops down over what follows, too
                 for row[i] in ModelsData.rows: VerticalLayout {
+                    z: model.over ? 1 : 0;
                     // what the models under it share ("E: drive"), and how many they are: a filled band across the
                     // list, so it never reads as one more of the thin lines between rows
                     if row.group != "": VerticalLayout {
@@ -1205,11 +1680,10 @@ export component ModelsView inherits Rectangle {
                             }
                         }
                     }
-                    ModelRow {
+                    model := ModelRow {
                         item: row;
                         first: i == 0 || row.group != "";
-                        after-current: i > 0 && ModelsData.rows[i - 1].current;
-                        actions: true;
+                        after-open: i > 0 && ModelsData.rows[i - 1].id == ModelsData.open-row;
                         use => { ModelsData.use(row.id); }
                         delete => { ModelsData.delete(row.id); }
                         star => { ModelsData.star(row.id); }
@@ -1305,7 +1779,7 @@ export component ModelsView inherits Rectangle {
             }
             VerticalLayout {
                 spacing: 0px;
-                for row[i] in ModelsData.hf-rows: ModelRow {
+                for row[i] in ModelsData.hf-rows: PickFile {
                     item: row;
                     first: i == 0;
                     choose => { ModelsData.hf-choose(i); }

@@ -21,7 +21,10 @@ fn asks_of(state: &PyValue) -> bool {
 /// What the row in use says about its restart.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
+    /// a headline ("Didn't restart"), or the question its `answers` are for
     pub text: String,
+    /// the reason, opened from the headline ("": none)
+    pub note: String,
     /// 0 info, 1 warn, 2 error
     pub tone: i32,
     /// how far the model has loaded (below 0: no bar)
@@ -34,7 +37,17 @@ pub struct Line {
 
 impl Line {
     fn new(text: impl Into<String>, tone: i32) -> Line {
-        Line { text: text.into(), tone, frac: -1.0, answers: [""; 3], overview: false }
+        Line { text: text.into(), note: String::new(), tone, frac: -1.0, answers: [""; 3], overview: false }
+    }
+
+    /// It ended without the restart.
+    fn failed(why: impl Into<String>, tone: i32) -> Line {
+        Line { note: sentence(&why.into()), ..Line::new("Didn't restart", tone) }
+    }
+
+    /// It waits for an answer, or for a reply to end: its question stands in the place of the row's controls.
+    pub fn asks(&self) -> bool {
+        self.answers.iter().any(|a| !a.is_empty())
     }
 }
 
@@ -87,13 +100,18 @@ impl Restart {
 
     /// The engine took the restart of `label`; `old`: when the run it ends became ready.
     pub fn begin(&mut self, label: &str, old: Option<Instant>) {
-        let (label, line) = (label.to_string(), Line::new("Restarting…", 0));
+        let (label, line) = (label.to_string(), Line::new("Turning the engine off", 0));
         self.run = Some(Run { label, old, stopping: false, starting: false, over: false, line });
     }
 
     /// It is under way: not asked for a second time.
     pub fn active(&self) -> bool {
         self.run.as_ref().is_some_and(|r| !r.over)
+    }
+
+    /// The engine is on its way down or up again: nothing is asked and nothing waits.
+    pub fn under_way(&self) -> bool {
+        self.active() && self.line().is_some_and(|l| !l.asks())
     }
 
     pub fn line(&self) -> Option<&Line> {
@@ -150,16 +168,15 @@ impl Restart {
         let name = s.name;
         let (line, over) = match s.ui {
             Ui::Serving if r.starting || (s.ready_at.is_some() && s.ready_at != r.old) => {
-                (Line::new("Restarted. Your changes are in use.", 0), true)
+                (Line::new("Restarted", 0), true)
             }
             Ui::Serving if s.asked => {
                 r.stopping = false; // a stop the engine refused as busy
-                let cut = if s.agent {
-                    "An agent is at work: restarting now interrupts it."
+                let text = if s.agent {
+                    "An agent is at work. Restarting now interrupts it.".to_string()
                 } else {
-                    "It is working on a reply: restarting now cuts it off."
+                    format!("{name} is working on a reply. Restarting now cuts it off.")
                 };
-                let text = format!("{name} has to restart to use your changes. {cut}");
                 (Line { answers: ["When it's done", "Restart now", "Not now"], ..Line::new(text, 0) }, false)
             }
             Ui::Serving if s.waits => {
@@ -168,7 +185,7 @@ impl Restart {
             }
             Ui::Serving if r.stopping => {
                 let why = s.note.unwrap_or("the engine did not stop");
-                (Line::new(format!("Not restarted: {why}"), 2), true)
+                (Line::failed(why, 2), true)
             }
             // answered with "Not now", here or on the Overview
             Ui::Serving => {
@@ -177,33 +194,32 @@ impl Restart {
             }
             Ui::Stopping => {
                 r.stopping = true;
-                (Line::new(format!("Restarting · turning {name} off…"), 0), false)
+                (Line::new(format!("Turning {name} off"), 0), false)
             }
             Ui::Preparing => {
                 r.starting = true;
                 if s.choosing {
-                    let text = "Restarting · choose which apps to close on the Overview.";
-                    (Line { overview: true, ..Line::new(text, 1) }, false)
+                    (Line { overview: true, ..Line::new("Choose apps to close", 1) }, false)
                 } else {
-                    (Line::new("Restarting · checking open apps…", 0), false)
+                    (Line::new("Checking open apps", 0), false)
                 }
             }
             Ui::Starting(_) => {
                 r.starting = true;
                 let (what, frac) = loading(s.load.as_ref());
-                (Line { frac, ..Line::new(format!("Restarting · {what}"), 0) }, false)
+                (Line { frac, ..Line::new(what, 0) }, false)
             }
             Ui::Idle => {
                 let unsaved = s.note.filter(|n| n.starts_with("Save failed") || n.starts_with("Not changed"));
                 let line = match (s.failed, unsaved) {
-                    (Some(why), _) => Line::new(format!("{name} did not start again: {why}"), 2),
+                    (Some(why), _) => Line::failed(why, 2),
                     (None, _) if r.starting => {
-                        Line::new(format!("{name} is off. Your changes are used the next time it starts."), 1)
+                        Line::failed(format!("{name} is off. Your changes are used the next time it starts."), 1)
                     }
                     (None, Some(why)) => {
-                        Line::new(format!("{name} is off and your changes are not in place. {why}"), 2)
+                        Line::failed(format!("{name} is off and your changes are not in place. {why}"), 2)
                     }
-                    (None, None) => Line::new(format!("Not restarted: {name} is off now."), 1),
+                    (None, None) => Line::failed(format!("{name} is off now."), 1),
                 };
                 (line, true)
             }
@@ -215,17 +231,21 @@ impl Restart {
 /// The load's phase and how far it is; before the engine's log says anything, only that it loads.
 fn loading(load: Option<&(String, f32)>) -> (String, f32) {
     let (label, frac) = load.map_or(("Loading the model", -1.0), |(l, f)| (l.as_str(), *f));
-    // "Loading experts" goes on after "Restarting · ". Low-RAM mode is the Overview's to say (or not: low_ram.rs)
+    // Low-RAM mode is the Overview's to say (or not: low_ram.rs)
     let label = if label == "Low-RAM mode" { "Loading the model" } else { label };
-    let mut c = label.chars();
-    let label: String = c.next().map_or_else(String::new, |f| f.to_lowercase().chain(c).collect());
-    (format!("{label}…"), frac)
+    (label.to_string(), frac)
+}
+
+/// "out of memory" → "Out of memory."
+fn sentence(why: &str) -> String {
+    let mut c = why.trim().chars();
+    let s: String = c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect());
+    if s.is_empty() || s.ends_with(['.', '!', '?', '…']) { s } else { format!("{s}.") }
 }
 
 /// Why the model has to be started again: asked before it is.
 pub fn question(name: &str) -> String {
-    format!("Restart {name}? It reads these settings only when it starts, so your changes need a restart. It can't \
-             answer until the model has loaded again.")
+    format!("Restart to use your changes? {name} can't answer until the model has loaded again.")
 }
 
 fn title(label: &str) -> &str {
@@ -279,6 +299,10 @@ mod tests {
         r.line().map_or("", |l| l.text.as_str())
     }
 
+    fn note_of(r: &Restart) -> &str {
+        r.line().map_or("", |l| l.note.as_str())
+    }
+
     #[test]
     fn it_asks_until_told_not_to() {
         assert!(asks_of(&loads("{}").unwrap()) && asks_of(&loads(r#"{"ask_before_restart": "no"}"#).unwrap()));
@@ -298,15 +322,17 @@ mod tests {
         let old = Instant::now();
         let mut r = begun(Some(old));
         r.see(&seen(Ui::Stopping));
-        assert_eq!(text(&r), "Restarting · turning Strata off…");
+        assert_eq!(text(&r), "Turning Strata off");
+        assert!(r.under_way());
         r.leave();
         assert!(r.active(), "still there when the page is opened again");
         r.see(&Seen { choosing: true, ..seen(Ui::Preparing) });
         assert!(r.line().unwrap().overview);
         r.see(&Seen { load: Some(("Loading experts".into(), 0.4)), ..seen(Ui::Starting(old)) });
-        assert_eq!((text(&r), r.line().unwrap().frac), ("Restarting · loading experts…", 0.4));
+        assert_eq!((text(&r), r.line().unwrap().frac), ("Loading experts", 0.4));
         r.see(&Seen { ready_at: Some(old + Duration::from_secs(9)), ..seen(Ui::Serving) });
-        assert!(r.done() && !r.active());
+        assert!(r.done() && !r.active() && !r.under_way());
+        assert_eq!(text(&r), "Restarted");
         r.leave();
         assert!(r.line().is_none(), "an outcome goes with the page");
         // up again before anyone looked
@@ -323,6 +349,10 @@ mod tests {
         let mut r = begun(old);
         r.see(&Seen { asked: true, ..serving() });
         assert_eq!(r.line().unwrap().answers, ["When it's done", "Restart now", "Not now"]);
+        assert_eq!(text(&r), "Strata is working on a reply. Restarting now cuts it off.");
+        assert!(r.active() && !r.under_way(), "a question: the row still says it is in use");
+        r.see(&Seen { asked: true, agent: true, ..serving() });
+        assert_eq!(text(&r), "An agent is at work. Restarting now interrupts it.");
         r.see(&Seen { waits: true, ..serving() });
         assert_eq!((text(&r), r.line().unwrap().answers),
                    ("Restarts after this reply.", ["", "Restart now", "Cancel"]));
@@ -337,16 +367,16 @@ mod tests {
         let mut r = begun(old);
         r.see(&seen(Ui::Stopping));
         r.see(&Seen { ready_at: old, note: Some("it would not stop"), ..seen(Ui::Serving) });
-        assert_eq!((text(&r), r.line().unwrap().tone), ("Not restarted: it would not stop", 2));
+        assert_eq!((text(&r), note_of(&r), r.line().unwrap().tone), ("Didn't restart", "It would not stop.", 2));
         assert!(!r.active() && !r.done());
         let mut r = begun(old);
         r.see(&seen(Ui::Starting(Instant::now())));
         r.see(&Seen { failed: Some("out of memory"), ..seen(Ui::Idle) });
-        assert_eq!(text(&r), "Strata did not start again: out of memory");
+        assert_eq!((text(&r), note_of(&r)), ("Didn't restart", "Out of memory."));
         let mut r = begun(old);
         r.see(&seen(Ui::Stopping));
         r.see(&Seen { note: Some("Save failed: Locked"), ..seen(Ui::Idle) });
-        assert!(text(&r).contains("not in place"), "nothing was saved: it does not say it was");
+        assert!(note_of(&r).contains("not in place"), "nothing was saved: it does not say it was");
     }
 
     #[test]

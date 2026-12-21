@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use crate::basalt_launch::{self as bl, flag_name};
 use crate::basalt_plan::{PASS_SWITCH, PASS_VALUE, ram_reserve_gib};
-use crate::fit_answer::{Amount, Answer, Day, Source, Verdict, middle};
+use crate::fit_answer::{
+    Amount, Answer, Day, Loaded, Source, Speed, Verdict, middle, speed_like, usual_speed,
+};
 
 /// This many of the latest usable starts are looked at: older ones may be of another Basalt.
 pub const LATEST: usize = 5;
@@ -27,6 +29,10 @@ pub struct Run {
     pub floor: f64,
     pub ssd: f64,
     pub ram: f64,
+    /// GiB on the cards (None: the line does not say)
+    pub vram: Option<f64>,
+    /// the usual speed of the replies since (None: none long enough yet)
+    pub tps: Option<f64>,
 }
 
 const TAG: &str = "[server] ";
@@ -44,6 +50,26 @@ fn size(s: &str) -> Option<f64> {
     } else {
         None
     }
+}
+
+/// The cards' share of the "loaded" line: "cuda0=4.2GiB cuda1=..." added up.
+fn on_cards(line: &str) -> Option<f64> {
+    let parts = line.split_whitespace().filter(|w| w.starts_with("cuda"));
+    let sizes: Option<Vec<f64>> = parts.map(|w| w.split_once('=').and_then(|(_, v)| size(v))).collect();
+    sizes.filter(|v| !v.is_empty()).map(|v| v.iter().sum())
+}
+
+/// "s1 done  pp=15918/0c 11.4s 1396t/s  tg=661 58.8t/s  ...": (661, 58.8).
+fn reply(line: &str) -> Option<(u64, f64)> {
+    let (slot, rest) = line.split_once(" done ")?;
+    let n = slot.strip_prefix('s')?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut words = rest.split_whitespace().skip_while(|w| !w.starts_with("tg="));
+    let tokens = words.next()?.strip_prefix("tg=")?.parse().ok()?;
+    let tps = words.next()?.strip_suffix("t/s")?.parse::<f64>().ok()?;
+    (tps.is_finite() && tps > 0.0).then_some((tokens, tps))
 }
 
 /// The latest finished load in one start log. None: none finished, or a line reads differently than expected.
@@ -69,7 +95,35 @@ pub fn read_run(text: &str) -> Option<Run> {
         .map(|w| w.split_once('=').unwrap_or((w, "")))
         .map(|(k, v)| (k.to_string(), v.trim_end_matches("MiB").trim_end_matches("GiB").to_string()))
         .collect();
-    Some(Run { model: model.trim().to_string(), items, free: size(free)?, floor: size(floor)?, ssd, ram })
+    let replies: Vec<(u64, f64)> = lines[done..].iter().filter_map(|l| reply(l)).collect();
+    Some(Run {
+        model: model.trim().to_string(),
+        items,
+        free: size(free)?,
+        floor: size(floor)?,
+        ssd,
+        ram,
+        vram: on_cards(lines[done]),
+        tps: usual_speed(&replies),
+    })
+}
+
+/// Where the model of the start this log is of went. None: the load has not finished, its lines read differently, or
+/// it is another model's; nor once Basalt unloaded it (after a while without requests).
+pub fn loaded(text: &str, pack: &str) -> Option<Loaded> {
+    let r = read_run(text)?;
+    let last = text.lines().rev().find(|l| l.contains("[server] loaded ") || l.contains("[server] model unloaded"))?;
+    if last.contains("unloaded") {
+        return None;
+    }
+    let name = bare(crate::ntpath::basename(pack).rsplit_once('.')?.0);
+    (bare(&r.model) == name).then_some(Loaded {
+        vram: r.vram,
+        ram: Some(r.ram),
+        ssd: Some(r.ssd),
+        tps: r.tps,
+        ..Loaded::default()
+    })
 }
 
 /// The name the start line shows a flag under (`label` in Basalt's data/flags.toml, else the flag without its unit).
@@ -117,7 +171,7 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
     let pack = bl::pack_of(launch)?;
     let name = bare(crate::ntpath::basename(&pack).rsplit_once('.')?.0);
     let reserve = ram_reserve_gib(launch)?;
-    let mut needs = Vec::new();
+    let (mut needs, mut speeds) = (Vec::new(), Vec::new());
     let (mut on, mut shifted) = (None, false);
     for (day, text) in logs {
         let Some(run) = read_run(text).filter(|r| bare(&r.model) == name && same_settings(r, launch)) else { continue };
@@ -131,6 +185,7 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
         // a start that left nothing on the SSD needed no more than was free, nor than it held and kept free
         let need = if run.ssd > 0.0 { run.free + run.ssd } else { run.free.min(run.ram + run.floor) };
         needs.push(need + reserve - then);
+        speeds.extend(run.tps.filter(|_| run.ssd > 0.0).map(|tps| Speed { tps, missing: run.ssd, on: Some(*day) }));
         on = on.or(Some(*day));
         shifted |= (reserve - then).abs() > 1e-9;
         if needs.len() == LATEST {
@@ -140,7 +195,11 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
     let runs = needs.len();
     let need = middle(needs)?;
     Some(Answer {
-        verdict: if need <= avail_gib { Verdict::Ram } else { Verdict::Ssd },
+        verdict: if need <= avail_gib {
+            Verdict::Ram
+        } else {
+            Verdict::Ssd.at(speed_like(&speeds, need - avail_gib))
+        },
         vram: Amount { need: None, free: vram_free_gib, about: true },
         ram: Amount { need: Some(need), free: Some(avail_gib), about: true },
         largest: None,
@@ -205,6 +264,40 @@ mod tests {
         assert_eq!(need(&[(day(20), full.clone())], LAUNCH), Some(47.5));
         let roomy = full.replace("47.5 GiB free", "90.0 GiB free");
         assert!((need(&[(day(20), roomy)], LAUNCH).unwrap() - 48.9).abs() < 0.01, "held + kept free");
+    }
+
+    /// Trimmed from the owner's start of 2026-12-21 10:45: 9.9 GiB on the SSD, then its first replies.
+    const REPLIES: &str = include_str!("../../../../tests/fixtures/fit/basalt_start_nano_replies.log");
+    const PACK: &str = r"D:\m\Mistral-5-Nano-Preview-MXFP4.basalt";
+
+    #[test]
+    fn the_running_start_says_where_the_model_went() {
+        let l = loaded(REPLIES, PACK).unwrap();
+        assert_eq!((l.vram, l.ram, l.ssd, l.tps), (Some(4.2), Some(36.2), Some(9.9), Some(60.0)));
+        assert_eq!(loaded(REPLIES, r"D:\m\Another.basalt"), None, "another model's log says nothing");
+        assert_eq!(loaded(LOG, PACK).unwrap().tps, None, "no reply yet");
+        let cut = &REPLIES[..REPLIES.find("[server] loaded ").unwrap()];
+        assert_eq!(loaded(cut, PACK), None, "still loading");
+        let gone = format!("{REPLIES}[server] model unloaded, the next request loads it\n");
+        assert_eq!(loaded(&gone, PACK), None, "unloaded");
+        assert!(loaded(&format!("{gone}{REPLIES}"), PACK).is_some(), "and loaded again");
+        for bad in ["s1 done  pp=1/0c 1.0s  tg=many 58.8t/s", "s1 done  pp=1/0c", "s1 done  tg=661 fast", "all done "] {
+            assert_eq!(reply(bad), None, "{bad}");
+        }
+        assert_eq!(on_cards("loaded   60.0GiB  cuda0=4.0GiB cuda1=5.5GiB ram=50.5GiB"), Some(9.5));
+        assert_eq!(on_cards("loaded   60.0GiB  cuda0=some ram=50.5GiB"), None);
+    }
+
+    #[test]
+    fn a_past_speed_is_said_for_about_as_much_on_the_ssd() {
+        let logs = [(day(21), REPLIES.to_string())];
+        let free = |gib: f64| measured(&logs, &v(LAUNCH), gib, None).unwrap().verdict;
+        let need = need(&logs, LAUNCH).unwrap();
+        let at = Speed { tps: 60.0, missing: 9.9, on: Some(day(21)) };
+        assert_eq!(free(need - 9.5), Verdict::SsdAt(at));
+        assert_eq!(free(need - 11.5), Verdict::Ssd, "more than 1 GiB off");
+        assert_eq!(free(need - 7.0), Verdict::Ssd);
+        assert_eq!(free(need + 0.1), Verdict::Ram);
     }
 
     #[test]

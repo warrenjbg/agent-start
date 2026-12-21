@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use agent_start_core::fit_answer::Shown;
 use agent_start_core::folder_flow::{FolderRow, fmt_size};
 use agent_start_core::model_sort::{self, SortBy};
 use agent_start_core::model_menu;
@@ -78,6 +79,12 @@ pub struct PageIn<'a> {
     pub word_picks: &'a HashMap<String, Values>,
     /// the usage history's speeds: (the name the engine gave its model, tokens per second)
     pub speeds: &'a [(String, f64)],
+    /// the latest Check fit answer: its row's id, and "Fits in memory, 14:32"
+    pub fit: Option<(&'a str, String)>,
+    /// how much of the model in use is on the SSD, as its start log says ("9.9 GB on the SSD"; "": none, or unknown)
+    pub on_ssd: &'a str,
+    /// the model in use is being restarted
+    pub restarting: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,14 +92,27 @@ pub struct PageRow {
     /// the model's normcased path (a launcher's, for Strata)
     pub id: String,
     pub name: String,
-    /// "In use · 17.3 GB · 4-bit (Q4_K_M)"
+    /// the closed row's second line: "In use · 17.3 GB", "59.8 GB · 1M context", and its last part in the warning
+    /// colour ("9.9 GB on the SSD"; "": none)
     pub second: String,
-    pub hint: String,
+    pub warn: String,
+    /// the open row's: without what its controls and its result show
+    pub second_open: String,
+    /// what the row does not show: the launcher's file, the precision, the sampling values (a screen reader says it)
+    pub about: String,
     pub current: bool,
+    /// the engine serves it: the green dot
+    pub in_use: bool,
+    /// its model files are gone
+    pub missing: bool,
     pub usable: bool,
+    /// it has a Use button at all: a model of the engine that is not the one set, with its files there
+    pub startable: bool,
     pub deletable: bool,
     /// why it has no delete, when that is not plain to see ("": nothing to say)
     pub kept: String,
+    /// ... in two words, beside the greyed Delete
+    pub kept_short: String,
     pub fav: bool,
     /// the first row under a heading: the heading, and how many models are under it ("": none above this row)
     pub group: String,
@@ -121,11 +141,41 @@ pub fn ctx_word(engine: &str, tokens: Option<i64>) -> String {
     }
 }
 
-/// A delete question (core's) under its title "Are you sure you want to delete …?": without asking a second time.
+/// A delete question (core's) under its title "Delete …?": without asking a second time, and the size after a comma
+/// ("Qwen3-8B-Q4_K_M.gguf, 4.7 GB.").
 pub fn delete_body(question: &str) -> String {
-    match question.strip_prefix("Delete ").and_then(|q| q.split_once(" for good? ")) {
-        Some((what, rest)) => format!("{what}. {rest}"),
-        None => question.to_string(),
+    let Some((what, rest)) = question.strip_prefix("Delete ").and_then(|q| q.split_once(" for good? ")) else {
+        return question.to_string();
+    };
+    match what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
+        Some((name, size)) => format!("{name}, {size}.\n{rest}"),
+        None => format!("{what}. {rest}"),
+    }
+}
+
+/// The parts that say something, " · " between them.
+fn joined(parts: &[&str]) -> String {
+    parts.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+}
+
+/// A result in one breath, for a screen reader: which model, the headline, its figures, the reason, Details.
+pub fn said(s: &Shown, name: &str) -> String {
+    if s.verdict.is_empty() {
+        return if s.note.is_empty() { String::new() } else { format!("{name}: {}", s.note) };
+    }
+    let mut out = vec![format!("{name}: {}", s.verdict)];
+    out.extend([&s.left, &s.right].into_iter().filter(|t| !t.is_empty()).cloned());
+    out.extend(s.note.lines().map(|l| l.trim_end_matches('.').to_string()));
+    out.extend(s.details.iter().map(|(l, v)| format!("{l} {v}")));
+    out.join(". ")
+}
+
+/// The closed row's words for what its start log says ("": all in memory, or not known).
+pub fn on_ssd(s: Option<&Shown>) -> String {
+    match s.map(|s| (s.tone, s.on_ssd)) {
+        Some((1, Some(gib))) if gib > 0.0 => format!("{gib:.1} GB on the SSD"),
+        Some((1, _)) => "Part on the SSD".into(),
+        _ => String::new(),
     }
 }
 
@@ -156,10 +206,10 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
                                     |f| model_sort::drive(&f.file.path)),
         };
         // a speed is said on the row; a drive or precision by the heading, so only a favourite's row says it
-        let fact = match p.sort {
-            SortBy::Name | SortBy::Size => fact.to_string(),
-            SortBy::Quant | SortBy::Drive if !facts.fav => fact.to_string(),
-            SortBy::Speed if facts.speed.is_none() && !facts.fav => fact.to_string(),
+        let sorted_by = match p.sort {
+            SortBy::Name | SortBy::Size => String::new(),
+            SortBy::Quant | SortBy::Drive if !facts.fav => String::new(),
+            SortBy::Speed if facts.speed.is_none() && !facts.fav => String::new(),
             SortBy::Speed => facts.speed.map_or("no speed yet".into(), |v| format!("{v:.0} tok/s")),
             SortBy::Quant => quant.map_or("precision unknown".into(), |(bits, word)| format!("{bits}-bit ({word})")),
             SortBy::Drive if facts.drive.is_empty() => "drive unknown".into(),
@@ -176,22 +226,28 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
         };
         let size = size.map(fmt_size).unwrap_or_default();
         let engine = crate::picker_ctl::ENGINES.iter().find(|(e, _)| *e == p.engine).map_or("", |(_, n)| *n);
-        let kept = if state == "In use" {
-            "In use now, so it can't be deleted.".to_string()
+        let (kept, kept_short) = if state == "In use" {
+            ("In use now, so it can't be deleted.".to_string(), "In use now")
         } else if chosen && shelf.is_some_and(|s| s.left) {
-            format!("{engine} starts this one next, so it can't be deleted. Use another {engine} model first.")
+            (format!("{engine} starts this one next, so it can't be deleted. Use another {engine} model first."),
+             "Starts next")
         } else {
-            String::new()
+            (String::new(), "")
         };
-        let missing = if shelf.is_some_and(|s| s.missing) { "Model files missing" } else { "" };
-        // the sampling values it starts with say more than its file name
-        // (with those set in the list and not used yet: what Use starts)
-        let note = match p.word_picks.get(&id) {
+        let missing = shelf.is_some_and(|s| s.missing);
+        // the sampling values it starts with (with those set in the list and not used yet: what Use starts)
+        let set = shelf.and_then(|s| s.sampling.as_ref());
+        let word_pick = p.word_picks.get(&id);
+        let note = match word_pick {
             Some(w) => strata_sampling::summary(w),
             None => shelf.map(|s| s.note.clone()).unwrap_or_default(),
         };
-        let fact = if !note.is_empty() && shelf.is_some_and(|s| s.detail == fact) { String::new() } else { fact };
-        // pictures picked and not used yet: said here, since the switch is folded away with the strip
+        let values = match word_pick.or(set.map(|s| &s.now)).map_or(0, |v| v.iter().flatten().count()) {
+            0 => String::new(),
+            1 => "1 value set".to_string(),
+            n => format!("{n} values set"),
+        };
+        // pictures picked and not used yet: said here, since the switch is folded away with the row
         let vision_now = shelf.and_then(|s| s.vision_possible.then_some(s.vision_on));
         let vision_on = vision_now.map(|now| p.vision_picks.get(&id).copied().unwrap_or(now));
         let pictures = match vision_now.zip(vision_on) {
@@ -199,18 +255,55 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             Some((true, false)) => "Pictures on → off",
             _ => "",
         };
-        let parts = [state, missing, pictures, &size, &fact, &note];
-        let second = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let now = shelf.filter(|s| !s.ctx.is_empty()).map(|s| s.ctx_now);
         let picked = now.map(|n| p.ctx_picks.get(&id).copied().unwrap_or(n));
-        let there = !shelf.is_some_and(|s| s.missing);
-        let set = shelf.and_then(|s| s.sampling.as_ref());
-        let words = set.zip(p.word_picks.get(&id)).is_some_and(|(s, w)| s.now != *w);
-        let changed = now != picked || words || !pictures.is_empty();
-        let apply = match (chosen && p.active && p.enabled && there && changed, p.serving) {
+        let words = set.zip(word_pick).is_some_and(|(s, w)| s.now != *w);
+        let current = chosen && p.active;
+        // a context picked and not used yet: from what to what
+        let (context, new_context) = match now.zip(picked) {
+            Some((n, to)) if n != to => {
+                (String::new(), format!("{} → {} context", ctx_word(p.engine, n), ctx_word(p.engine, to)))
+            }
+            Some((n, _)) => (format!("{} context", ctx_word(p.engine, n)), String::new()),
+            None => (String::new(), String::new()),
+        };
+        // two launchers of one model with the same context: only their file names tell them apart
+        let twin = shelf.map(|s| s.hint.as_str()).filter(|h| !h.ends_with(" context")).unwrap_or_default();
+        let retuned = if words && current { "Tuning changed" } else { "" };
+        let changes = [new_context.as_str(), pictures, retuned];
+        let changed = changes.iter().any(|c| !c.is_empty());
+        let apply = match (current && p.enabled && !missing && changed, p.serving) {
             (false, _) => "",
             (true, true) => "Restart",
             (true, false) => "Save",
+        };
+        let fit = p.fit.as_ref().filter(|(of, _)| *of == id && !(current && p.serving)).map_or("", |(_, t)| t);
+        let in_use = state == "In use";
+        let restarting = current && p.restarting;
+        let warn = if restarting {
+            "Restarting"
+        } else if missing {
+            "Model files missing"
+        } else if current && in_use && !changed {
+            p.on_ssd
+        } else {
+            ""
+        };
+        // a change that waits is all the model in use says; its size gives way to what is on the SSD
+        let (second, second_open) = if restarting {
+            (String::new(), String::new())
+        } else if missing {
+            (joined(&[state, twin]), joined(&[state, &context, twin]))
+        } else if current && changed {
+            let all = [state, changes[0], changes[1], changes[2]];
+            (joined(&all), joined(&all))
+        } else if in_use {
+            let size = if warn.is_empty() { size.as_str() } else { "" };
+            (joined(&[state, size, twin, &sorted_by]), joined(&[state, twin, &values]))
+        } else {
+            let context = if fit.is_empty() { context.as_str() } else { "" };
+            (joined(&[state, &size, context, changes[0], pictures, twin, fit, &sorted_by, &values]),
+             joined(&[state, &size, twin, &values]))
         };
         let row = PageRow {
             ctx: picked.map(|n| ctx_word(p.engine, n)).unwrap_or_default(),
@@ -221,13 +314,14 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
             tunable: set.is_some(),
             name,
             second,
-            // a context picked and not used yet: from what to what
-            hint: match now.zip(picked).filter(|(n, to)| n != to) {
-                Some((n, to)) => format!("{} → {} context", ctx_word(p.engine, n), ctx_word(p.engine, to)),
-                None => shelf.map(|s| s.hint.clone()).unwrap_or_default(),
-            },
-            current: chosen && p.active,
-            usable: p.enabled && shelf.is_some_and(|s| !s.missing) && !(chosen && p.active),
+            second_open,
+            warn: warn.into(),
+            about: joined(&[fact, &note]),
+            current,
+            in_use: in_use && !restarting,
+            missing,
+            usable: p.enabled && shelf.is_some_and(|s| !s.missing) && !current,
+            startable: shelf.is_some_and(|s| !s.missing) && !current,
             // the model an engine is set to start stays, parked or not (for a pack delete_pack refuses it too)
             // a Strata launcher with model files: core::strata_delete decides when it is asked
             deletable: p.can_delete && !chosen && match file {
@@ -235,6 +329,7 @@ pub fn rows(p: &PageIn) -> Vec<PageRow> {
                 None => p.engine == "strata" && shelf.is_some_and(|s| s.left),
             },
             kept,
+            kept_short: kept_short.into(),
             fav: facts.fav,
             id,
             group: String::new(),
@@ -315,7 +410,7 @@ mod tests {
     #[test]
     fn a_delete_question_under_its_title() {
         assert_eq!(delete_body("Delete b.gguf (900 MB) for good? This cannot be undone."),
-                   "b.gguf (900 MB). This cannot be undone.");
+                   "b.gguf, 900 MB.\nThis cannot be undone.");
         let strata = "Delete 2 files for good? This frees 4.0 GB and cannot be undone.\n\nIn D:\\M:\n• a (4.0 GB)";
         assert_eq!(delete_body(strata),
                    "2 files. This frees 4.0 GB and cannot be undone.\n\nIn D:\\M:\n• a (4.0 GB)");
@@ -340,14 +435,16 @@ mod tests {
         assert!(r[0].fav && !r[1].fav);
         toggle(&mut favs, &fav_keys("strata", &sh[0].id, Some(&sh[0])));
         assert!(favs.is_empty());
-        assert_eq!((r[0].second.as_str(), r[1].second.as_str()), ("In use · run-a.bat", "repetition penalty 1.07"));
-        assert_eq!((r[0].ctx.as_str(), r[0].apply.as_str(), r[0].hint.as_str()), ("1M", "", "1M context"));
+        assert_eq!((r[0].second.as_str(), r[1].second.as_str()), ("In use", "1M context"));
+        assert_eq!((r[0].about.as_str(), r[1].about.as_str()), ("run-a.bat", "run-b.bat · repetition penalty 1.07"));
+        assert_eq!((r[0].ctx.as_str(), r[0].apply.as_str()), ("1M", ""));
         // another context picked: the model in use is started again with it, any other one just uses it
         let picks: HashMap<_, _> = sh.iter().map(|s| (s.id.clone(), Some(512 * K))).collect();
         let p = PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) };
         let r = rows(&p);
         assert_eq!((r[0].ctx.as_str(), r[0].apply.as_str()), ("512K", "Restart"));
-        assert_eq!((r[0].hint.as_str(), r[1].hint.as_str()), ("1M → 512K context", "1M → 512K context"));
+        assert_eq!((r[0].second.as_str(), r[1].second.as_str()), ("In use · 1M → 512K context", "1M → 512K context"));
+        assert_eq!((r[0].second_open.as_str(), r[1].second_open.as_str()), ("In use · 1M → 512K context", ""));
         assert_eq!((r[1].ctx.as_str(), r[1].apply.as_str(), r[1].usable), ("512K", "", true));
         assert_eq!(rows(&PageIn { serving: false, ..p })[0].apply, "Save");
         assert_eq!((ctx_word("llama_cpp", None), ctx_word("basalt", None)), ("Auto".into(), "Default".into()));
@@ -364,8 +461,10 @@ mod tests {
             let picks = word(v);
             let r = rows(&PageIn { word_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) });
             assert_eq!((r[0].apply.as_str(), r[0].tunable, r[1].tunable), (want, true, false), "{v:?}");
-            let said = v.map_or("In use · run-a.bat".into(), |v| format!("In use · repetition penalty {v}"));
+            let said = if want.is_empty() { "In use" } else { "In use · Tuning changed" };
             assert_eq!(r[0].second, said, "what starts next");
+            let said = v.map_or("run-a.bat".into(), |v| format!("run-a.bat · repetition penalty {v}"));
+            assert_eq!(r[0].about, said);
         }
         sh[0].missing = true;
         assert_eq!(rows(&PageIn { ctx_picks: &picks, ..page("strata", true, &sh, &[], &sizes, &[]) })[0].apply, "");
@@ -415,7 +514,7 @@ mod tests {
                 sizes: &'a HashMap<String, Option<u64>>, favs: &'a [String]) -> PageIn<'a> {
         PageIn { engine, active, serving: true, enabled: true, shelf, files, can_delete: true, sizes, favs,
                  sort: SortBy::Name, speeds: &[], ctx_picks: none_picked(), vision_picks: none_vision(),
-                 word_picks: none_set() }
+                 word_picks: none_set(), fit: None, on_ssd: "", restarting: false }
     }
 
     #[test]
@@ -461,22 +560,20 @@ mod tests {
             };
             rows(&p).into_iter().map(|r| format!("{}{} {}", head(&r), r.name, r.second)).collect()
         };
-        assert_eq!(seen(SortBy::Name), ["a 40.0 GB · run-a-q4_k_m.bat", "b 20.0 GB · run-b-q8_0.bat"]);
-        assert_eq!(seen(SortBy::Size), ["[30 to 60 GB, 1 model] a 40.0 GB · run-a-q4_k_m.bat",
-                                        "[10 to 30 GB, 1 model] b 20.0 GB · run-b-q8_0.bat"]);
+        assert_eq!(seen(SortBy::Name), ["a 40.0 GB", "b 20.0 GB"]);
+        assert_eq!(seen(SortBy::Size), ["[30 to 60 GB, 1 model] a 40.0 GB", "[10 to 30 GB, 1 model] b 20.0 GB"]);
         assert_eq!(seen(SortBy::Speed), ["[50 to 100 tok/s, 1 model] b 20.0 GB · 92 tok/s",
-                                         "[No speed yet, 1 model] a 40.0 GB · run-a-q4_k_m.bat"]);
-        assert_eq!(seen(SortBy::Quant), ["[8-bit, 1 model] b 20.0 GB · run-b-q8_0.bat",
-                                         "[4-bit, 1 model] a 40.0 GB · run-a-q4_k_m.bat"]);
+                                         "[No speed yet, 1 model] a 40.0 GB"]);
+        assert_eq!(seen(SortBy::Quant), ["[8-bit, 1 model] b 20.0 GB", "[4-bit, 1 model] a 40.0 GB"]);
         let drives = |favs: &[String], sh: &[ShelfRow]| -> Vec<String> {
             let p = PageIn { sort: SortBy::Drive, ..page("strata", true, sh, &[], &sizes, favs) };
             rows(&p).into_iter().map(|r| format!("{} {} {}", r.group, r.group_note, r.second)).collect()
         };
         let mut same = sh.clone();
         same[1].drive = "E:".into();
-        assert_eq!(drives(&[], &same), ["E: drive 2 models 40.0 GB · run-a-q4_k_m.bat", "  20.0 GB · run-b-q8_0.bat"]);
+        assert_eq!(drives(&[], &same), ["E: drive 2 models 40.0 GB", "  20.0 GB"]);
         assert_eq!(drives(&[fav_key("strata", &same[1].id)], &same),
-                   ["Favourites 1 model 20.0 GB · E: drive", "E: drive 1 model 40.0 GB · run-a-q4_k_m.bat"]);
+                   ["Favourites 1 model 20.0 GB · E: drive", "E: drive 1 model 40.0 GB"]);
     }
 
     #[test]
@@ -485,7 +582,7 @@ mod tests {
         sh[0].detail = "run-a.bat".into();
         let sizes = HashMap::from([(sh[0].id.clone(), Some(34 * GIB)), (sh[1].id.clone(), None)]);
         let r = rows(&page("strata", true, &sh, &[], &sizes, &[]));
-        assert_eq!(r[0].second, "In use · 34.0 GB · run-a.bat");
+        assert_eq!((r[0].second.as_str(), r[0].second_open.as_str()), ("In use · 34.0 GB", "In use"));
         assert_eq!(r[1].second, "", "a size that cannot be read is not guessed");
         assert!(!r[0].deletable && r[1].deletable);
         // parked behind another engine it stays just the same
@@ -493,7 +590,7 @@ mod tests {
         // one file gone: cannot be used, the rest may still go; all gone: nothing left to delete
         sh[1].missing = true;
         let r = rows(&page("strata", true, &sh, &[], &sizes, &[]));
-        assert_eq!(r[1].second, "Model files missing");
+        assert_eq!((r[1].second.as_str(), r[1].warn.as_str(), r[1].missing), ("", "Model files missing", true));
         assert!(!r[1].usable && r[1].deletable);
         sh[1].left = false;
         assert!(!rows(&page("strata", true, &sh, &[], &sizes, &[]))[1].deletable);
@@ -513,12 +610,52 @@ mod tests {
         let names: Vec<&str> = r.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["b.gguf", "a-Q4_K_M.gguf", "c", "mmproj-a.gguf"], "the other engine's star does not count");
         assert!(r[0].fav && r[2].current && !r[2].deletable, "a file outside the folder is never deletable");
-        assert_eq!(r[1].second, "5.0 GB · 4-bit (Q4_K_M)");
+        assert_eq!((r[1].second.as_str(), r[1].about.as_str()), ("5.0 GB", "4-bit (Q4_K_M)"));
         assert!(!r[3].usable && r[3].deletable, "a vision add-on is not started by itself");
         // the .gguf llama.cpp is set to start, with another engine in use
         let sh = [shelf(a, "a", true)];
         let r = rows(&page("llama_cpp", false, &sh, &fs[..2], &sizes, &[]));
         assert!(!r[0].deletable && r[1].deletable);
+    }
+
+    #[test]
+    fn the_model_in_use_says_what_is_on_the_ssd_and_a_checked_row_its_answer() {
+        let mut sh = [shelf(r"C:\L\run-a.bat", "a", true), shelf(r"C:\L\run-b.bat", "b", false)];
+        for s in &mut sh {
+            (s.ctx, s.ctx_now) = (vec![Some(262144)], Some(262144));
+        }
+        let sizes: HashMap<_, _> = sh.iter().map(|s| (s.id.clone(), Some(40 * GIB))).collect();
+        let base = || page("strata", true, &sh, &[], &sizes, &[]);
+        let fit = Some((sh[1].id.as_str(), "Fits in memory, 14:32".to_string()));
+        let r = rows(&PageIn { on_ssd: "9.9 GB on the SSD", fit: fit.clone(), ..base() });
+        assert_eq!((r[0].second.as_str(), r[0].warn.as_str(), r[0].in_use), ("In use", "9.9 GB on the SSD", true));
+        assert_eq!((r[1].second.as_str(), r[1].warn.as_str()), ("40.0 GB · Fits in memory, 14:32", ""));
+        assert_eq!(r[1].second_open, "40.0 GB");
+        // a change that waits comes before what the run has now, and a restart before both
+        let picks = HashMap::from([(sh[0].id.clone(), Some(131072))]);
+        let p = PageIn { on_ssd: "9.9 GB on the SSD", ctx_picks: &picks, ..base() };
+        assert_eq!((rows(&p)[0].second.as_str(), rows(&p)[0].warn.as_str()), ("In use · 256K → 128K context", ""));
+        let r = rows(&PageIn { restarting: true, ..p });
+        assert_eq!((r[0].second.as_str(), r[0].warn.as_str(), r[0].in_use), ("", "Restarting", false));
+        // off: an answer about it shows on its row too
+        let own = Some((sh[0].id.as_str(), "Won't start, 14:32".to_string()));
+        assert_eq!(rows(&PageIn { fit: own.clone(), ..base() })[0].second, "In use · 40.0 GB");
+        assert_eq!(rows(&PageIn { fit: own, serving: false, ..base() })[0].second,
+                   "Selected · 40.0 GB · Won't start, 14:32");
+        // launchers only their file names tell apart keep them on the row
+        let mut twins = sh.clone();
+        twins[1].hint = "run-b.bat".into();
+        assert_eq!(rows(&page("strata", true, &twins, &[], &sizes, &[]))[1].second, "40.0 GB · 256K context · run-b.bat");
+        let s = Shown { verdict: "Won't start".into(), left: "Needs 5.4 GB".into(), right: "4.0 GB free".into(),
+                        note: "1.4 GB of VRAM is missing.\nClose apps.".into(),
+                        details: vec![("Source".into(), "2 runs here".into())], ..Shown::default() };
+        assert_eq!(said(&s, "a"), "a: Won't start. Needs 5.4 GB. 4.0 GB free. 1.4 GB of VRAM is missing. Close apps. \
+                                   Source 2 runs here");
+        let shown = |tone, on_ssd| Shown { tone, on_ssd, ..Shown::default() };
+        assert_eq!(on_ssd(Some(&shown(1, Some(9.88)))), "9.9 GB on the SSD");
+        assert_eq!(on_ssd(Some(&shown(1, None))), "Part on the SSD");
+        assert_eq!((on_ssd(Some(&shown(0, Some(0.0)))), on_ssd(Some(&shown(3, None))), on_ssd(None)),
+                   (String::new(), String::new(), String::new()), "not known: no claim");
     }
 
     #[test]

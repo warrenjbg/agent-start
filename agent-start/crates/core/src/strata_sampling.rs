@@ -192,6 +192,19 @@ pub fn parse(i: usize, typed: &str) -> Result<Option<f64>, String> {
     })
 }
 
+/// What can be typed for key `i` (`valid`), in a few words under its field: "Above 0, up to 1", "0 or more", "Whole
+/// number, 1 to 64". The end of the steps is not one of what can be typed.
+pub fn range(i: usize) -> String {
+    let k = &KEYS[i];
+    let what = match (k.above, k.hard_max) {
+        (true, true) => format!("Above {}, up to {}", k.min, k.max),
+        (true, false) => format!("Above {}", k.min),
+        (false, true) => format!("{} to {}", k.min, k.max),
+        (false, false) => format!("{} or more", k.min),
+    };
+    if k.whole { format!("Whole number, {what}") } else { what }
+}
+
 /// One step up or down from `now` (nothing set: the model's default, when it is known), inside what can be set.
 pub fn step(i: usize, now: Option<f64>, up: bool) -> Option<f64> {
     let k = &KEYS[i];
@@ -252,6 +265,10 @@ mod tests {
         assert_eq!((parse(REP, ""), parse(0, "0")), (Ok(None), Ok(Some(0.0))));
         assert_eq!(parse(1, "2").unwrap_err(), "Top P takes a number above 0 and up to 1");
         assert_eq!(parse(2, "99").unwrap_err(), "Top K takes a whole number from 1 to 64");
+        assert_eq!((range(1).as_str(), range(2).as_str()), ("Above 0, up to 1", "Whole number, 1 to 64"));
+        // past the end of the steps is allowed where Strata has no limit, and it is not said to be wrong
+        assert!(valid(&KEYS[6], 9.0) && !valid(&KEYS[6], -1.0));
+        assert_eq!((range(6).as_str(), range(8).as_str()), ("0 or more", "Whole number, 1 or more"));
     }
 
     #[test]

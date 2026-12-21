@@ -933,7 +933,7 @@ fn a_restart_is_followed_until_it_serves_again() {
     c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
     r.begin("b", old);
     r.follow(&mut c);
-    assert!(said(&r).contains("turning llama.cpp off"), "{}", said(&r));
+    assert!(said(&r).contains("Turning llama.cpp off"), "{}", said(&r));
     pc.sup().fire_stopped(busy());
     pump(&mut c, "serving again", |c| c.ui == Ui::Serving);
     r.follow(&mut c);
@@ -954,7 +954,7 @@ fn a_restart_is_followed_until_it_serves_again() {
     pc.sup().fire_stopped(released(0.0));
     pump(&mut c, "starting", |c| matches!(c.ui, Ui::Starting(_)));
     r.follow(&mut c);
-    assert!(said(&r).starts_with("Restarting · starting llama-server") && r.active(), "{}", said(&r));
+    assert!(said(&r) == "Starting llama-server" && r.under_way(), "{}", said(&r));
     assert_eq!(saved_model(&h), MODEL_B);
     pc.sup().fire_ready();
     pump(&mut c, "serving", |c| c.ui == Ui::Serving);
@@ -2240,7 +2240,7 @@ fn the_models_page_opens_and_its_timer_runs() {
     let ctl = Rc::new(RefCell::new(EngineCtl::with(h.clone(), FakePc::new())));
     let restart = Rc::new(RefCell::new(crate::restart::Restart::new(h.join("state.json"))));
     let slot = crate::ModelsSlot::default();
-    crate::open_models(&ui, &slot, &ctl, &Rc::new(Cell::new(0)), &restart);
+    crate::open_models(&ui, &slot, &ctl, &Rc::new(Cell::new(0)), &restart, &Rc::default());
     ui.show().unwrap();
     let run = |ms: u64| {
         let t0 = std::time::Instant::now();

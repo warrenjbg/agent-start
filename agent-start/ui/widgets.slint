@@ -8,7 +8,8 @@ export component Divider inherits Rectangle {
 }
 
 // A button. kind: 0 filled with the accent (the one main action), 1 neutral fill, 2 quiet (text only),
-// 3 neutral fill with danger-coloured words (a destructive choice, asked in place).
+// 3 neutral fill with danger-coloured words (a destructive choice, asked in place), 4 outlined on the surface (on a
+// row that is pointed at).
 export component Button inherits Rectangle {
     in property <string> label;
     in property <string> icon;
@@ -16,12 +17,15 @@ export component Button inherits Rectangle {
     in property <int> kind: 1;
     in property <bool> enabled: true;
     in property <length> h: 32px;
+    in property <length> least: 56px;    // its smallest width
     callback clicked();
     height: root.h;
-    min-width: max(56px, row.preferred-width);
+    min-width: max(root.least, row.preferred-width);
     border-radius: Theme.radius-button;
     background: root.kind == 0 ? (root.enabled ? Theme.accent : Theme.neutral-fill)
-        : root.kind == 1 || root.kind == 3 ? Theme.neutral-fill : transparent;
+        : root.kind == 1 || root.kind == 3 ? Theme.neutral-fill : root.kind == 4 ? Theme.surface : transparent;
+    border-width: root.kind == 4 ? 1px : 0px;
+    border-color: Theme.border;
     animate background { duration: Theme.fast; easing: Motion.ease; }
     accessible-role: button;
     accessible-label: root.label;

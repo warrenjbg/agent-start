@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use agent_start_core::config_store;
 use agent_start_core::download_fmt::{DownloadProgress, fmt_free};
+use agent_start_core::fit_answer::Shown;
 use agent_start_core::folder_flow::{Answer, FolderFiles, FolderFlow, Job, Tone, fmt_size};
 use agent_start_core::hf_download::{HfError, HfFile, Hub, Kind, RepoListing};
 use agent_start_core::pyjson::PyValue;
@@ -26,6 +27,7 @@ use agent_start_core::ntpath;
 use agent_start_core::strata_sampling::{self, Values};
 use agent_start_system::hf_download::{self as hf, DownloadOpts};
 use agent_start_system::model_files::{WinModelFs, basalt_servers, llama_servers};
+use agent_start_system::usage_file;
 
 use crate::fit_ctl::{self, FitCtl};
 use crate::models_page;
@@ -174,10 +176,12 @@ pub struct View {
     pub download_label: String,
     pub can_discard: bool,
     /// Check fit: the row it is about ("": none), its state (0 idle, 1 checking, 2 stopping, 3 an answer, 4 failed),
-    /// and the answer's lines
+    /// and the answer (failed: `note` says why)
     pub fit_row: String,
     pub fit_state: i32,
-    pub fit: agent_start_core::fit_answer::Shown,
+    pub fit: Shown,
+    /// ... in a few words for the closed row ("Fits in memory, 14:32"; "": no answer)
+    pub fit_short: String,
 }
 
 pub struct ModelsCtl {
@@ -247,8 +251,9 @@ pub struct ModelsCtl {
     t0: Instant,
     free: Option<u64>,
     pack_free: Option<u64>,
-    /// Check fit on a row
+    /// Check fit on a row, and when it answered ("14:32"; "": it has not)
     fit: FitCtl,
+    fit_at: String,
 }
 
 fn tone(t: Tone) -> i32 {
@@ -489,6 +494,11 @@ impl ModelsCtl {
                 (strata_sampling::KEYS[*i].label, text, wrong)
             })
             .collect()
+    }
+
+    /// ... and what each of them takes ("Above 0, up to 1").
+    pub fn tuning_ranges(&self) -> Vec<String> {
+        self.tuned().map_or_else(Vec::new, |(_, s, _)| s.keys.iter().map(|i| strata_sampling::range(*i)).collect())
     }
 
     /// What the model uses on each of Tuning's lines while nothing is set there ("": not known).
@@ -784,7 +794,7 @@ impl ModelsCtl {
             cfg_path, flow, answers, dirty, hub: Hub::default(), hf_tx, hf_rx,
             listing: None, hf_picked: Vec::new(), batch: Vec::new(),
             batch_total: 0, part_bytes: 0, ua: String::new(),
-            fit: FitCtl::default(), listing_busy: false, downloading: false, stop: Arc::new(AtomicBool::new(false)), dl_status: String::new(),
+            fit: FitCtl::default(), fit_at: String::new(), listing_busy: false, downloading: false, stop: Arc::new(AtomicBool::new(false)), dl_status: String::new(),
             dl_tone: 0, dl_frac: -1.0, progress: DownloadProgress::default(), t0: Instant::now(), free: None,
         };
         me.refresh();
@@ -931,6 +941,13 @@ impl ModelsCtl {
         let now = fit_row.and_then(|id| self.fit_key(&id));
         if self.fit.poll() | self.fit.follow(now.as_ref()) {
             self.dirty.set(true);
+        }
+        match self.fit.shown() {
+            Some((_, fit_ctl::State::Done(_))) if self.fit_at.is_empty() => {
+                self.fit_at = usage_file::clock(usage_file::now_s());
+            }
+            Some((_, fit_ctl::State::Done(_))) => {}
+            _ => self.fit_at.clear(),
         }
         while let Ok(a) = self.answers.try_recv() {
             self.flow.answer(a);
@@ -1080,14 +1097,37 @@ impl ModelsCtl {
                 Some(fit_ctl::State::Done(_)) => 3,
                 Some(fit_ctl::State::Failed(_)) => 4,
             },
-            fit: match self.fit.shown().map(|(_, s)| s) {
-                Some(fit_ctl::State::Done(a)) => a.clone(),
-                Some(fit_ctl::State::Failed(why)) => {
-                    agent_start_core::fit_answer::Shown { note: why.clone(), ..Default::default() }
+            fit_short: match self.fit.shown().map(|(_, s)| s) {
+                Some(fit_ctl::State::Done(a)) if self.fit_at.is_empty() => a.verdict.clone(),
+                Some(fit_ctl::State::Done(a)) => format!("{}, {}", a.verdict, self.fit_at),
+                _ => String::new(),
+            },
+            fit: match self.fit.shown() {
+                Some((k, fit_ctl::State::Done(a))) => self.checked(k, a),
+                Some((_, fit_ctl::State::Failed(why))) => {
+                    Shown { verdict: "Couldn't check".into(), tone: 1, note: why.clone(), ..Shown::default() }
                 }
-                _ => Default::default(),
+                _ => Shown::default(),
             },
         }
+    }
+
+    /// An answer with what only the page knows in its Details: when it was given, and the pictures' file.
+    fn checked(&self, key: &fit_ctl::Key, answer: &Shown) -> Shown {
+        let mut s = answer.clone();
+        // said once, beside the time: the reason under the headline is about the model
+        let before = s.note.contains(fit_ctl::BEFORE_START);
+        s.note = s.note.lines().filter(|l| *l != fit_ctl::BEFORE_START).collect::<Vec<_>>().join("\n");
+        let when = [self.fit_at.as_str(), if before { "before the engine started" } else { "" }];
+        let when = when.iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(", ");
+        if !when.is_empty() {
+            s.details.push(("Checked".into(), when));
+        }
+        let row = self.shelf().and_then(|(rows, _)| rows.iter().find(|r| r.id == key.id));
+        if let Some(file) = row.map(|r| r.projector.as_str()).filter(|p| key.vision && !p.is_empty()) {
+            s.details.push(("Pictures".into(), file.to_string()));
+        }
+        s
     }
 
     /// What a row of the tab shown is set to now, as far as memory goes (None: no such row).
@@ -1106,6 +1146,7 @@ impl ModelsCtl {
     pub fn check_fit(&mut self, cfg: &PyValue, id: &str, engine_on: bool,
                      vram: Arc<std::sync::Mutex<Option<(Instant, f64, f64)>>>) {
         let Some(key) = self.fit_key(id).filter(|_| !engine_on && !self.fit.busy()) else { return };
+        self.fit_at.clear();
         if self.shelf().is_some_and(|(rows, _)| rows.iter().any(|r| r.id == id && r.missing)) {
             // it cannot start: neither its settings nor its past runs say anything
             self.fit.start(key, Box::new(|_: &AtomicBool| Err("The model's files are missing".to_string())));

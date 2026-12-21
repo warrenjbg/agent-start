@@ -244,7 +244,8 @@ fn the_estimates_of_the_other_families() {
     // the table, what does not fit the card, and the 2.5 GiB floor
     assert_eq!((a.verdict, a.vram.need), (Verdict::Ram, Some(15.0)));
     assert!(a.ram.need.is_some_and(|n| (34.0..37.0).contains(&n)), "{a:?}");
-    assert_eq!(check(&q4("1048576", true), &facts("", None), &pc(20.0, 15.0)).verdict, Verdict::Ssd);
+    let a = check(&q4("1048576", true), &facts("", None), &pc(20.0, 15.0));
+    assert!(matches!(a.verdict, Verdict::Short(gib) if close(a.ram.need, 20.0 + gib)), "{a:?}");
     assert_eq!(check(&q4("32768", true), &facts("", None), &pc(60.0, 90.0)).verdict, Verdict::Vram);
 
     let swift = |ctx: &str| {
@@ -265,4 +266,33 @@ fn a_newer_strata_marks_the_estimate() {
     assert!(!rules_are_older(None));
     let f = Facts { installed: Some("0.1.99"), ..facts("", None) };
     assert_eq!(check(&nemo(&[]), &f, &pc(49.1, 15.89)).source, Source::Strata { older: true });
+}
+
+#[test]
+fn a_low_ram_runs_speed_is_said_when_about_as_much_is_missing() {
+    let log = text("low_ram_iq3_s.log");
+    // its first reply alone: nine tokens
+    let end = log.find("(20.1 tok/s)").unwrap() + "(20.1 tok/s)".len();
+    assert!(low_ram_speeds(&engine_log::runs(&log[..end])).is_empty(), "nine tokens are no measurement");
+    // the middle of the four long ones (14.9, 15.1, 19.5, 20.3), as core takes it everywhere
+    let [s] = low_ram_speeds(&engine_log::runs(&log))[..] else { panic!("one run") };
+    assert!(s.tps == 19.5 && s.missing == 7.53, "{s:?}");
+    let full = text("full_ram_iq3_s.log");
+    assert!(low_ram_speeds(&engine_log::runs(&full)).is_empty(), "a full load's speed is not what a short one has");
+}
+
+#[test]
+fn the_running_start_says_where_the_model_went() {
+    let l = loaded(&text("low_ram_iq3_s.log"), None).unwrap();
+    assert_eq!((l.short, l.ram, l.ssd, l.set), (Some(7.53), None, None, false), "how much is read is not in the log");
+    let l = loaded(&text("full_ram_iq3_s.log"), None).unwrap();
+    assert!(l.short.is_none() && l.ram.is_some_and(|r| r > 40.0) && l.tps.is_some_and(|t| t > 50.0), "{l:?}");
+    let cut = text("full_ram_iq3_s.log").replace("session is up", "session ended");
+    assert_eq!(loaded(&cut, None), None, "not up");
+    // NemoChonk: all its experts pinned is a full load; fewer say nothing about the rest
+    let l = loaded(ULTRA, facts("", None).model_bytes).unwrap();
+    assert_eq!((l.vram, l.ram), (Some(15.89), Some(42.17)));
+    assert_eq!(loaded(TUNED, facts("", None).model_bytes), None);
+    assert_eq!(loaded(ULTRA, None), None, "the file's size is not known");
+    assert_eq!(loaded("", None), None);
 }

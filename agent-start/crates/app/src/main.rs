@@ -20,6 +20,7 @@ mod models_page;
 mod strata_delete;
 mod panels;
 mod picker_ctl;
+mod run_fit;
 mod settings_ctl;
 #[cfg(test)]
 mod shots;
@@ -36,6 +37,7 @@ use std::time::{Duration, Instant};
 use engine_ctl::{EngineCtl, Ui};
 
 use agent_start_core::breakdowns::{self, VramInputs};
+use agent_start_core::fit_answer::Shown;
 use agent_start_core::ram_breakdown::RamScan;
 use agent_start_core::metrics_store::activity_texts;
 use agent_start_core::model_sort::SortBy;
@@ -542,9 +544,53 @@ fn set_rows_in_place(old: ModelRc<FileRow>, rows: Vec<FileRow>) -> Option<ModelR
     None
 }
 
-fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, restart: &RefCell<restart::Restart>) {
+/// A result as its row draws it; `name`: the model it is about, for a screen reader.
+fn fit_view(s: &Shown, name: &str) -> FitView {
+    let lines: Vec<FitFact> =
+        s.details.iter().map(|(l, v)| FitFact { label: l.into(), value: v.into() }).collect();
+    FitView {
+        verdict: s.verdict.as_str().into(),
+        tone: s.tone,
+        left: s.left.as_str().into(),
+        right: s.right.as_str().into(),
+        note: s.note.as_str().into(),
+        main: s.bar.main as f32,
+        second: s.bar.second as f32,
+        warn: s.bar.warn as f32,
+        danger: s.bar.danger as f32,
+        spare: s.bar.spare as f32,
+        lines: ModelRc::new(VecModel::from(lines)),
+        said: models_page::said(s, name).into(),
+    }
+}
+
+/// How a restart goes, in the same place: its headline, how far the load is, why it failed.
+fn restart_view(l: &restart::Line) -> FitView {
+    let frac = l.frac.clamp(0.0, 1.0);
+    let on = l.frac >= 0.0;
+    FitView {
+        verdict: l.text.as_str().into(),
+        tone: if l.tone == 0 { 4 } else { l.tone },
+        note: l.note.as_str().into(),
+        right: if on { format!("{:.0}%", frac * 100.0) } else { String::new() }.into(),
+        main: if on { frac } else { 0.0 },
+        spare: if on { 1.0 - frac } else { 0.0 },
+        said: format!("{}{}{}", l.text, if l.note.is_empty() { "" } else { ". " }, l.note).into(),
+        ..FitView::default()
+    }
+}
+
+/// Set only when it says something else: its lines are a new list each time, and the row would be drawn again.
+fn new_view(old: &FitView, new: &FitView) -> bool {
+    let mut same = new.clone();
+    same.lines = old.lines.clone();
+    same != *old || !old.lines.iter().eq(new.lines.iter())
+}
+
+fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, restart: &RefCell<restart::Restart>,
+               run: &RefCell<run_fit::RunFit>) {
     let w = ui.global::<ModelsData>();
-    let restarting = restart.borrow().active();
+    let (restarting, under_way) = { let r = restart.borrow(); (r.active(), r.under_way()) };
     let engine = c.engine();
     if w.get_engines().row_count() != picker_ctl::ENGINES.len() {
         let engines: Vec<SharedString> = picker_ctl::ENGINES.iter().map(|(_, n)| SharedString::from(*n)).collect();
@@ -564,9 +610,13 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
     let speeds: Vec<(String, f64)> = ctl.usage.as_ref().map_or_else(Vec::new, |u| {
         u.hist.totals(None, &today).models.into_iter().filter_map(|(m, r)| Some((m, r.decode_tps()?))).collect()
     });
+    let active = agent_start_core::engines::backend_of(ctl.cfg()) == engine;
+    let run = run.borrow();
+    let run = run.shown().filter(|_| serving && active);
+    let on_ssd = models_page::on_ssd(run);
     let rows = models_page::rows(&models_page::PageIn {
         engine,
-        active: agent_start_core::engines::backend_of(ctl.cfg()) == engine,
+        active,
         serving,
         enabled: switch_enabled(ctl),
         shelf,
@@ -580,6 +630,9 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
         vision_picks: c.vision_picks(),
         word_picks: c.word_picks(),
         speeds: &speeds,
+        fit: (!v.fit_short.is_empty()).then(|| (v.fit_row.as_str(), v.fit_short.clone())),
+        on_ssd: &on_ssd,
+        restarting: under_way,
     });
     if w.get_sorts().row_count() != SortBy::ALL.len() {
         let names: Vec<SharedString> = SortBy::ALL.iter().map(|s| s.label().into()).collect();
@@ -616,11 +669,19 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
             id: r.id.into(),
             name: r.name.into(),
             size: r.second.into(),
-            selectable: true,
+            size_open: r.second_open.into(),
+            warn: r.warn.into(),
+            about: r.about.into(),
+            startable: r.startable,
             usable: r.usable,
             current: r.current,
+            in_use: r.in_use,
+            checked: r.current && !under_way && !r.missing && (restarting || r.apply.is_empty()),
+            restarting: r.current && under_way,
+            missing: r.missing,
             deletable: r.deletable,
             kept: r.kept.into(),
+            kept_short: r.kept_short.into(),
             group: r.group.into(),
             group_note: r.group_note.into(),
             ctx: r.ctx.into(),
@@ -630,7 +691,6 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
             apply: if restarting { SharedString::default() } else { r.apply.into() },
             tunable: r.tunable,
             fav: r.fav,
-            hint: r.hint.into(),
             ..FileRow::default()
         })
         .collect();
@@ -642,9 +702,8 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
         // "Restarted" is old news once something else is changed
         let changed = w.get_rows().iter().any(|r| r.current && !r.apply.is_empty());
         let line = r.line().filter(|_| !(r.done() && changed));
-        w.set_restart_text(line.map_or("", |l| l.text.as_str()).into());
-        w.set_restart_tone(line.map_or(0, |l| l.tone));
-        w.set_restart_frac(line.map_or(-1.0, |l| l.frac));
+        w.set_restart(line.map(restart_view).unwrap_or_default());
+        w.set_restart_asks(line.is_some_and(restart::Line::asks));
         let [later, now, not] = line.map_or([""; 3], |l| l.answers);
         w.set_restart_later(later.into());
         w.set_restart_now(now.into());
@@ -653,14 +712,18 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
     }
     w.set_fit_row(v.fit_row.clone().into());
     w.set_fit_state(v.fit_state);
-    w.set_fit_verdict(v.fit.verdict.clone().into());
-    w.set_fit_tone(v.fit.tone);
-    w.set_fit_vram(v.fit.vram.clone().into());
-    w.set_fit_ram(v.fit.ram.clone().into());
-    w.set_fit_largest(v.fit.largest.clone().into());
-    w.set_fit_source(v.fit.source.clone().into());
-    w.set_fit_note(v.fit.note.clone().into());
-    w.set_fit_off(if ctl.ui == Ui::Idle { "" } else { fit_ctl::ENGINE_ON }.into());
+    let name_of = |of: &dyn Fn(&FileRow) -> bool| {
+        w.get_rows().iter().find(|r| of(r)).map_or_else(String::new, |r| r.name.to_string())
+    };
+    let fit = fit_view(&v.fit, &name_of(&|r| r.id == v.fit_row));
+    if new_view(&w.get_fit(), &fit) {
+        w.set_fit(fit);
+    }
+    let run = run.map(|s| fit_view(s, &name_of(&|r| r.current))).unwrap_or_default();
+    if new_view(&w.get_run(), &run) {
+        w.set_run(run);
+    }
+    w.set_fit_off(if ctl.ui == Ui::Idle { "" } else { "Check fit needs the engine off" }.into());
     w.set_can_mute(c.asking_restart());
     w.set_keep_label(if c.asking_restart() { "Not now" } else { "Keep" }.into());
     let (ctxs, at) = c.context_menu();
@@ -669,9 +732,10 @@ fn draw_models(ui: &AppWindow, c: &models_ctl::ModelsCtl, ctl: &EngineCtl, resta
         w.set_ctxs(ModelRc::new(VecModel::from(ctxs)));
     }
     w.set_ctx_at(at as i32);
-    let lines: Vec<TuneLine> = c.tuning_lines().into_iter().zip(c.tuning_defaults())
-        .map(|((label, value, wrong), default)| TuneLine {
-            label: label.into(), value: value.into(), wrong: wrong.into(), fallback: default.into(),
+    let lines: Vec<TuneLine> = c.tuning_lines().into_iter().zip(c.tuning_defaults()).zip(c.tuning_ranges())
+        .map(|(((label, value, wrong), default), range)| TuneLine {
+            label: label.into(), value: value.into(), fallback: default.into(),
+            wrong: if wrong.is_empty() { String::new() } else { range }.into(),
         })
         .collect();
     // another row's lines are new ones; the open row's keep their fields, and with them the typing
@@ -729,7 +793,7 @@ fn leave_models(slot: &ModelsSlot) -> bool {
 /// Models: fills the Models view (the controller is made on first open). A view that was left is opened again
 /// with a fresh flow (its flow ignores every later answer); a running download stays cancellable.
 fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, pending: &Rc<Cell<i32>>,
-               restart: &Rc<RefCell<restart::Restart>>) {
+               restart: &Rc<RefCell<restart::Restart>>, run: &Rc<RefCell<run_fit::RunFit>>) {
     let cfg = ctl.borrow().cfg().clone();
     // each engine's folder as it is set with that engine in use
     let py = agent_start_core::pyjson::from_serde(&cfg);
@@ -747,9 +811,13 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
         let strata = picker_ctl::ENGINES.iter().position(|(id, _)| *id == "strata");
         let tab = strata.filter(|_| unseen).unwrap_or(tab);
         c.borrow_mut().set_tab(tab);
-        ui.global::<ModelsData>().set_page(0);
+        let w = ui.global::<ModelsData>();
+        w.set_page(0);
+        if w.get_tab() != tab as i32 {
+            w.set_open_row("".into()); // another engine's list
+        }
         follow_restart(restart, ctl);
-        draw_models(ui, &c.borrow(), &ctl.borrow(), restart);
+        draw_models(ui, &c.borrow(), &ctl.borrow(), restart, run);
         return;
     }
     let w = ui.global::<ModelsData>();
@@ -759,10 +827,11 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     let ua = format!("AgentStart/{}", env!("AGENT_START_VERSION"));
     let redraw = {
         let (ww, cc, ctl, restart) = (ui.as_weak(), c.clone(), ctl.clone(), restart.clone());
+        let run = run.clone();
         move || {
             if let Some(ui) = ww.upgrade() {
                 follow_restart(&restart, &ctl);
-                draw_models(&ui, &cc.borrow(), &ctl.borrow(), &restart);
+                draw_models(&ui, &cc.borrow(), &ctl.borrow(), &restart, &run);
             }
         }
     };
@@ -883,9 +952,21 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
     let timer = Timer::default();
     {
         let (cc, rd, ww, pending, ctl) = (c.clone(), redraw.clone(), ui.as_weak(), pending.clone(), ctl.clone());
+        let run = run.clone();
         timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
             let on = ctl.borrow().ui != Ui::Idle;
-            let changed = cc.borrow_mut().tick(on);
+            let mut changed = cc.borrow_mut().tick(on);
+            // where the running model is, from its start log, while its engine's list is in view
+            let shown = ww.upgrade().is_some_and(|ui| ui.window().is_visible()) && !cc.borrow().closed();
+            if shown {
+                let ctl = ctl.borrow();
+                let serves = (ctl.ui == Ui::Serving).then_some(ctl.ready_at);
+                changed |= run.borrow_mut().follow(serves, || run_fit::Ask {
+                    engine: agent_start_core::engines::backend_of(ctl.cfg()).to_string(),
+                    cfg: ctl.cfg().clone(),
+                    pids: ctl.tree_pids.lock().map(|p| p.clone()).unwrap_or_default(),
+                });
+            }
             if changed {
                 rd();
             }
@@ -2171,6 +2252,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let saved = agent_start_core::config_store::load_state(&state_path);
     let ignore_low_ram = Rc::new(Cell::new(low_ram::ignored_of(&saved)));
     let restart = Rc::new(RefCell::new(restart::Restart::new(state_path.clone())));
+    let run_fit = Rc::new(RefCell::new(run_fit::RunFit::default()));
     // Settings > Theme: Light or Dark fixed; System (the default) leaves the window following Windows
     let theme = settings_ctl::theme_of(&saved);
     if theme != 0 {
@@ -2486,6 +2568,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let (models, picker, history, settings) = (models.clone(), picker.clone(), history.clone(), settings.clone());
         let (ctl, hooks, pending, restart) = (ctl.clone(), hooks.clone(), pending_view.clone(), restart.clone());
+        let run = run_fit.clone();
         Rc::new(move |to: i32| {
             let Some(ui) = weak.upgrade() else { return };
             let from = ui.get_view();
@@ -2503,7 +2586,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 restart.borrow_mut().leave();
             }
             match to {
-                1 => open_models(&ui, &models, &ctl, &pending, &restart),
+                1 => open_models(&ui, &models, &ctl, &pending, &restart, &run),
                 2 => {
                     ui.global::<HistoryData>().set_open_day(-1); // the list first
                     history_ui::draw(&ui, &history, &ctl.borrow())
@@ -2661,7 +2744,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if ui.get_view() == 1
                 && let Some((mc, _)) = models.borrow().as_ref()
             {
-                draw_models(&ui, &mc.borrow(), &ctl.borrow(), &restart);
+                draw_models(&ui, &mc.borrow(), &ctl.borrow(), &restart, &run_fit);
             }
             // Windows' "Animation effects" off: state changes without motion (read again each second: it is live)
             ui.global::<Theme>().set_motion(agent_start_system::ui_prefs::animations_on());
