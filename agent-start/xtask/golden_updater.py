@@ -178,7 +178,8 @@ def generate():
         ("query", {**rel(), "assets": [{**a0, "browser_download_url": a0["browser_download_url"] + "?x=1"}]},
          "1.6.0", "none", None),
         ("http", {**rel(), "assets": [{**a0, "browser_download_url":
-                                       a0["browser_download_url"].replace("https", "http", 1)}]}, "1.6.0", "none", None),
+                                       a0["browser_download_url"].replace("https", "http", 1)}]},
+         "1.6.0", "none", None),
         ("two assets, first wins", {**rel(), "assets": [{**a0, "size": 77}, a0]}, "1.6.0", "none", None),
         ("asset not a dict first", {**rel(), "assets": ["x", 5, None, a0]}, "1.6.0", "none", None),
         ("foreign page", {**rel(), "html_url": "https://evil.example.com/"}, "1.6.0", "none", None),

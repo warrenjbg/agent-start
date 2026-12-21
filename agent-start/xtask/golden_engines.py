@@ -236,7 +236,8 @@ def _generate(cwd):
         ["--port", "9931", "-m", " "], ["-m", r"C:\llama\missing.gguf", "--port", "9931"],
         ["-m", A, "--port", "9931", "-m", r"C:\m\x.gguf"], ["-m", A, "--port", "9931", "--model"],
         ["-m", A, "--port", "9931", "--host", "192.168.1.5"], ["-m", A, "--port", "9931", "--host", "0.0.0.0"],
-        ["-m", A, "--port", "9931", "--host", "127.0.0.1,192.168.1.5"], ["-m", A, "--port", "9931", "--host", "LOCALHOST"],
+        ["-m", A, "--port", "9931", "--host", "127.0.0.1,192.168.1.5"],
+        ["-m", A, "--port", "9931", "--host", "LOCALHOST"],
         ["-m", A, "--port", "9931", "--host", " , "], ["-m", A, "--port", "9931", "--host"],
         ["-m", A, "--port", "9931", "--host", "/tmp/llama.sock"], ["-m", A, "--port", "9931", "--api-prefix", "/v2"],
         ["-m", A, "--port", "9931", "--api_prefix", "/v2"], ["-m", A, "--Port", "9931"], ["-m", A, "--port", 9931],
@@ -246,7 +247,8 @@ def _generate(cwd):
     lcwds = [None, r"C:\llama\models", r"C:\gone", r"C:\m", ""]
     good = [L, '"' + L + '"', " " + L + " "]
     bad = ["", " ", "llama-server.exe", r"C:\gone\llama-server.exe", PY, r"C:\llama\start.bat",
-           r"C:\llama\llama-server.exe.bak", r"C:\llama\LLAMA-SERVER.EXE", "C:llama-server.exe", r"\llama\llama-server.exe"]
+           r"C:\llama\llama-server.exe.bak", r"C:\llama\LLAMA-SERVER.EXE",
+           "C:llama-server.exe", r"\llama\llama-server.exe"]
     llama_plan = []
 
     def lplan(cfg):

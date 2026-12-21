@@ -57,7 +57,7 @@ def generate():
     steps = []
     models = ["Qwen3-8B", " Qwen3-8B ", "", None, "gemma"]
     keys = [f"r{i}" for i in range(30)]
-    for i in range(300):
+    for _ in range(300):
         kind = rnd.random()
         now = day(T0 - rnd.choice([0, 3600 * 5, 86400, 86400 * 3, 86400 * 399, 86400 * 401]) - rnd.random() * 1000)
         if kind < 0.6:

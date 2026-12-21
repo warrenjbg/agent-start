@@ -80,7 +80,8 @@ def generate():
         "find": [[list(e.items()), ha.find_hermes(e, exists)] for e in ENVS],
         "exe": [[x, ha._exe_problem(x, exists)] for x in EXES],
         "first_line": [[t, ha._first_line(t)] for t in
-                       ["", "\n\n  x  \n", "\x1b[31merror:\x1b[0m bad\x07 thing\r\nmore", "a\x85b", "\x1b[?25l\x1b[1;2Hx",
+                       ["", "\n\n  x  \n", "\x1b[31merror:\x1b[0m bad\x07 thing\r\nmore", "a\x85b",
+                        "\x1b[?25l\x1b[1;2Hx",
                         "\x1b[", "E" * 300, "\u2028\u2029 y", "\x0bv\x0cw", "\x1b[12;34m"]],
         "parse": [[t, parse(t)] for t in texts],
     }

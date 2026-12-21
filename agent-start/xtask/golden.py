@@ -337,11 +337,11 @@ def fit_check():
                 reasons.clear()
                 calls = []
 
-                def popen(argv, **kw):
+                def popen(argv, calls=calls, **kw):
                     calls.append((argv, kw))
                     return mock.Mock(returncode=0, stdout=b"ok")
 
-                F.run(FitCheck(prog, args, t), eng, popen=popen, exists=lambda p: exists)
+                F.run(FitCheck(prog, args, t), eng, popen=popen, exists=lambda p, exists=exists: exists)
                 if calls:
                     argv, kw = calls[0]
                     out = {"argv": argv, "cwd": kw["cwd"], "timeout": kw["timeout"]}
@@ -444,7 +444,7 @@ def fit_watch():
     data = {"config": _cfg_cases(keys, W.FitConfig.from_config, ["vram_pct", "cpu_pct", "sustain_s", "clear_s"]),
             "runs": []}
     rnd = random.Random(5)
-    for run in range(20):
+    for _ in range(20):
         cfg = rnd.choice([None, {"fit_watch_sustain_s": 3, "fit_watch_clear_s": 4}, {"fit_watch_vram_pct": 95}])
         gap = rnd.choice([5.0, 2.0])
         c = W.FitConfig.from_config(cfg)
@@ -493,7 +493,7 @@ def resume_watch():
     data = {"config": _cfg_cases(list(R.CONFIG_DEFAULTS), R.ResumeConfig.from_config, ["confirm_s", "expire_s"]),
             "runs": []}
     rnd = random.Random(9)
-    for run in range(60):
+    for _ in range(60):
         confirm, gap, expire = rnd.choice([(10.0, 15.0, 6 * 3600.0), (3.0, 4.0, 60.0), (30.0, 15.0, 600.0)])
         start = rnd.uniform(0, 1e5)
         s = R.ResumeState(start=start)
@@ -536,7 +536,7 @@ def mem_watch():
     data = {"config": _cfg_cases(list(M.CONFIG_DEFAULTS), M.MemConfig.from_config, fields), "runs": []}
     rnd = random.Random(11)
     GB = 1024.0
-    for run in range(24):
+    for _ in range(24):
         arm = 1_700_000_000.0 + rnd.uniform(0, 1000)
         cfg = rnd.choice([None, {"mem_watch_sustain_s": 3, "mem_watch_evict_sustain_s": 3},
                           {"mem_watch_app_mb": 1024, "mem_watch_evict_app_mb": 64}])
@@ -662,7 +662,7 @@ def metrics_store():
               "writing a tool call:  ", "writing a tool call: a: b ", "tool call complete", "tool call complete: x",
               "Writing a tool call", "writing a tool calls: zz"]
     states = [None, "idle", "reading", "generating", "GENERATING", 3]
-    for i in range(400):
+    for _ in range(400):
         reqs = []
         for k in range(rnd.randint(0, 6)):
             r = {}
@@ -760,7 +760,8 @@ def config_store():
               "http://h/v10", "http://h/V1"]:
         data["server_root"].append([u, cs.server_root(u)])
     for nm in [".config-abcdefgh.json", ".config-ab_d1234.json", ".config-ABCDEFGH.json", ".config-dir1234.json",
-               ".config-dir12345.json", "config-abcdefgh.json", ".config-abcdefgh.json.bak", ".config-abcdefg\u00e9.json"]:
+               ".config-dir12345.json", "config-abcdefgh.json", ".config-abcdefgh.json.bak",
+               ".config-abcdefg\u00e9.json"]:
         data["temp_names"].append([nm, bool(cs.CONFIG_TEMP_RE.fullmatch(nm))])
     return data
 
