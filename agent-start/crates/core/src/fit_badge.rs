@@ -173,7 +173,8 @@ pub fn learn_strata(text: &str, keep_env: Option<f64>) -> Option<StrataNeeds> {
         if ignore(b) {
             continue;
         }
-        let f = l.keep_gib.unwrap_or(0.0);
+        // without a keep the memory guard's floor stays free: `need_gib` adds it, so it is not part of the overhead
+        let f = l.keep_gib.filter(|k| *k > 0.0).or(l.guard_floor_gib).unwrap_or(GUARD_FLOOR_GIB);
         let spare = start - a - f - if l.ple_locked { l.ple_table_gib.unwrap_or(table_gib) } else { 0.0 };
         match l.mode {
             Mode::FullRam => fulls.push(spare),
@@ -430,6 +431,25 @@ mod tests {
             credited 0.0 GiB; available 48.0 GiB (MemAvailable 48.0 GiB), floor 8192 MiB\n\
             strata generate: loaded 19.92 GiB at 5.0 GiB/s\n");
         assert_eq!(learn_strata(&off, None).unwrap().ple, Ple::Direct);
+    }
+
+    /// A start of the Q4 at 512K (2026-12-19, no keep, trimmed): 45.3 GiB free was enough, with 4.6 GiB left over.
+    const NO_KEEP: &str = "[strata] 2026-12-19 04:36:19 engine started: strata.exe --serve --pack PACK\n\
+        strata generate: memory guard: limit 63.7 GiB (source: meminfo), current 18.4 GiB, reclaimable cache credited \
+        0.0 GiB; available 45.3 GiB (MemAvailable 45.3 GiB), floor 2560 MiB\n\
+        strata generate: --ple-io ram chosen by the residency policy (the table is 10.7 GiB, the expert arena still \
+        to fill 19.9 GiB and 44.7 GiB of RAM is available; STRATA_PLE_AUTO_RAM=0 keeps the direct reads, --ple-io \
+        direct forces them)\n\
+        strata generate: PLE table locked in RAM (--ple-io ram chosen by the residency policy) in 8.2 s\n\
+        strata generate: loaded 19.92 GiB at 5.03 GiB/s\n";
+
+    #[test]
+    fn a_start_without_a_keep_proves_its_free_ram_was_enough() {
+        let n = learn_strata(NO_KEEP, Some(0.0)).unwrap();
+        // the guard's 2.5 GiB floor is counted once, not on top of what the start had free
+        assert!(n.sure && close(n.floor_gib, 2.5) && close(n.need_gib(true), 45.3), "{n:?}");
+        assert_eq!(strata_fit(Some(&n), 47.3, None), Fit::Fits);
+        assert!(matches!(strata_fit(Some(&n), 43.0, None), Fit::Short(_)), "less than was ever proven");
     }
 
     #[test]

@@ -96,6 +96,97 @@ pub fn gate(check: &FitCheck, engine_program: Option<&str>, fs: &dyn Paths) -> R
     Ok(RunPlan { argv, cwd: folder, timeout_s: t.min(MAX_TIMEOUT_S), env })
 }
 
+/// How much of the Basalt planner's answer is read: its one line is 1 to 3 KB. A longer answer is no answer.
+pub const MAX_PLAN_BYTES: usize = 64 * 1024;
+/// The Basalt planner's time limit (it opens the card and reads the pack's header; Basalt's own server waits 60 s).
+pub const PLAN_TIMEOUT_S: f64 = 60.0;
+
+/// May Basalt's planner run, and how? A rule of its own beside [`gate`], which goes on refusing every engine
+/// program: only the configured basalt.exe itself, and only to plan. `args` must be exactly what
+/// `basalt_plan::plan_call` builds: `--model <pack> --serve`, flags of its allow-list, and `--gpu-plan` last, which
+/// makes Basalt print its plan and exit instead of serving. Everything is checked again here, whoever built it.
+pub fn gate_basalt(
+    program: &str,
+    args: &[String],
+    configured: Option<&str>,
+    fs: &dyn Paths,
+) -> Result<RunPlan, String> {
+    use crate::basalt_plan::{PASS_SWITCH, PASS_VALUE, PLAN_FLAG, plain_value};
+    let canon = |p: &str| normcase(&fs.realpath(&fs.abspath(p)));
+    let plain = |p: &str| normcase(&fs.abspath(p));
+    if program.is_empty() || program.contains('\0') || !isabs(program) {
+        return Err("not an absolute path".into());
+    }
+    let engine = match configured {
+        Some(e) if !e.is_empty() && !e.contains('\0') && isabs(e) => e,
+        _ => return Err("no Basalt is configured".into()),
+    };
+    if plain(program) != plain(engine) || canon(program) != canon(engine) {
+        return Err("not the configured Basalt".into());
+    }
+    if basename(&plain(program)).to_lowercase() != crate::basalt_launch::SERVER_EXE {
+        return Err("not basalt.exe".into());
+    }
+    if args.iter().any(|a| a.contains('\0')) {
+        return Err("arguments must all be text".into());
+    }
+    let [model, pack, serve, flags @ .., last] = args else { return Err("not a plan".into()) };
+    if model != "--model" || serve != "--serve" || last != PLAN_FLAG {
+        return Err("not a plan".into());
+    }
+    if !isabs(pack) || !pack.to_lowercase().ends_with(crate::basalt_launch::PACK_EXT) || !fs.exists(pack) {
+        return Err("no such model file".into());
+    }
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        let ok = PASS_SWITCH.contains(&f.as_str())
+            || (PASS_VALUE.contains(&f.as_str()) && it.next().is_some_and(|v| plain_value(v)));
+        if !ok {
+            return Err("a flag that is not allowed".into());
+        }
+    }
+    if !fs.exists(program) {
+        return Err("no such file".into());
+    }
+    let mut argv = vec![program.to_string()];
+    argv.extend(args.iter().cloned());
+    let env = fs.env_vars().into_iter().filter(|(k, _)| plan_var(k)).collect();
+    Ok(RunPlan { argv, cwd: dirname(&plain(program)), timeout_s: PLAN_TIMEOUT_S.min(MAX_TIMEOUT_S), env })
+}
+
+/// A variable that may hold a key, by its name: the planner needs none.
+fn secret_name(k: &str) -> bool {
+    let up = k.to_uppercase();
+    // "PAT" only as a word of the name (GITHUB_PAT), never inside one (PATH)
+    ["TOKEN", "KEY", "SECRET", "PASSWORD", "PASSPHRASE", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "SESSION"]
+        .iter()
+        .any(|b| up.contains(b))
+        || up.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "PAT")
+}
+
+/// The variables the planner is given: Windows' own, the card's and Basalt's settings, never one that may hold a key
+/// and never one that points it at the network (a proxy, a download host).
+fn plan_var(k: &str) -> bool {
+    const WINDOWS: [&str; 22] = [
+        "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
+        "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+        "COMMONPROGRAMFILES", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "OS", "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+    ];
+    let up = k.to_uppercase();
+    let known = WINDOWS.contains(&up.as_str()) || ["CUDA_", "NVIDIA_", "BASALT_"].iter().any(|p| up.starts_with(p));
+    known && !secret_name(k) && !up.contains("PROXY") && !up.contains("URL") && !up.contains("ENDPOINT")
+}
+
+/// The planner's answer: Basalt ends with 0, or with 2 and an `error` in the same JSON. Longer than
+/// [`MAX_PLAN_BYTES`] or not UTF-8: no answer.
+pub fn read_plan_output(exit_code: Option<i64>, stdout: &[u8]) -> Option<String> {
+    if !matches!(exit_code, Some(0 | 2)) || stdout.len() > MAX_PLAN_BYTES {
+        return None;
+    }
+    String::from_utf8(stdout.to_vec()).ok()
+}
+
 /// The tool's environment: the app's own minus llama.cpp settings that would download, contact another machine or
 /// write a file, and minus keys / tokens.
 pub fn tool_env<'a>(vars: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
@@ -311,5 +402,104 @@ mod golden {
             let got = tool_env(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())));
             assert_eq!(json!(got), c["out"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod basalt_tests {
+    use super::testfs::FakeFs;
+    use super::*;
+
+    const EXE: &str = r"D:\basalt\bin\basalt.exe";
+    const PLAN: &str = r"--model D:\m\a.basalt --serve --max-context 262144 --kv int8 --vision --gpu-plan";
+
+    fn args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_string).collect()
+    }
+
+    fn fs() -> FakeFs {
+        FakeFs { links: vec![], exists: true, env: vec![] }
+    }
+
+    #[test]
+    fn the_configured_basalt_may_plan() {
+        let env = ["PATH", "BASALT_X", "HF_TOKEN", "OPENAI_API_KEY", "My_Secret", "OPENAI_KEY", "GITHUB_PAT",
+                   "BASALT_AUTH", "HF_ENDPOINT", "HTTPS_PROXY", "BASALT_PROXY", "CUDA_VISIBLE_DEVICES", "SystemRoot"]
+            .map(|k| (k.to_string(), "v".into()));
+        let f = FakeFs { links: vec![], exists: true, env: env.to_vec() };
+        let p = gate_basalt(EXE, &args(PLAN), Some(EXE), &f).unwrap();
+        assert_eq!(p.argv[0], EXE);
+        assert_eq!(p.argv[1..], args(PLAN));
+        assert_eq!((p.cwd.as_str(), p.timeout_s), (r"d:\basalt\bin", 60.0));
+        let kept = ["PATH", "BASALT_X", "CUDA_VISIBLE_DEVICES", "SystemRoot"];
+        assert_eq!(p.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), kept);
+        // what plan_call builds passes, flag for flag
+        let call = crate::basalt_plan::plan_call(&args(r"serve D:\m\a.basalt --spec 0 --gpu 0,1 --vision dynamic"));
+        assert!(gate_basalt(EXE, &call.unwrap().args, Some(EXE), &f).is_ok());
+        // without --gpu-plan last it would be a start, not a plan
+        let mut start = args(PLAN);
+        start.pop();
+        assert_eq!(gate_basalt(EXE, &start, Some(EXE), &f).unwrap_err(), "not a plan");
+        start.push("--port".into());
+        assert_eq!(gate_basalt(EXE, &start, Some(EXE), &f).unwrap_err(), "not a plan");
+    }
+
+    #[test]
+    fn only_that_program() {
+        for (prog, configured) in [
+            ("basalt.exe", Some(EXE)),
+            ("", Some(EXE)),
+            (r"D:\other\basalt.exe", Some(EXE)),
+            (EXE, None),
+            (EXE, Some("basalt.exe")),
+            (r"D:\basalt\bin\evil.exe", Some(r"D:\basalt\bin\evil.exe")),
+            (r"D:\basalt\bin\strata.exe", Some(r"D:\basalt\bin\strata.exe")),
+        ] {
+            assert!(gate_basalt(prog, &args(PLAN), configured, &fs()).is_err(), "{prog} {configured:?}");
+        }
+        // the same name that a link leads elsewhere
+        let link = FakeFs { links: vec![(r"D:\J".into(), r"D:\basalt".into())], exists: true, env: vec![] };
+        assert!(gate_basalt(r"D:\J\bin\basalt.exe", &args(PLAN), Some(EXE), &link).is_err());
+        let gone = FakeFs { links: vec![], exists: false, env: vec![] };
+        assert!(gate_basalt(EXE, &args(PLAN), Some(EXE), &gone).is_err());
+        // the general gate goes on refusing every engine program
+        let chk = FitCheck { program: EXE.into(), args: args(PLAN), timeout_s: 5.0 };
+        assert!(gate(&chk, Some(EXE), &fs()).is_err());
+    }
+
+    #[test]
+    fn only_to_plan_and_only_with_known_flags() {
+        for bad in [
+            "",
+            "--gpu-plan",
+            r"--model D:\m\a.basalt --serve --kv int8",
+            r"--model D:\m\a.basalt --serve --gpu-plan --kv int8",
+            r"--model D:\m\a.basalt --kv int8 --gpu-plan",
+            r"--model a.basalt --serve --gpu-plan",
+            r"--model D:\m\a.gguf --serve --gpu-plan",
+            r"--model D:\m\a.basalt --serve --port 8090 --gpu-plan",
+            r"--model D:\m\a.basalt --serve --api-key x --gpu-plan",
+            r"--model D:\m\a.basalt --serve --kv --gpu-plan",
+            r"--model D:\m\a.basalt --serve --kv a/b --gpu-plan",
+            r"--model D:\m\a.basalt --serve --trace-dir D:\x --gpu-plan",
+            r"serve D:\m\a.basalt --gpu-plan",
+        ] {
+            assert!(gate_basalt(EXE, &args(bad), Some(EXE), &fs()).is_err(), "{bad}");
+        }
+        let mut nul = args(PLAN);
+        nul[1] = "D:\\m\\a\0.basalt".into();
+        assert!(gate_basalt(EXE, &nul, Some(EXE), &fs()).is_err());
+    }
+
+    #[test]
+    fn the_answer_is_read_whole_or_not_at_all() {
+        assert_eq!(read_plan_output(Some(0), b"{}").as_deref(), Some("{}"));
+        assert_eq!(read_plan_output(Some(2), b"{}").as_deref(), Some("{}"));
+        for code in [None, Some(1), Some(-1)] {
+            assert_eq!(read_plan_output(code, b"{}"), None);
+        }
+        assert!(read_plan_output(Some(0), &vec![b' '; MAX_PLAN_BYTES]).is_some());
+        assert_eq!(read_plan_output(Some(0), &vec![b' '; MAX_PLAN_BYTES + 1]), None);
+        assert_eq!(read_plan_output(Some(0), b"\xff"), None);
     }
 }

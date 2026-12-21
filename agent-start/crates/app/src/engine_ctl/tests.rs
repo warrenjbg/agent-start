@@ -2218,3 +2218,45 @@ fn each_engine_with_a_metrics_document_gets_its_reader() {
     assert!(matches!(Poller::for_engine("llama_cpp"), Some(Poller::Llama(_))));
     assert!(Poller::for_engine("other").is_none());
 }
+
+/// The Models page as the app opens it, drawn offscreen, with its own timer running: the handlers of main.rs borrow
+/// the page and the engine as they do in the app (a second borrow there ends the app).
+#[test]
+fn the_models_page_opens_and_its_timer_runs() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use slint::ComponentHandle;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    let h = home(None);
+    // the page reads its data folder from here; no test reads the real one
+    if std::env::var_os("AGENT_START_HOME").is_none_or(|v| v.is_empty()) {
+        // SAFETY: a value is only set where there was none, before this test's page starts a thread
+        unsafe { std::env::set_var("AGENT_START_HOME", &h) };
+    }
+    let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(crate::shots::Offscreen(win))).unwrap();
+    let ui = crate::AppWindow::new().unwrap();
+    let ctl = Rc::new(RefCell::new(EngineCtl::with(h.clone(), FakePc::new())));
+    let restart = Rc::new(RefCell::new(crate::restart::Restart::new(h.join("state.json"))));
+    let slot = crate::ModelsSlot::default();
+    crate::open_models(&ui, &slot, &ctl, &Rc::new(Cell::new(0)), &restart);
+    ui.show().unwrap();
+    let run = |ms: u64| {
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < Duration::from_millis(ms) {
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    run(350);
+    // with an engine on its way, too: Check fit waits
+    ctl.borrow_mut().ui = Ui::Starting(Instant::now());
+    run(250);
+    ctl.borrow_mut().ui = Ui::Idle;
+    ui.global::<crate::ModelsData>().invoke_check_fit("not a row".into());
+    ui.global::<crate::ModelsData>().invoke_cancel_fit();
+    run(150);
+    assert!(slot.borrow().is_some());
+    ui.hide().unwrap();
+}

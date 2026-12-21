@@ -17,7 +17,7 @@ use agent_start_core::ram_breakdown::{AppRam, RamScan};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
-struct Offscreen(Rc<MinimalSoftwareWindow>);
+pub(crate) struct Offscreen(pub(crate) Rc<MinimalSoftwareWindow>);
 
 impl Platform for Offscreen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
@@ -387,6 +387,7 @@ fn models(win: &Rc<MinimalSoftwareWindow>, dir: &std::path::Path, light: bool) {
     key(Key::Escape.into());
     ui.hide().unwrap();
     tuning_panel(win, &ui, dir, t);
+    fit_states(win, &ui, dir, t);
     w.set_rows(ModelRc::new(VecModel::from(off)));
     // delete on a Strata launcher: every file, and the other launcher that stops working
     let file = |n: &str, gib: u64| agent_start_core::model_files::ModelFile {
@@ -675,6 +676,55 @@ fn delete_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, question: &str)
 }
 
 /// Tuning open on the second row: typing into a field, its buttons and Reset; then on the row in use.
+/// Check fit on the second row: each state, the answer of each engine's kind, and an engine that is on.
+fn fit_states(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path::Path, t: &str) {
+    let w = ui.global::<ModelsData>();
+    let row = w.get_rows().row_data(1).map(|r| r.id).unwrap_or_default();
+    let answer = |verdict: &str, tone: i32, vram: &str, ram: &str, largest: &str, source: &str, note: &str| {
+        w.set_fit_row(row.clone());
+        w.set_fit_state(3);
+        w.set_fit_verdict(verdict.into());
+        w.set_fit_tone(tone);
+        w.set_fit_vram(vram.into());
+        w.set_fit_ram(ram.into());
+        w.set_fit_largest(largest.into());
+        w.set_fit_source(source.into());
+        w.set_fit_note(note.into());
+    };
+    let shot = |name: &str| shoot(win, ui, 330, 900, &dir.join(format!("models-fit-{name}-{t}.bmp")));
+    w.set_fit_row(row.clone());
+    w.set_fit_state(1);
+    shot("checking");
+    answer("Needs system RAM", 0, "not known · 15.9 GB free", "about 37.6 GB needed · 39.8 GB free", "",
+           "Measured on this PC, 20 Dec · 7 runs", "");
+    shot("measured");
+    answer("~4.0 GB short", 1, "not known · 15.9 GB free", "about 43.8 GB needed · 39.8 GB free", "",
+           "Adjusted from this PC's runs, 20 Dec · 7 runs", "");
+    shot("short");
+    answer("Reads from SSD", 1, "about 15.9 GB needed · 15.9 GB free", "about 55.8 GB needed · 47.5 GB free",
+           "up to 977,920 tokens", "Estimated by Basalt",
+           "Basalt counts the picture reader in RAM; a patched Basalt may need less");
+    shot("basalt");
+    answer("Needs system RAM", 0, "about 14.2 GB needed · 14.2 GB free", "about 16.2 GB needed · 47.4 GB free",
+           "up to 7,936 tokens fit in VRAM", "Estimated by llama.cpp", "");
+    shot("llama");
+    answer("Does not fit", 2, "about 5.4 GB needed · 4.0 GB free", "", "", "Estimated from Strata's rules",
+           "The card needs 1.4 GB more free to start");
+    shot("no");
+    answer("Can't tell", 0, "", "", "", "", "Not known until the first start");
+    shot("unknown");
+    w.set_fit_state(4);
+    w.set_fit_note("Basalt gave no plan within 60 seconds".into());
+    shot("failed");
+    // an engine is on: no check, and why; the strip is shown as when pointed at
+    w.set_fit_state(0);
+    w.set_fit_row("".into());
+    w.set_fit_off("Turn the engine off to check".into());
+    hover_shot(win, ui, (150.0, ROW2_Y + 10.0), &dir.join(format!("models-fit-off-{t}.bmp")));
+    w.set_fit_off("".into());
+    w.set_fit_note("".into());
+}
+
 fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path::Path, t: &str) {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
     let w = ui.global::<ModelsData>();
@@ -744,7 +794,8 @@ fn tuning_panel(win: &Rc<MinimalSoftwareWindow>, ui: &AppWindow, dir: &std::path
     assert_eq!(*log.borrow(), [format!("open {second}")], "the Tuning button");
     // the fifth line: its field, Delete at its end (not the row's), a value typed, then left with Tab
     log.borrow_mut().clear();
-    const LINE: f32 = 470.0;
+    // under Check fit's line (28 px and 6 px of spacing)
+    const LINE: f32 = 504.0;
     click(200.0, LINE);
     key(Key::End.into());
     key(Key::Delete.into());

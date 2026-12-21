@@ -107,6 +107,9 @@ concerns in their Rust homes: a file whose name is on the list is protected in e
 | `agent-start/crates/*/hermes_ctx.rs` | decides what is sent to Hermes' gateway and judges the ticket |
 | `agent-start/crates/*/fit_check.rs` | decides whether a GPU-fit tool may run, and with what arguments |
 | `agent-start/crates/system/src/fit_run.rs` | runs the GPU-fit tool |
+| `agent-start/crates/*/basalt_plan.rs` | decides what Basalt's planner is asked, and reads its answer |
+| `agent-start/crates/system/src/job.rs` | ends a planner and every process it started |
+| `agent-start/crates/app/src/fit_ctl.rs` | decides when Check fit may run a planner |
 | `agent-start/crates/*/strata_trust.rs` | decides whether a Strata install nobody picked may be offered |
 | `agent-start/crates/system/src/strata_finder.rs` | reads what the Strata trust rules judge |
 | `agent-start/crates/*/toasts.rs` | builds and shows notifications whose buttons act |
@@ -175,6 +178,8 @@ build_rust.bat
 - `xtask\golden.py` runs the Python modules on recorded inputs and writes `crates\core\tests\golden\*.json`; the
   Rust tests compare with them. Regenerate only when the Python behaviour changed on purpose, and say so.
 - `xtask\upgrade_fixtures.py --check` checks the files that prove the Rust app reads what the Python app wrote.
+- After an update of Basalt, Strata or llama.cpp, check that Models > Check fit still reads them: the steps are in
+  "Keeping Check fit up to date" in the vault's `Agent Start - Maintainability` note (`LOCAL-NOTES.md` points to it).
 - `build_rust.bat` builds the release exe and its installer. It is protected and it is the owner's to run for a
   release (`docs\release-rust.md`).
 - Do not run the built exe as the user's tray copy, and do not replace the exe the user is running

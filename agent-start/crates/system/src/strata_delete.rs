@@ -101,7 +101,8 @@ fn selected_of(launch: &PyValue) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn running() -> Option<String> {
+/// Why Strata may be running (None: it is not).
+pub(crate) fn running() -> Option<String> {
     let Some(rows) = WinProcessTable.snapshot() else {
         return Some("Strata may be running (the list of programs could not be read)".into());
     };
