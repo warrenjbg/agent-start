@@ -92,6 +92,7 @@ pub struct InstallHost {
     /// removes old downloaded installers for this version, on a worker (the next start, once)
     pub cleanup: Box<dyn Fn(String)>,
     /// a Windows toast (title, message): a new version the daily check found
+    #[allow(clippy::type_complexity)]
     pub toast: Box<dyn Fn(&str, &str)>,
 }
 
@@ -642,6 +643,11 @@ fn manual_text(status: Status, version: Option<&str>) -> String {
 #[cfg(test)]
 mod install_tests;
 
+/// Where this app's own release pages are.
+pub fn release_prefix() -> String {
+    format!("https://github.com/{}/", agent_start_core::updater::REPO)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -822,9 +828,4 @@ mod tests {
         assert_eq!(*calls.borrow(), 0, "from the workspace: never");
         assert_eq!(src.manual_text, "Only the installed app checks for updates");
     }
-}
-
-/// Where this app's own release pages are.
-pub fn release_prefix() -> String {
-    format!("https://github.com/{}/", agent_start_core::updater::REPO)
 }

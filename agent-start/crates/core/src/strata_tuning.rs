@@ -81,13 +81,11 @@ pub fn tuning_of(run_cfg: Option<&PyValue>) -> Option<Tuning> {
         let v = &toks[i + 1];
         // str.isdigit() then int(): ASCII digits only here; Python also reads other decimal digits ("٣" = 3), which
         // Strata never writes - such a value reads as no context, the file's own value then stays in the copy
-        if toks[i] == CTX_FLAG && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(n) = v.parse::<i64>() {
-                if n > 0 {
+        if toks[i] == CTX_FLAG && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(n) = v.parse::<i64>()
+                && n > 0 {
                     ctx = Some(n);
                 }
-            }
-        }
     }
     let possible = toks.iter().any(|t| t == VISION_FLAG) && matches!(run_cfg?.get("vision"), Some(PyValue::Dict(_)));
     Some(Tuning { context: ctx, vision: possible, vision_possible: possible })

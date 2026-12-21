@@ -280,12 +280,15 @@ pub struct Activity {
     pub tool: Option<String>,
 }
 
+/// ((time or -inf, key), decode, prompt, seconds to the first token)
+type ReqEntry = (f64, String, Option<f64>, Option<f64>, Option<f64>);
+
 /// Accumulated per-request speeds + the live values of the latest poll (metrics_store.MetricsStore). UI thread only.
 #[derive(Debug, Clone, Default)]
 pub struct MetricsStore {
     max_requests: usize,
-    /// ((time or -inf, key), decode, prompt, seconds to the first token), oldest -> newest
-    reqs: Vec<(f64, String, Option<f64>, Option<f64>, Option<f64>)>,
+    /// oldest -> newest
+    reqs: Vec<ReqEntry>,
     pub live_state: Option<String>,
     pub live: Option<LiveSample>,
     pub live_decode: Option<f64>,
@@ -395,18 +398,15 @@ impl MetricsStore {
         self.read_seen = Some(seen);
         let mut v = if self.read_fresh { live.prompt_tps_mean } else { None };
         let tot0 = total.unwrap_or(0.0);
-        if v.is_none_or(|v| v <= 0.0) {
-            if let (Some(read), Some(clock), Some(prev)) = (read, clock, self.read_prev) {
-                if prev.2 == tot0 && clock - prev.0 > 0.2 && read > prev.1 {
+        if v.is_none_or(|v| v <= 0.0)
+            && let (Some(read), Some(clock), Some(prev)) = (read, clock, self.read_prev)
+                && prev.2 == tot0 && clock - prev.0 > 0.2 && read > prev.1 {
                     v = Some((read - prev.1) / (clock - prev.0));
                 }
-            }
-        }
-        if let (Some(read), Some(clock)) = (read, clock) {
-            if self.read_prev.is_none_or(|p| p.2 != tot0 || read != p.1) {
+        if let (Some(read), Some(clock)) = (read, clock)
+            && self.read_prev.is_none_or(|p| p.2 != tot0 || read != p.1) {
                 self.read_prev = Some((clock, read, tot0));
             }
-        }
         self.live_prompt = v.filter(|&v| v > 0.0);
     }
 
@@ -597,14 +597,13 @@ impl StrataPoller {
         let parallel = live.and_then(|l| l.get("parallel")).is_some_and(truthy);
         let idle = live.and_then(|l| l.get("state")).and_then(Value::as_str) == Some("idle");
         let mut end = None;
-        if let (Some(n), Some(prev)) = (n, self.done_n) {
-            if n > prev && !parallel && idle && !self.basalt {
+        if let (Some(n), Some(prev)) = (n, self.done_n)
+            && n > prev && !parallel && idle && !self.basalt {
                 let st = http("GET", "/status", 1.5);
                 if st.code == Some(200) && st.json.is_object() && !st.json.get("busy").is_some_and(truthy) {
                     end = Some(strata_request_end(st.json.get("phase"), st.json.get("tool")));
                 }
             }
-        }
         if n.is_some() {
             self.done_n = n;
         }

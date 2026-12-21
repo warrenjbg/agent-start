@@ -629,6 +629,7 @@ mod tests {
         blocked: bool,
         t: f64,
         buttons_ok: bool,
+        #[allow(clippy::type_complexity)]
         toasts: Vec<(String, String, Vec<(String, String)>)>,
         stops: Vec<(String, String)>,
         cancels: u32,

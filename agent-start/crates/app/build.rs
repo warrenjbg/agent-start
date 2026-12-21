@@ -3,18 +3,12 @@ fn main() {
     // Windows app theme the window follows too (ui/theme.slint)
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("../../ui/main.slint", config).expect("compile ui/main.slint");
-    // The app version has one home, version.py at the repo root (AGENTS.md); the update check and its User-Agent
-    // read it from here, so an installed Rust build never reports Cargo's own 0.1.0.
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../version.py");
-    println!("cargo:rerun-if-changed={}", path.display());
-    let text = std::fs::read_to_string(&path).expect("read version.py");
-    let ver = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("__version__ = \"")?.strip_suffix('"'))
-        .expect("__version__ in version.py");
+    // The app version has one home, agent-start/Cargo.toml (workspace.package.version); the update check, User-Agent,
+    // exe version resource, and installer (via xtask sync-version) all read it from there.
+    let ver = env!("CARGO_PKG_VERSION");
     assert!(
         !ver.is_empty() && ver.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
-        "version.py __version__ must be dotted ASCII digits: {ver:?}"
+        "Cargo.toml version must be dotted ASCII digits: {ver:?}"
     );
     println!("cargo:rustc-env=AGENT_START_VERSION={ver}");
     exe_resources(ver);
@@ -37,12 +31,20 @@ fn exe_resources(ver: &str) {
     let icon = root.join("assets").join("app.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-env-changed=AGENT_START_RC");
+    println!("cargo:rerun-if-env-changed=AGENT_START_REQUIRE_RC");
+    let require_rc = std::env::var_os("AGENT_START_REQUIRE_RC").is_some_and(|v| !v.is_empty() && v != "0");
+    let fail_or_warn = |msg: String| {
+        if require_rc {
+            panic!("{msg} (AGENT_START_REQUIRE_RC is set)");
+        }
+        println!("cargo:warning={msg}");
+    };
     let Some(rc) = find_rc() else {
-        println!("cargo:warning=rc.exe (Windows SDK) not found: the exe is built without its icon and version resource");
+        fail_or_warn("rc.exe (Windows SDK) not found: the exe is built without its icon and version resource".into());
         return;
     };
     let Ok(icon) = icon.canonicalize() else {
-        println!("cargo:warning=assets\\app.ico not found: the exe is built without its icon and version resource");
+        fail_or_warn(r"assets\app.ico not found: the exe is built without its icon and version resource".into());
         return;
     };
     // "1.13.1" -> 1,13,1,0 (at most four parts, each a 16-bit number; build.rs checked they are digits)
@@ -84,7 +86,7 @@ END
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let (rc_file, res_file) = (out.join("agent-start.rc"), out.join("agent-start.res"));
     if let Err(e) = std::fs::write(&rc_file, rc_text) {
-        println!("cargo:warning=could not write {}: {e}; the exe is built without its icon", rc_file.display());
+        fail_or_warn(format!("could not write {}: {e}; the exe is built without its icon", rc_file.display()));
         return;
     }
     let status = std::process::Command::new(&rc)
@@ -95,8 +97,8 @@ END
         .status();
     match status {
         Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res_file.display()),
-        Ok(s) => println!("cargo:warning=rc.exe failed ({s}): the exe is built without its icon and version resource"),
-        Err(e) => println!("cargo:warning=rc.exe did not start ({e}): the exe is built without its icon"),
+        Ok(s) => fail_or_warn(format!("rc.exe failed ({s}): the exe is built without its icon and version resource")),
+        Err(e) => fail_or_warn(format!("rc.exe did not start ({e}): the exe is built without its icon")),
     }
 }
 

@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "fake_strata"
+path = "tests/support/fake_strata_bin.rs"
+
 [dependencies]
 agent-start-core = { path = "../core" }
 # the engine's JSON answers (already in the workspace through core)

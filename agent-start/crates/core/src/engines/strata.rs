@@ -347,11 +347,10 @@ impl Engine for StrataEngine {
     }
 
     fn protects_process(&self, cmdline: Option<&[String]>, exe: Option<&str>, cfg: &Value, h: &dyn Host) -> bool {
-        if let Some(c) = cmdline.filter(|c| !c.is_empty()) {
-            if ntpath::normcase(&c.join(" ")).contains(SERVER_MARK) {
+        if let Some(c) = cmdline.filter(|c| !c.is_empty())
+            && ntpath::normcase(&c.join(" ")).contains(SERVER_MARK) {
                 return true;
             }
-        }
         let prefix = identity_prefix(cfg, h);
         let Some(exe) = exe.filter(|e| !e.is_empty()) else { return false };
         if prefix.is_empty() {
@@ -407,11 +406,10 @@ impl Engine for StrataEngine {
             return false;
         }
         let mut cands = run_bat_abs(&joined);
-        if cands.is_empty() {
-            if let Some(cwd) = par.cwd.as_deref().filter(|c| !c.is_empty()) {
+        if cands.is_empty()
+            && let Some(cwd) = par.cwd.as_deref().filter(|c| !c.is_empty()) {
                 cands = run_bat_rel(&joined).iter().map(|m| ntpath::join(cwd, m)).collect();
             }
-        }
         cands.iter().any(|cand| {
             let full = ntpath::normcase(&abspath(h, py_strip(cand)));
             (!prefix.is_empty() && full.starts_with(&prefix)) || own_bat.as_deref() == Some(full.as_str())

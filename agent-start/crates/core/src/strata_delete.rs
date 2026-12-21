@@ -233,8 +233,12 @@ fn check_own(file: &ModelFile, id: &str, facts: &Facts, fs: &dyn ModelFs) -> Res
 /// The files of launcher `l` itself, whose model is gone: the launcher, then its run config if that is its alone.
 fn own_files(l: &Launcher, facts: &Facts, fs: &dyn ModelFs) -> Result<Vec<ModelFile>, String> {
     let stem = |p: &str| model_files::launcher_stem(&ntpath::basename(p));
-    let shared = facts.launchers.iter().any(|o| o.path != l.path && same(&l.config, &o.config, fs));
-    let its = stem(&l.config).is_some() && stem(&l.config) == stem(&l.path) && !shared
+    let id = ntpath::normcase(&l.path);
+    let shared = facts.launchers.iter().any(|o| ntpath::normcase(&o.path) != id && same(&l.config, &o.config, fs));
+    let its = !same(&l.config, &l.path, fs)
+        && stem(&l.config).is_some()
+        && stem(&l.config) == stem(&l.path)
+        && !shared
         && ntpath::normcase(&ntpath::dirname(&l.config)) == ntpath::normcase(&ntpath::dirname(&l.path));
     // a launcher set to start by its run config alone stays as well
     if any_same(&l.path, &facts.selected_launch, fs) || any_same(&l.config, &facts.selected_launch, fs) {

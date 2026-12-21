@@ -221,7 +221,7 @@ mod tests {
     use super::*;
 
     /// Trimmed from the owner's start logs (2026-12-20; paths and the request lines left out).
-    const LOG: &str = include_str!("../../../../tests/fixtures/fit/basalt_start_nano.log");
+    const LOG: &str = include_str!("../../../fixtures/fit/basalt_start_nano.log");
 
     fn v(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
@@ -299,7 +299,7 @@ mod tests {
     }
 
     /// Trimmed from the owner's start of 2026-12-21 10:45: 9.9 GiB on the SSD, then its first replies.
-    const REPLIES: &str = include_str!("../../../../tests/fixtures/fit/basalt_start_nano_replies.log");
+    const REPLIES: &str = include_str!("../../../fixtures/fit/basalt_start_nano_replies.log");
     const PACK: &str = r"D:\m\Mistral-5-Nano-Preview-MXFP4.basalt";
 
     #[test]

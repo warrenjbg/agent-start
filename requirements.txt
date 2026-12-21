@@ -1,9 +1,0 @@
-# Runtime (Windows 11, Python 3.11+; built and tested on 3.14)
-customtkinter==6.0.0
-psutil==7.2.2
-pywin32==312
-nvidia-ml-py==13.615.71   # imports as pynvml: device-level VRAM for the stats section
-# Runtime too (tray.py draws the status icon); tests use PIL.ImageGrab for screenshots; tools/make_icon.py at build time
-pillow==13.0.0
-# Build only
-pyinstaller==6.22.3

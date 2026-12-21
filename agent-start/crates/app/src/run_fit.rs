@@ -227,7 +227,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agentstart-runfit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("basalt.log");
-        let start = include_str!("../../../../tests/fixtures/fit/basalt_start_nano_replies.log");
+        let start = include_str!("../../../fixtures/fit/basalt_start_nano_replies.log");
         let pad = "[server] filler line\n".repeat(400);
         let unloaded = "[server] model unloaded, the next request loads it\n";
         std::fs::write(&path, format!("{start}{pad}{unloaded}")).unwrap();

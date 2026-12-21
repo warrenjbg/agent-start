@@ -73,7 +73,7 @@ pub fn parse(raw: &[u8], base: usize) -> Vec<SysProc> {
         if name_len > 0 && name_ptr >= base {
             let start = name_ptr - base;
             if let Some(bytes) = raw.get(start..start.saturating_add(name_len & !1)) {
-                let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 name = String::from_utf16_lossy(&units);
             }
         }

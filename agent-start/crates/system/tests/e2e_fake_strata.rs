@@ -1,7 +1,8 @@
 //! End to end with everything real except the server: the Rust supervisor, the Windows side and the Strata rules
-//! start tests/fixtures/fake_strata_server.py (copied to <temp>\serve\server.py, so it looks like Strata) on a
-//! spare port, wait for it, read its status, stop it and check the port is free and its processes are gone.
-//! The engine's real ports are never used; nothing but the fake (and the venv's interpreter it runs in) is started.
+//! start the Rust `fake_strata` test binary (copied to `<temp>\python-fake.exe`, with a dummy `<temp>\strata\serve\server.py`
+//! so it satisfies Strata's strict process-identity rules without Python) on a spare port, wait for it, read its
+//! status, stop it and check the port is free and its processes are gone.
+//! The engine's real ports are never used; nothing but the fake test binary is started.
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -16,8 +17,8 @@ use agent_start_system::WinHost;
 use agent_start_system::engine_sys::WinEngineSys;
 use serde_json::json;
 
-fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").canonicalize().unwrap()
+fn fake_strata_exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_fake_strata"))
 }
 
 fn engine_running() -> bool {
@@ -29,19 +30,14 @@ fn engine_running() -> bool {
 
 #[test]
 fn start_status_stop_a_fake_strata() {
-    let root = repo();
-    let python = root.join(".venv").join("Scripts").join("python.exe");
-    let fake = root.join("tests").join("fixtures").join("fake_strata_server.py");
-    if !python.is_file() || !fake.is_file() {
-        eprintln!("skipped: no .venv interpreter or fake server");
-        return;
-    }
     assert!(!engine_running(), "a real engine runs: refusing to start anything next to it");
     let tmp = std::env::temp_dir().join(format!("agentstart-e2e-{}", std::process::id()));
     let sdir = tmp.join("strata");
     std::fs::create_dir_all(sdir.join("serve")).unwrap();
+    let python = tmp.join("python-fake.exe");
+    std::fs::copy(fake_strata_exe(), &python).unwrap();
     let serve = sdir.join("serve").join("server.py");
-    std::fs::copy(&fake, &serve).unwrap();
+    std::fs::write(&serve, b"# fake strata marker\n").unwrap();
     let port = {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
@@ -122,19 +118,14 @@ fn start_status_stop_a_fake_strata() {
 /// the window's crash state reads it, and a normal start brings it back.
 #[test]
 fn a_crashed_fake_strata_is_reported_and_restarts() {
-    let root = repo();
-    let python = root.join(".venv").join("Scripts").join("python.exe");
-    let fake = root.join("tests").join("fixtures").join("fake_strata_server.py");
-    if !python.is_file() || !fake.is_file() {
-        eprintln!("skipped: no .venv interpreter or fake server");
-        return;
-    }
     assert!(!engine_running(), "a real engine runs: refusing to start anything next to it");
     let tmp = std::env::temp_dir().join(format!("agentstart-e2e-crash-{}", std::process::id()));
     let sdir = tmp.join("strata");
     std::fs::create_dir_all(sdir.join("serve")).unwrap();
+    let python = tmp.join("python-fake.exe");
+    std::fs::copy(fake_strata_exe(), &python).unwrap();
     let serve = sdir.join("serve").join("server.py");
-    std::fs::copy(&fake, &serve).unwrap();
+    std::fs::write(&serve, b"# fake strata marker\n").unwrap();
     let port = {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()

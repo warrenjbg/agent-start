@@ -436,19 +436,19 @@ mod running {
                    vec![(100, NOW - 50.0)], 123.0));
         assert_eq!(t.game_key, install_of(Some(&cp), &d, "").map(|k| k.0));
         let game = fp(100, Some(&cp), 50.0);
-        assert!(run(&t, &[game.clone()], &d));
+        assert!(run(&t, std::slice::from_ref(&game), &d));
         let other = fp(101, Some(&format!(r"{STEAM}\Cyberpunk 2077\REDprelauncher.exe")), 5.0);
-        assert!(run(&t, &[other.clone()], &d), "another exe of the same install");
+        assert!(run(&t, std::slice::from_ref(&other), &d), "another exe of the same install");
         let left = [fp(102, Some(&format!(r"{STEAM}\Cyberpunk 2077\bin\x64\CrashReportClient.exe")), 10.0),
                     fp(103, Some(&format!(r"{STEAM}\Cyberpunk 2077\UnityCrashHandler64.exe")), 10.0),
                     fp(104, Some(&format!(r"{STEAM}\Cyberpunk 2077\_CommonRedist\vcredist\VC_redist.x64.exe")), 10.0)];
         assert!(!run(&t, &left, &d), "crash handler / redist left: not running");
         let ex = ["REDprelauncher.exe".to_string()];
         let o = RunOpts { game_exclude: &ex, ..Default::default() };
-        assert!(!is_running(&t, &[other.clone()], &d, CT_TOLERANCE_S, &o));
+        assert!(!is_running(&t, std::slice::from_ref(&other), &d, CT_TOLERANCE_S, &o));
         assert!(!run(&t, &[fp(105, Some(&format!(r"{STEAM}\Hades\Hades.exe")), 10.0)], &d));
         let not101 = |pid: u32| pid != 101;
-        assert!(!is_running(&t, &[other.clone()], &d, CT_TOLERANCE_S,
+        assert!(!is_running(&t, std::slice::from_ref(&other), &d, CT_TOLERANCE_S,
                             &RunOpts { session_ok: Some(&not101), ..Default::default() }));
         assert!(!run(&t, &[fp(100, Some(r"C:\Windows\notepad.exe"), 1.0)], &d), "pid reused");
 
@@ -464,7 +464,7 @@ mod running {
 
         let some = vec!["SomeOtherDir".to_string()];
         let tg = target_for_game(&gs, &some, 0.0, "");
-        assert!(tg.game_key.is_none() && run(&tg, &[game.clone()], &some) && !run(&tg, &[other], &some));
+        assert!(tg.game_key.is_none() && run(&tg, std::slice::from_ref(&game), &some) && !run(&tg, &[other], &some));
         assert!(run(&t, &[game], &["SomethingElse".to_string()]), "member rule after the dirs changed");
 
         let rep = report(300, NOW - 100.0, BLENDER, "Blender", &[(301, NOW - 90.0), (302, f64::NAN)]);

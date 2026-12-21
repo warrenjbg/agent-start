@@ -663,12 +663,13 @@ fn double_quoted(s: &[char]) -> Option<String> {
             if let Some(e) = nxt.and_then(escape_of) {
                 out.push(e);
                 i += 2;
-            } else if let Some(n) = match nxt {
+            } else {
+                let n = match nxt {
                 Some('x') => Some(2),
                 Some('u') => Some(4),
                 Some('U') => Some(8),
                 _ => None,
-            } {
+            }?;
                 let digits: String = s.get(i + 2..i + 2 + n)?.iter().collect();
                 if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
                     return None;
@@ -677,8 +678,6 @@ fn double_quoted(s: &[char]) -> Option<String> {
                 // Python's chr() accepts surrogates; a Rust string cannot hold one: such a value is not readable
                 out.push(char::from_u32(v)?);
                 i += 2 + n;
-            } else {
-                return None;
             }
             protected = out.len();
             continue;

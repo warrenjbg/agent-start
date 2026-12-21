@@ -279,11 +279,10 @@ impl Engine for LlamaCppEngine {
         let mut found = state.model.clone();
         if r.code == Some(200) {
             let id = r.json.get("data").and_then(|d| d.get(0)).and_then(|m| m.get("id")).and_then(Value::as_str);
-            if let Some(id) = id {
-                if !id.is_empty() {
+            if let Some(id) = id
+                && !id.is_empty() {
                     found = Some(id.to_string());
                 }
-            }
         }
         found.filter(|f| !f.is_empty()).map(|f| model_label(&f))
     }

@@ -183,7 +183,7 @@ mod tests {
         let ids: Vec<String> = (0..SEEN_MAX + 10).map(|i| i.to_string()).collect();
         w.observe(Some(0.0), 15, true, false, ids.iter().map(String::as_str));
         assert_eq!(w.seen.len(), SEEN_MAX);
-        assert!(w.observe(Some(1.0), 15, true, false, ["0"]) == false && w.idle_s() == 0.0); // "0" was dropped
+        assert!(!w.observe(Some(1.0), 15, true, false, ["0"]) && w.idle_s() == 0.0); // "0" was dropped
     }
 }
 

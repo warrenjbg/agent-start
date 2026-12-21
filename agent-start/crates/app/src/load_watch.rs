@@ -250,14 +250,14 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let log = dir.join("engine.log");
         let fixture = |raw: &[u8]| String::from_utf8_lossy(raw).replace("\r\n", "\n");
-        let old = fixture(include_bytes!("../../../../tests/fixtures/engine_logs/low_ram_iq3_s.log"));
+        let old = fixture(include_bytes!("../../../fixtures/engine_logs/low_ram_iq3_s.log"));
         std::fs::write(&log, &old).unwrap();
         let p = log.to_string_lossy().into_owned();
         assert_eq!(read_report(&p, None).map(|l| l.mode), Some(Mode::LowRam), "adopted: the latest run");
         let at = file_len(&p).unwrap();
         assert_eq!(read_report(&p, Some(at)), None, "our start: the last run's verdict says nothing about it");
         let mut both = old.clone();
-        both.push_str(&fixture(include_bytes!("../../../../tests/fixtures/engine_logs/full_ram_iq3_s.log")));
+        both.push_str(&fixture(include_bytes!("../../../fixtures/engine_logs/full_ram_iq3_s.log")));
         std::fs::write(&log, both).unwrap();
         assert_eq!(read_report(&p, Some(at)).map(|l| l.mode), Some(Mode::FullRam));
         let _ = std::fs::remove_dir_all(&dir);

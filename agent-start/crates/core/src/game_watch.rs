@@ -587,11 +587,11 @@ mod tests {
             ("eldenring.exe", "ELDEN RING", 10, NOW - 10.0, elden.exe.as_deref().unwrap(), 900.0)
         );
         let key = install_of(elden.exe.as_deref(), &d, "").unwrap().0;
-        assert!(scan(&[&key], &d, &[], NOW, &[elden.clone()], &o).is_empty(), "baseline game not reported");
+        assert!(scan(&[&key], &d, &[], NOW, std::slice::from_ref(&elden), &o).is_empty(), "baseline game not reported");
         let all = [elden.clone(), other.clone()];
         assert_eq!(baseline_keys(&d, &[], None, &all, None, ""), [key.clone()].into());
-        assert!(baseline_keys(&d, &[], Some(NOW - 20.0), &[elden.clone()], None, "").is_empty());
-        assert_eq!(baseline_keys(&d, &[], Some(NOW - 5.0), &[elden.clone()], None, ""), [key].into());
+        assert!(baseline_keys(&d, &[], Some(NOW - 20.0), std::slice::from_ref(&elden), None, "").is_empty());
+        assert_eq!(baseline_keys(&d, &[], Some(NOW - 5.0), std::slice::from_ref(&elden), None, ""), [key].into());
 
         let wp = fp(12, &format!(r"{STEAM}\wallpaper_engine\wallpaper64.exe"), 10.0, 100.0);
         let wp2 = fp(13, &format!(r"{STEAM}\Other\Wallpaper32.EXE"), 10.0, 100.0);
@@ -607,16 +607,16 @@ mod tests {
         assert_eq!((res[0].pid, res[0].title.as_str(), res[0].ram_mb), (21, "Cyberpunk 2077", 3050.0));
 
         let y = fp(30, &format!(r"{STEAM}\Hades\Hades.exe"), 0.5, 100.0);
-        let (g, pend, _) = scan_once(&HashSet::new(), &d, &[], NOW, 2.0, &[y.clone()], &o);
+        let (g, pend, _) = scan_once(&HashSet::new(), &d, &[], NOW, 2.0, std::slice::from_ref(&y), &o);
         assert!(g.is_empty() && pend == [install_of(y.exe.as_deref(), &d, "").unwrap().0], "too young: pending");
-        assert_eq!(scan(&[], &d, &[], NOW + 3.0, &[y.clone()], &o).iter().map(|g| g.pid).collect::<Vec<_>>(), [30]);
+        assert_eq!(scan(&[], &d, &[], NOW + 3.0, std::slice::from_ref(&y), &o).iter().map(|g| g.pid).collect::<Vec<_>>(), [30]);
         let mixed = scan(&[], &d, &[], NOW, &[y, fp(31, &format!(r"{STEAM}\Hades\x64\Hades2.exe"), 5.0, 1.0)], &o);
         assert_eq!(mixed.iter().map(|g| g.pid).collect::<Vec<_>>(), [31]);
 
         let up = fp(32, r"D:\SteamLibrary\STEAMAPPS\COMMON\Portal 2\portal2.exe", 10.0, 100.0);
-        assert_eq!(titles(&scan(&[], &["SteamApps".into()], &[], NOW, &[up.clone()], &o)), ["Portal 2"]);
+        assert_eq!(titles(&scan(&[], &["SteamApps".into()], &[], NOW, std::slice::from_ref(&up), &o)), ["Portal 2"]);
         let odd: Vec<String> = ["/steamapps/", "", "  "].iter().map(|s| s.to_string()).collect();
-        assert_eq!(scan(&[], &odd, &[], NOW, &[up.clone()], &o).len(), 1, "slashes stripped, blanks ignored");
+        assert_eq!(scan(&[], &odd, &[], NOW, std::slice::from_ref(&up), &o).len(), 1, "slashes stripped, blanks ignored");
         assert!(scan(&[], &[], &[], NOW, &[up], &o).is_empty(), "no game dirs");
 
         let mut dead = fp(40, &format!(r"{STEAM}\Dead\dead.exe"), 10.0, 100.0);
@@ -624,7 +624,7 @@ mod tests {
         assert!(scan(&[], &d, &[], NOW, &[dead], &o).is_empty(), "dead process not reported");
         let not10 = |pid: u32| pid != 10;
         let os = ScanOpts { session_ok: Some(&not10), ..Default::default() };
-        assert!(scan(&[], &d, &[], NOW, &[elden.clone()], &os).is_empty(), "session filter");
+        assert!(scan(&[], &d, &[], NOW, std::slice::from_ref(&elden), &os).is_empty(), "session filter");
         let mut noexe = fp(41, "x.exe", 9.0, 1.0);
         noexe.exe = None;
         let mut noct = fp(42, &format!(r"{STEAM}\Y\y.exe"), 9.0, 1.0);
@@ -660,7 +660,7 @@ mod tests {
 
         let arm = ScanOpts { arm_time: Some(NOW - 20.0), ..Default::default() };
         let pre = fp(80, &format!(r"{STEAM}\Pre\pre.exe"), 30.0, 1.0);
-        assert!(scan(&[], &d, &[], NOW, &[pre.clone()], &arm).is_empty(), "started before the arm");
+        assert!(scan(&[], &d, &[], NOW, std::slice::from_ref(&pre), &arm).is_empty(), "started before the arm");
         let pre2 = fp(81, &format!(r"{STEAM}\Pre\bin\pre_x64.exe"), 5.0, 1.0);
         assert!(scan(&[], &d, &[], NOW, &[pre, pre2], &arm).is_empty(), "new process of a pre-arm install");
         let post = fp(82, &format!(r"{STEAM}\Post\post.exe"), 10.0, 1.0);
@@ -674,7 +674,7 @@ mod tests {
         let d = dirs();
         let fl = ScanOpts { min_ram_mb: 400.0, qualify_s: 30.0, ..Default::default() };
         let tool = fp(1, &format!(r"{STEAM}\ModTool\modtool.exe"), 5.0, 120.0);
-        let (g, pend, _) = scan_once(&HashSet::new(), &d, &[], NOW, 2.0, &[tool.clone()], &fl);
+        let (g, pend, _) = scan_once(&HashSet::new(), &d, &[], NOW, 2.0, std::slice::from_ref(&tool), &fl);
         assert!(g.is_empty() && pend.len() == 1);
         let game = fp(2, &format!(r"{STEAM}\Hades\Hades.exe"), 5.0, 900.0);
         let r = scan(&[], &d, &[], NOW, &[game], &fl);
@@ -702,7 +702,7 @@ mod tests {
         let mut w = GameWatcher::new(3.0, 0.0, 400.0, 30.0);
         let explorer = fp(9, r"C:\Windows\explorer.exe", 100.0, 10.0);
         w.arm(NOW, false);
-        assert!(pass(&mut w, &[explorer.clone()], NOW).is_empty());
+        assert!(pass(&mut w, std::slice::from_ref(&explorer), NOW).is_empty());
         let mut loading = fp(10, &format!(r"{STEAM}\Slow\slow.exe"), 0.0, 150.0);
         loading.create_time = Some(NOW + 0.001);
         assert!(pass(&mut w, &[explorer.clone(), loading.clone()], NOW + 1.0).is_empty(), "still small: not yet");
@@ -713,7 +713,7 @@ mod tests {
 
         let mut w2 = GameWatcher::new(3.0, 0.0, 400.0, 0.0);
         w2.arm(NOW, false);
-        pass(&mut w2, &[explorer.clone()], NOW);
+        pass(&mut w2, std::slice::from_ref(&explorer), NOW);
         let mut lnch = fp(11, &format!(r"{STEAM}\Grow\launcher.exe"), 0.0, 150.0);
         lnch.create_time = Some(NOW + 0.001);
         let mut all = pass(&mut w2, &[explorer.clone(), lnch.clone()], NOW + 1.0);
@@ -739,7 +739,7 @@ mod tests {
         assert!(out.games.is_empty() && w.scans == 0 && w.seen.is_none(), "failed snapshot: no baseline");
         let out = w.tick(generation, Some(&[]), &dirs(), &[], NOW, NOW, &|_| true, "", None);
         assert!(out.games.is_empty() && w.scans == 0, "empty snapshot: no pass");
-        assert!(pass(&mut w, &[game.clone()], NOW + 1.0).is_empty(), "a running game is baseline");
+        assert!(pass(&mut w, std::slice::from_ref(&game), NOW + 1.0).is_empty(), "a running game is baseline");
         let mut new = fp(11, &format!(r"{STEAM}\New\new.exe"), 0.0, 900.0);
         new.create_time = Some(NOW + 2.0);
         let stale = w.generation();

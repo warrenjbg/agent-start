@@ -105,7 +105,7 @@ fn read(path: &str, value: &str) -> Result<Option<Data>, WIN32_ERROR> {
     }
     buf.truncate(size as usize);
     Ok(Some(if kind == REG_SZ || kind == REG_EXPAND_SZ {
-        let wide: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let wide: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
         Data::Text(String::from_utf16_lossy(&wide[..end]))
     } else if kind == REG_BINARY {
@@ -214,11 +214,10 @@ pub fn enable(exe: &str, k: &Keys) -> Result<(), AutostartError> {
     check_key(&k.approved_key)?;
     let err = |e: WIN32_ERROR| AutostartError(format!("could not enable Start with Windows: {e:?}"));
     set_sz(&k.run_key, &k.value, &cmd).map_err(err)?;
-    if let Some(Data::Binary(b)) = read(&k.approved_key, &k.value).map_err(err)? {
-        if b.first().is_some_and(|first| first & 1 == 1) {
+    if let Some(Data::Binary(b)) = read(&k.approved_key, &k.value).map_err(err)?
+        && b.first().is_some_and(|first| first & 1 == 1) {
             set(&k.approved_key, &k.value, REG_BINARY, &APPROVED_ENABLED).map_err(err)?;
         }
-    }
     Ok(())
 }
 

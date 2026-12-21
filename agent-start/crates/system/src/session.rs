@@ -265,14 +265,14 @@ mod tests {
             end_session: Box::new(move |f| stx.lock().unwrap().send(f).unwrap()),
         })
         .expect("window");
-        let h = Some(HWND(w.hwnd as *mut _));
+        let h = HWND(w.hwnd as *mut _);
         // SAFETY: messages sent to the window this test made
         unsafe {
-            let r = SendMessageW(h.unwrap(), WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0)));
+            let r = SendMessageW(h, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0)));
             assert_eq!(r.0, 1, "never vetoes");
-            SendMessageW(h.unwrap(), WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0)));
+            SendMessageW(h, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0)));
             let tb = RegisterWindowMessageW(windows::core::w!("TaskbarCreated"));
-            SendMessageW(h.unwrap(), tb, Some(WPARAM(0)), Some(LPARAM(0)));
+            SendMessageW(h, tb, Some(WPARAM(0)), Some(LPARAM(0)));
         }
         assert_eq!(srx.try_recv(), Ok(false));
         assert_eq!(srx.try_recv(), Ok(true));
