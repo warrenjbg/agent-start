@@ -113,9 +113,10 @@ One Cargo workspace, four crates. Pick the crate by what the code does.
   app and the tests use, so a test hands in a fake and nothing real happens. Almost all `unsafe` code lives here
   (Windows calls); keep it there and keep each `unsafe` block small with a comment that says why it is sound.
 - **app** (`crates\app` and `ui\*.slint`): the window, the tray and the controllers that connect them.
-  `main.rs` builds the window and wires it; `engine_ctl.rs` (with `engine_ctl\`) is the on/off state machine;
-  `models_ctl.rs`, `picker_ctl.rs`, `settings_ctl.rs`, `update_ctl.rs` each own one window or flow; `shots.rs` draws
-  the windows offscreen for review. `ui\theme.slint` holds the design tokens (`docs\design.md`).
+  `main.rs` starts the app and hands off to sibling `*_ui.rs` modules (`window_ui`, `overview_ui`, `tray_ui`,
+  `models_ui`, `picker_ui`, `settings_ui`, `history_ui`); `engine_ctl.rs` (with `engine_ctl\`) is the on/off state
+  machine; `models_ctl\`, `picker_ctl\`, `settings_ctl.rs`, `update_ctl.rs` each own one window or flow; `shots.rs`
+  draws the windows offscreen for review. `ui\theme.slint` holds the design tokens (`docs\design.md`).
 - **xtask** (`crates\xtask`): repo maintenance and release tooling (`check-release-keys`, `sync-version`,
   `sign-release`, `protected-changes`).
 
