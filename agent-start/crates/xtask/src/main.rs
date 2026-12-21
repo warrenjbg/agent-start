@@ -591,8 +591,8 @@ fn cmd_protected_changes(args: &[String]) -> u8 {
     let mut paths = Vec::new();
     let range = format!("{base}...HEAD");
     for git_args in [
-        vec!["diff", "--name-only", range.as_str()],
-        vec!["diff", "--name-only", "HEAD"],
+        vec!["diff", "--no-renames", "--name-only", range.as_str()],
+        vec!["diff", "--no-renames", "--name-only", "HEAD"],
         vec!["ls-files", "--others", "--exclude-standard"],
     ] {
         match git_lines(&root, &git_args) {
@@ -670,5 +670,182 @@ mod tests {
         }
         let xtask_paths: Vec<String> = PROTECTED.iter().map(|(p, _)| (*p).to_string()).collect();
         assert_eq!(table_paths, xtask_paths, "AGENTS.md protected table and xtask PROTECTED list must match");
+    }
+
+    fn iss_section(iss: &str, header: &str) -> String {
+        let Some((_, rest)) = iss.split_once(header) else {
+            return String::new();
+        };
+        rest.split("\n[").next().unwrap_or(rest).to_string()
+    }
+
+    fn iss_entries(section: &str) -> Vec<String> {
+        section
+            .lines()
+            .map(str::trim)
+            .filter(|ln| !ln.is_empty() && !ln.starts_with(';'))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn installer_stays_per_user() {
+        let iss = fs::read_to_string(repo_root().join("installer/AgentStartRust.iss")).expect("read iss");
+        let priv_lines: Vec<String> = iss_entries(&iss)
+            .into_iter()
+            .filter(|ln| ln.to_ascii_lowercase().starts_with("privilegesrequired"))
+            .map(|ln| ln.replace(' ', "").to_ascii_lowercase())
+            .collect();
+        assert_eq!(
+            priv_lines,
+            vec!["privilegesrequired=lowest"],
+            "installer must have only PrivilegesRequired=lowest (no OverridesAllowed)"
+        );
+    }
+
+    #[test]
+    fn installer_opens_app_through_explorer() {
+        let iss = fs::read_to_string(repo_root().join("installer/AgentStartRust.iss")).expect("read iss");
+        let entries = iss_entries(&iss_section(&iss, "[Run]"));
+        let start = r#"Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; "#;
+        let want = vec![
+            format!("{start}Flags: nowait; Check: ShouldRelaunch"),
+            format!(r#"{start}Description: "Launch {{#AppName}}"; Flags: nowait postinstall skipifsilent"#),
+        ];
+        assert_eq!(entries, want, "[Run] must start the app only through Explorer");
+
+        let code = iss.split_once("[Code]").map(|(_, c)| c.to_ascii_lowercase()).unwrap_or_default();
+        assert!(!code.is_empty(), "[Code] section missing");
+        for forbidden in ["exec(", "shellexec(", "execasoriginaluser(", "execandcaptureoutput(", "createprocess"] {
+            assert!(!code.contains(forbidden), "[Code] must not start processes (found {forbidden})");
+        }
+    }
+
+    #[test]
+    fn installer_install_delete_is_exact() {
+        let iss = fs::read_to_string(repo_root().join("installer/AgentStartRust.iss")).expect("read iss");
+        let entries = iss_entries(&iss_section(&iss, "[InstallDelete]"));
+        let old = r"{localappdata}\Programs\Hermes Controller";
+        let menu = r"{userprograms}\Hermes Controller";
+        let want = vec![
+            r#"Type: filesandordirs; Name: "{app}\_internal"; Check: IsPythonBuildFolder"#.to_string(),
+            format!(r#"Type: files; Name: "{old}\HermesController.exe""#),
+            format!(r#"Type: filesandordirs; Name: "{old}\_internal""#),
+            format!(r#"Type: files; Name: "{old}\unins???.exe""#),
+            format!(r#"Type: files; Name: "{old}\unins???.dat""#),
+            format!(r#"Type: dirifempty; Name: "{old}""#),
+            format!(r#"Type: files; Name: "{menu}\Hermes Controller.lnk""#),
+            format!(r#"Type: files; Name: "{menu}\Uninstall Hermes Controller.lnk""#),
+            format!(r#"Type: dirifempty; Name: "{menu}""#),
+            r#"Type: files; Name: "{autodesktop}\Hermes Controller.lnk""#.to_string(),
+        ];
+        assert_eq!(entries, want, "[InstallDelete] must only remove PyInstaller _internal and legacy Hermes files");
+        for e in &entries {
+            if e.starts_with("Type: filesandordirs") {
+                assert!(e.contains(r#"\_internal""#), "unexpected filesandordirs entry: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn inside_folder_catches_repo_and_allows_siblings() {
+        let root = repo_root();
+        assert!(inside_folder(&root.join("AGENTS.md"), &root));
+        assert!(inside_folder(&root.join("agent-start").join("..").join("AGENTS.md"), &root));
+
+        let base = std::env::temp_dir().join(format!("xtask-inside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir_a = base.join("repo");
+        let dir_b = base.join("repo-sibling");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        let file_a = dir_a.join("k");
+        let file_b = dir_b.join("k");
+        fs::write(&file_a, b"a").unwrap();
+        fs::write(&file_b, b"b").unwrap();
+
+        assert!(inside_folder(&file_a, &dir_a));
+        assert!(inside_folder(&dir_b.join("..").join("repo").join("k"), &dir_a));
+        assert!(!inside_folder(&file_b, &dir_a), "sibling folder sharing prefix must not match");
+        assert!(!inside_folder(&file_b, &root), "temp folder must be outside repo");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sign_release_refusals_and_e2e() {
+        let root = repo_root();
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert_eq!(cmd_sign_release(&[]), 2);
+        assert_eq!(cmd_sign_release(&s(&["--bogus"])), 2);
+        assert!(find_ssh_keygen(Some("__no_such_ssh_keygen_binary__.exe")).is_none());
+
+        let base = std::env::temp_dir().join(format!("xtask-sign-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dist = base.join("dist");
+        let keys = base.join("keys");
+        fs::create_dir_all(&dist).unwrap();
+        fs::create_dir_all(&keys).unwrap();
+        let inst = dist.join("AgentStart-Setup-0.0.7.exe");
+        let inst_bytes = b"MZ fake installer for xtask sign-release test\n".repeat(32);
+        fs::write(&inst, &inst_bytes).unwrap();
+        let inst_s = inst.to_string_lossy().into_owned();
+
+        // Refuses a key inside the repo before touching anything else.
+        let repo_file = root.join("AGENTS.md").to_string_lossy().into_owned();
+        assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &repo_file])), 2);
+
+        // Refuses missing key and missing installer.
+        let missing_key = keys.join("nope").to_string_lossy().into_owned();
+        assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &missing_key])), 2);
+
+        let no_kg = std::env::var("AGENTSTART_TEST_NO_SSHKEYGEN").as_deref() == Ok("1");
+        let kg = if no_kg { None } else { find_ssh_keygen(None) };
+        if let Some(kg) = kg {
+            let key = keys.join("throwaway");
+            let st = Command::new(&kg)
+                .args(["-t", "ed25519", "-N", "", "-C", "xtask-test", "-f"])
+                .arg(&key)
+                .status()
+                .expect("run ssh-keygen");
+            assert!(st.success(), "ssh-keygen failed to create throwaway key");
+
+            let key_s = key.to_string_lossy().into_owned();
+            let pub32 = read_public_key(&PathBuf::from(format!("{key_s}.pub"))).expect("read pubkey");
+
+            // Bad installer name refused.
+            let bad = dist.join("NotAnInstaller.exe");
+            fs::write(&bad, b"x").unwrap();
+            let bad_s = bad.to_string_lossy().into_owned();
+            assert_eq!(cmd_sign_release(&s(&[&bad_s, "--key", &key_s])), 2);
+
+            // Signs with throwaway key -> exit 3 (not in shipped PUBLIC_KEYS), writes valid .sig.
+            assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &key_s])), 3);
+            let sig_path = PathBuf::from(format!("{inst_s}{}", update_sig::SIG_SUFFIX));
+            assert!(sig_path.is_file(), ".sig must be written");
+            let sig_bytes = fs::read(&sig_path).unwrap();
+            let (size, sha) = size_and_sha256(&inst).unwrap();
+            let rel = Release {
+                repo: REPO,
+                version: "0.0.7",
+                asset_name: "AgentStart-Setup-0.0.7.exe",
+                size,
+                sha256: &sha,
+            };
+            assert!(update_sig::verify_release(&sig_bytes, &rel, &[&pub32[..]]));
+
+            // Refuses to overwrite existing .sig without --force.
+            assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &key_s])), 2);
+            // --force replaces it cleanly (still exit 3 for untrusted key).
+            assert_eq!(cmd_sign_release(&s(&[&inst_s, "--key", &key_s, "--force"])), 3);
+
+            // Tampered bytes or renamed installer must fail verification.
+            let renamed = Release { asset_name: "AgentStart-Setup-9.9.9.exe", version: "9.9.9", ..rel };
+            assert!(!update_sig::verify_release(&sig_bytes, &renamed, &[&pub32[..]]));
+            let tampered = Release { size: size + 1, ..rel };
+            assert!(!update_sig::verify_release(&sig_bytes, &tampered, &[&pub32[..]]));
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

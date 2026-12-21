@@ -1,3 +1,3 @@
 # parser fixtures: keep bytes as committed (no CRLF conversion on checkout)
-tests/fixtures/engine_logs/*.log -text
-tests/fixtures/fit/* -text
+agent-start/fixtures/engine_logs/*.log -text
+agent-start/fixtures/fit/* -text
