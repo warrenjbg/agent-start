@@ -1391,14 +1391,15 @@ mod tests {
         m.shelves.insert("strata", (vec![row], true));
         m.check_fit(&PyValue::Dict(vec![]), "a", false, Arc::new(std::sync::Mutex::new(None)));
         let t0 = Instant::now();
+        let mut drawn = false;
         while m.fit.busy() && t0.elapsed().as_secs() < 5 {
-            m.tick(false);
+            m.dirty.set(false); // only what this tick finds
+            drawn = m.tick(false);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let why = fit_ctl::State::Failed("The model's files are missing".into());
         assert_eq!(m.fit.shown().map(|(_, s)| s), Some(&why));
-        m.dirty.set(false);
-        assert!(!m.tick(false), "nothing new: not drawn again");
+        assert!(drawn, "the tick that takes the answer asks for a redraw");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

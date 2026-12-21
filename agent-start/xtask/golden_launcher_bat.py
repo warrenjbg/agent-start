@@ -488,7 +488,8 @@ def decode_cases(lb):
             b"\xef\xbb\xbf\xe9", b"\xed\xa0\x80", b"a\r\nb\x00c"]
     out = []
     for raw in raws:
-        with mock.patch.object(lb, "open", lambda p, m="r", **kw: io.BytesIO(raw), create=True):
+        with mock.patch.object(lb, "open", lambda p, m="r", raw=raw, **kw: io.BytesIO(raw),
+                               create=True):
             out.append({"raw": list(raw), "out": lb.read_bat_text("x.bat")})
     return out
 

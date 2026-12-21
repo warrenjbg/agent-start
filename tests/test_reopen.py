@@ -363,10 +363,12 @@ def test_real_launch() -> None:
         # cwd gone -> falls back to the exe's folder
         r2 = LaunchRecord.from_dict({**r.to_dict(), "cwd": str(TMP / "gone-dir")})
         ok, why = reopen.launch(r2)
-        time.sleep(1.0)
-        procs = [p for p in ours() if _exe(p) == os.path.normcase(r.exe)]
-        check("missing cwd -> exe folder", ok and procs
-              and os.path.normcase(procs[0].cwd()) == os.path.normcase(os.path.dirname(r.exe)), why)
+        want = os.path.normcase(os.path.realpath(os.path.dirname(r.exe)))
+        deadline, cwds = time.time() + 10, []           # a busy PC can need more than a second to start it
+        while time.time() < deadline and want not in cwds:
+            time.sleep(0.1)
+            cwds = [_cwd(p) for p in ours() if _exe(p) == os.path.normcase(r.exe)]
+        check("missing cwd -> exe folder", ok and want in cwds, f"{why}, running in {cwds}, expected {want}")
         kill_ours()
     finally:
         kill_ours()
@@ -374,6 +376,14 @@ def test_real_launch() -> None:
             popen.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
+
+
+def _cwd(p: psutil.Process) -> str:
+    """The process's folder, links and short names (RUNNER~1) resolved; "" while it cannot be read."""
+    try:
+        return os.path.normcase(os.path.realpath(p.cwd()))
+    except (psutil.Error, OSError):
+        return ""
 
 
 def _exe(p: psutil.Process) -> str:

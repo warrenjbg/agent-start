@@ -677,10 +677,11 @@ fn cleanup() {
     let outside = tmp("cleanup-outside").join("keep.exe");
     fs::write(&outside, b"keep me").unwrap();
     if std::os::windows::fs::symlink_file(&outside, d.join("AgentStart-Setup-1.1.0.exe")).is_ok() {
-        assert_eq!(cleanup_old(&d, "9.0"), 1, "only the .part");
+        assert_eq!(cleanup_old(&d, "9.0"), 2, "1.7.0 (no longer in use) and the .part, not the link");
         assert!(fs::symlink_metadata(d.join("AgentStart-Setup-1.1.0.exe")).is_ok(), "link kept");
     } else {
         eprintln!("NOTE: cannot create symlinks here; the link case is skipped");
+        assert_eq!(cleanup_old(&d, "9.0"), 2, "1.7.0 (no longer in use) and the .part");
     }
     assert_eq!(fs::read(&outside).unwrap(), b"keep me");
     assert_eq!(cleanup_old(&d.join("nope"), "1.0"), 0);
