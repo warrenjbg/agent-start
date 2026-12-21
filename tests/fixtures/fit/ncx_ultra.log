@@ -1,0 +1,5 @@
+[strata] 2026-12-21 02:46:48 engine started: strata-nemochonk.exe --serve --model NemoChonk-Nano-95B-A7B-Ultra.strata --ctx 262144 --ram-gib 42.17
+[ncx] PLAN: context 0.78 + trunk 4.33 + state 2.74 + scratch 1.61 + experts 6.06 (pool 1948) = 15.52 GiB of budget 15.89 GiB
+[ncx] trunk uploaded: 4.33 GiB in 4.9s
+[ncx] experts: POOL 1599 exact-size hot slots + 128 scratch x 3.19 MiB (5.38 GiB VRAM), pinned RAM 42.17 GiB, seeded 1599 hot experts in 26.5s
+[ncx] READY: trunk 4.33 GiB + experts 5.38 GiB (pool) + state 2.53 GiB; GPU used 15.89 GiB of 15.89 GiB (plan 15.52 GiB, delta 384 MiB); load 31.4s
