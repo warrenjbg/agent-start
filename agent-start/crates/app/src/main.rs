@@ -885,7 +885,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
         let (cc, rd, ww, pending, ctl) = (c.clone(), redraw.clone(), ui.as_weak(), pending.clone(), ctl.clone());
         timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
             let on = ctl.borrow().ui != Ui::Idle;
-            let changed = cc.borrow_mut().poll() | cc.borrow_mut().fit_engine(on);
+            let changed = cc.borrow_mut().tick(on);
             if changed {
                 rd();
             }

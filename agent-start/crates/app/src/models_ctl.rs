@@ -1127,7 +1127,7 @@ impl ModelsCtl {
         let configured = agent_start_core::basalt_launch::configured_program(&crate::picker_ctl::cfg_for(cfg, "basalt"));
         let work = match row_cfg {
             Some(cfg) => fit_ctl::work(fit_ctl::Ask { engine, cfg, configured, vram }),
-            None => Box::new(|_: &AtomicBool| Err("This model is no longer listed".to_string())) as fit_ctl::Work,
+            None => Box::new(|_: &AtomicBool| Err("This model cannot start with these settings".to_string())) as fit_ctl::Work,
         };
         self.fit.start(key, work);
         self.dirty.set(true);
@@ -1138,9 +1138,11 @@ impl ModelsCtl {
         self.dirty.set(true);
     }
 
-    /// An engine is on, starting or stopping (`on`): Check fit waits, and a planner's answer goes.
-    pub fn fit_engine(&mut self, on: bool) -> bool {
-        self.fit.engine(on)
+    /// The page's timer: what the workers answered, and an engine that is on, starting or stopping (`on`): Check fit
+    /// waits, and a planner's answer goes. True: draw again. One call, so the page is borrowed once.
+    pub fn tick(&mut self, on: bool) -> bool {
+        let polled = self.poll();
+        self.fit.engine(on) || polled
     }
 
     /// The window closes: a running delete keeps the window (false); a download keeps running to its end.
@@ -1390,11 +1392,13 @@ mod tests {
         m.check_fit(&PyValue::Dict(vec![]), "a", false, Arc::new(std::sync::Mutex::new(None)));
         let t0 = Instant::now();
         while m.fit.busy() && t0.elapsed().as_secs() < 5 {
-            m.poll();
+            m.tick(false);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let why = fit_ctl::State::Failed("The model's files are missing".into());
         assert_eq!(m.fit.shown().map(|(_, s)| s), Some(&why));
+        m.dirty.set(false);
+        assert!(!m.tick(false), "nothing new: not drawn again");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

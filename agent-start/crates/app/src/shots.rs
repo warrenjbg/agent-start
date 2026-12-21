@@ -17,7 +17,7 @@ use agent_start_core::ram_breakdown::{AppRam, RamScan};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
-struct Offscreen(Rc<MinimalSoftwareWindow>);
+pub(crate) struct Offscreen(pub(crate) Rc<MinimalSoftwareWindow>);
 
 impl Platform for Offscreen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
