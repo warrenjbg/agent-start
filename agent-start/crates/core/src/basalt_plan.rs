@@ -83,8 +83,10 @@ pub fn plan_call(launch: &[String]) -> Result<PlanCall, String> {
         if name == bl::MODEL_FLAG || DROP_VALUE.contains(&name) {
             i += 1 + own;
         } else if name == bl::VISION_FLAG {
-            vision = Some(value().ok_or_else(odd)?.trim().to_ascii_lowercase());
-            i += 1 + own;
+            // alone (nothing or another flag after it): on, with Basalt's own choice, as `bl::vision_of` reads it
+            let mode = value().filter(|v| inline.is_some() || !v.starts_with("--"));
+            i += 1 + if mode.is_some() { own } else { 0 };
+            vision = Some(mode.unwrap_or_default().trim().to_ascii_lowercase());
         } else if PASS_VALUE.contains(&name) {
             let v = value().filter(|v| plain_value(v)).ok_or_else(odd)?;
             args.extend([name.to_string(), v]);
@@ -104,16 +106,19 @@ pub fn plan_call(launch: &[String]) -> Result<PlanCall, String> {
         ram_reserve_gib(launch).ok_or_else(|| format!("{} has a value that is not known here", bl::RAM_RESERVE_FLAG))?;
     match vision.as_deref() {
         None | Some("off") => {}
-        Some("dynamic") => args.push(bl::VISION_FLAG.into()),
+        Some("" | "dynamic") => args.push(bl::VISION_FLAG.into()),
         Some(_) => notes.push("The picture reader's own memory is not counted".into()),
     }
     args.push(PLAN_FLAG.into());
     Ok(PlanCall { args, notes, reserve_gib })
 }
 
+/// More bytes than any PC has: not a figure of a plan.
+const MAX_BYTES: f64 = 1e15;
+
 /// A byte count of the plan, in GiB.
 fn bytes(v: &Value, key: &str) -> Option<f64> {
-    v.get(key)?.as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n / GIB)
+    v.get(key)?.as_f64().filter(|n| (0.0..=MAX_BYTES).contains(n)).map(|n| n / GIB)
 }
 
 /// A sentence of Basalt's, on one line and not too long.
@@ -122,13 +127,26 @@ fn said(v: Option<&Value>) -> Option<String> {
     Some(s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// The planner's answer (its stdout after a run that ended by itself) to `call`. Anything that does not read exactly
+/// The one JSON object in the planner's stdout.
+fn one_json(stdout: &str) -> Option<Value> {
+    let mut lines = stdout.lines().map(str::trim).filter(|l| l.starts_with('{'));
+    let (Some(line), None) = (lines.next(), lines.next()) else { return None };
+    serde_json::from_str(line).ok()
+}
+
+fn odd() -> Answer {
+    Answer::unknown("Basalt's answer could not be read")
+}
+
+/// What a run that failed (exit code 2) says: its `error` and nothing else, whatever figures stand beside it.
+pub fn read_refusal(stdout: &str) -> Answer {
+    one_json(stdout).and_then(|p| said(p.get("error"))).map_or_else(odd, |e| Answer::unknown(format!("Basalt: {e}")))
+}
+
+/// The planner's answer (its stdout after a run that ended with 0) to `call`. Anything that does not read exactly
 /// as documented is "Can't tell".
 pub fn read_plan(stdout: &str, call: &PlanCall) -> Answer {
-    let odd = || Answer::unknown("Basalt's answer could not be read");
-    let mut lines = stdout.lines().map(str::trim).filter(|l| l.starts_with('{'));
-    let (Some(line), None) = (lines.next(), lines.next()) else { return odd() };
-    let Ok(plan) = serde_json::from_str::<Value>(line) else { return odd() };
+    let Some(plan) = one_json(stdout) else { return odd() };
     if let Some(e) = said(plan.get("error")) {
         return Answer::unknown(format!("Basalt: {e}"));
     }

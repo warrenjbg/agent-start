@@ -225,7 +225,8 @@ pub fn ask_basalt(call: &PlanCall, program: &str, configured: Option<&str>, pc: 
     }
     match (pc.start)(&plan) {
         End::Exit(code, out) => match fit_check::read_plan_output(code, &out) {
-            Some(text) => Ok(basalt_plan::read_plan(&text, call)),
+            Some(text) if code == Some(0) => Ok(basalt_plan::read_plan(&text, call)),
+            Some(text) => Ok(basalt_plan::read_refusal(&text)),
             None => Err("Basalt gave no plan".into()),
         },
         End::TimedOut => Err(format!("Basalt gave no plan within {:.0} seconds", plan.timeout_s)),
@@ -596,6 +597,10 @@ mod tests {
         let why = |end| ask(EXE, None, end).0.unwrap_err();
         assert_eq!(why(End::TimedOut), "Basalt gave no plan within 60 seconds");
         assert_eq!(why(End::Exit(Some(1), b"{}".to_vec())), "Basalt gave no plan");
+        // it failed (2): only its error counts, never the figures beside it
+        let docs = include_str!("../../../../tests/fixtures/fit/basalt_plan_docs.json");
+        let (a, _) = ask(EXE, None, End::Exit(Some(2), docs.as_bytes().to_vec()));
+        assert_eq!(a.unwrap().verdict, agent_start_core::fit_answer::Verdict::Unknown);
         assert_eq!(why(End::Exit(Some(0), vec![b'x'; fit_check::MAX_PLAN_BYTES + 1])), "Basalt gave no plan");
         assert_eq!(why(End::NotStarted), "Basalt could not be started");
         assert_eq!(why(End::Cancelled), "", "the user stopped it: nothing to say");

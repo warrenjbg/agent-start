@@ -62,6 +62,29 @@ fn the_documented_answer_is_read_in_gib() {
 }
 
 #[test]
+fn vision_alone_leaves_the_next_flag() {
+    let c = plan_call(&v(r"serve D:\m\a.basalt --vision --mmap-experts --kv int8")).unwrap();
+    assert_eq!(c.args, v(r"--model D:\m\a.basalt --serve --mmap-experts --kv int8 --vision --gpu-plan"));
+    let c = plan_call(&v(r"serve D:\m\a.basalt --vision")).unwrap();
+    assert_eq!(c.args, v(r"--model D:\m\a.basalt --serve --vision --gpu-plan"));
+}
+
+#[test]
+fn a_failed_run_is_never_a_fit() {
+    let fits = changed(|p| p["memory"]["verdict"] = "fits".into());
+    assert_eq!(read_plan(&fits, &call(2.0)).verdict, Verdict::Vram);
+    assert_eq!(read_refusal(&fits).verdict, Verdict::Unknown);
+    assert_eq!(read_refusal(r#"{"error": "no such card"}"#).notes, ["Basalt: no such card"]);
+}
+
+#[test]
+fn a_figure_no_pc_has_is_not_read() {
+    let huge = changed(|p| p["memory"]["host"]["total"] = 1e300.into());
+    let a = read_plan(&huge, &call(2.0));
+    assert!(a.verdict == Verdict::Unknown || a.ram.need.is_none(), "{a:?}");
+}
+
+#[test]
 fn each_verdict() {
     let fits = changed(|p| p["memory"]["verdict"] = "fits".into());
     assert_eq!(read_plan(&fits, &call(2.0)).verdict, Verdict::Vram);
