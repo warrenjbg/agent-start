@@ -3,19 +3,21 @@
 //! plan for (Mistral 5 Nano). Pure: the app crate hands in the logs' text.
 //!
 //! A start that ran short of RAM says how much of the model it left on the SSD, so the RAM for a full load is what
-//! was free plus that. Only a finished load of the same model with the same memory settings counts; the RAM reserve
-//! is the one setting that can be adjusted for (it is added as it is). A line that is not recognised is no answer.
+//! was free plus that. Basalt keeps less for itself when more is free (its floor was 8.0 GiB with 42.8 GiB free and
+//! 5.9 with 47.2), so the start that had about as much free as now answers. Only a finished load of the same model
+//! with the same memory settings counts; the RAM reserve is the one setting that can be adjusted for (it is added as
+//! it is). A line that is not recognised is no answer.
 
 use std::collections::BTreeMap;
 
 use crate::basalt_launch::{self as bl, flag_name};
 use crate::basalt_plan::{PASS_SWITCH, PASS_VALUE, ram_reserve_gib};
 use crate::fit_answer::{
-    Amount, Answer, Day, Loaded, Source, Speed, Verdict, middle, speed_like, usual_speed,
+    Amount, Answer, Day, Loaded, Source, Speed, Verdict, speed_like, usual_speed,
 };
 
 /// This many of the latest usable starts are looked at: older ones may be of another Basalt.
-pub const LATEST: usize = 5;
+pub const LATEST: usize = 10;
 
 /// One finished load.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,8 +173,10 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
     let pack = bl::pack_of(launch)?;
     let name = bare(crate::ntpath::basename(&pack).rsplit_once('.')?.0);
     let reserve = ram_reserve_gib(launch)?;
-    let (mut needs, mut speeds) = (Vec::new(), Vec::new());
-    let (mut on, mut shifted) = (None, false);
+    let mut speeds = Vec::new();
+    // the start with the free RAM nearest to now's: how far off, its need, its day, whether its reserve was another
+    let mut nearest: Option<(f64, f64, Day, bool)> = None;
+    let mut runs = 0;
     for (day, text) in logs {
         let Some(run) = read_run(text).filter(|r| bare(&r.model) == name && same_settings(r, launch)) else { continue };
         let then = match run.items.get("ram-reserve") {
@@ -184,16 +188,19 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
         } / 1024.0;
         // a start that left nothing on the SSD needed no more than was free, nor than it held and kept free
         let need = if run.ssd > 0.0 { run.free + run.ssd } else { run.free.min(run.ram + run.floor) };
-        needs.push(need + reserve - then);
         speeds.extend(run.tps.filter(|_| run.ssd > 0.0).map(|tps| Speed { tps, missing: run.ssd, on: Some(*day) }));
-        on = on.or(Some(*day));
-        shifted |= (reserve - then).abs() > 1e-9;
-        if needs.len() == LATEST {
+        let off = (run.free - avail_gib).abs();
+        // as near as another one: the later start stays
+        if nearest.is_none_or(|(o, ..)| off < o) {
+            nearest = Some((off, need + reserve - then, *day, (reserve - then).abs() > 1e-9));
+        }
+        runs += 1;
+        if runs == LATEST {
             break;
         }
     }
-    let runs = needs.len();
-    let need = middle(needs)?;
+    let (_, need, day, shifted) = nearest?;
+    let on = Some(day);
     Some(Answer {
         verdict: if need <= avail_gib {
             Verdict::Ram
@@ -203,7 +210,7 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
         vram: Amount { need: None, free: vram_free_gib, about: true },
         ram: Amount { need: Some(need), free: Some(avail_gib), about: true },
         largest: None,
-        source: if shifted { Source::Adjusted { runs, on } } else { Source::Measured { runs, on } },
+        source: if shifted { Source::Adjusted { runs: 1, on } } else { Source::Measured { runs: 1, on } },
         notes: Vec::new(),
     })
 }
@@ -246,16 +253,34 @@ mod tests {
 
     #[test]
     fn the_need_is_what_was_free_and_what_went_to_the_ssd() {
-        let logs = [(day(20), LOG.to_string()), (day(19), log("44.5", "11.2")), (day(18), log("46.5", "9.2"))];
+        let logs = [(day(20), log("44.5", "11.2")), (day(19), LOG.to_string()), (day(18), log("46.5", "9.2"))];
         let a = measured(&logs, &v(LAUNCH), 47.5, Some(15.0)).unwrap();
         assert_eq!(a.verdict, Verdict::Ssd);
-        assert!((a.ram.need.unwrap() - 55.7).abs() < 0.01, "{a:?}");
-        assert_eq!(a.source, Source::Measured { runs: 3, on: Some(day(20)) });
+        assert!((a.ram.need.unwrap() - 55.8).abs() < 0.01, "{a:?}");
+        assert_eq!(a.source, Source::Measured { runs: 1, on: Some(day(19)) }, "the start it is from");
         assert_eq!((a.vram.need, a.vram.free), (None, Some(15.0)), "the VRAM is not in the log: not reported");
         assert_eq!(measured(&logs, &v(LAUNCH), 56.0, None).unwrap().verdict, Verdict::Ram);
-        // one odd start does not decide
+        // a start with far less free says nothing about now
         let odd = [(day(20), log("12.0", "1.0")), (day(19), LOG.to_string()), (day(18), LOG.to_string())];
         assert!((need(&odd, LAUNCH).unwrap() - 55.8).abs() < 0.01);
+    }
+
+    /// The owner's starts of 2026-12-21, the latest first: (free, left on the SSD).
+    const STARTS: [(f64, f64); 4] = [(44.6, 8.2), (47.2, 3.5), (45.3, 7.1), (42.8, 9.9)];
+
+    #[test]
+    fn the_start_with_about_as_much_free_answers() {
+        let logs = STARTS.map(|(free, ssd)| (day(21), log(&free.to_string(), &ssd.to_string())));
+        let short = |gib: f64| measured(&logs, &v(LAUNCH), gib, None).unwrap().ram.need.unwrap() - gib;
+        for (free, ssd) in STARTS {
+            assert!((short(free) - ssd).abs() < 0.01, "{free} GiB free: {}", short(free));
+        }
+        // the start of 14:18, not among them, left 8.5 GiB there
+        assert!((short(44.3) - 8.5).abs() < 0.11, "{}", short(44.3));
+        // as near to two: the later one
+        let two = [(day(21), log("46.0", "5.0")), (day(20), log("48.0", "4.0"))];
+        assert!((need(&two, LAUNCH).unwrap() - 52.0).abs() < 0.01, "47.5 is nearer to 48.0");
+        assert!((measured(&two, &v(LAUNCH), 47.0, None).unwrap().ram.need.unwrap() - 51.0).abs() < 0.01);
     }
 
     #[test]
