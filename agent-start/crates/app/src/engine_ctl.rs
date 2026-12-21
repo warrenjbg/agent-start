@@ -870,7 +870,11 @@ impl EngineCtl {
         }
     }
 
+    /// The list's ×. Without a list it was answered already (the window drops it a moment later): nothing to cancel.
     pub fn sweep_cancel(&mut self) {
+        if self.sweep.is_none() {
+            return;
+        }
         self.abandon_queued_switch(); // the start it waited for will not happen
         self.sweep = None;
         self.ui = Ui::Idle;
@@ -879,8 +883,11 @@ impl EngineCtl {
         }
     }
 
+    /// Start without closing anything (a second answer does nothing, as above).
     pub fn sweep_skip(&mut self) {
-        self.sweep = None;
+        if self.sweep.take().is_none() {
+            return;
+        }
         self.keep_records = false; // nothing closed now: the kept records stay as they are
         self.start_engine();
     }

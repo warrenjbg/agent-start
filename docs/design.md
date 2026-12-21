@@ -214,9 +214,10 @@ step, how far the load is and a bar. When apps may be closed first they are chos
 row's controls: "Close apps to make room" under the name and an × that cancels, a tick, name and RAM per app ("unsaved
 work is lost" in `warn` beside a ticked one with windows), then a total under a line: "RAM still needed · 3.4 GB", which
 counts down with each tick, "Enough RAM" in `ok`, or "Might not all fit" when the need was never measured; Restart
-anyway and "Close 2 & restart". It is the Overview's own list (a tick shows in both); Video memory and "Reopen
-afterwards" are only there. Then "Restarted", or "Didn't restart" in `danger` with the reason under it. The outcome goes
-when the page is left. The Overview says "restart" for it too; "switch" is for another model.
+anyway and "Close 2 & restart" (both wait 0.4 s, as Delete does, so a stray click closes nothing). It is the Overview's
+own list (a tick shows in both); Video memory and "Reopen afterwards" are only there. Then "Restarted", or "Didn't
+restart" in `danger` with the reason under it. The outcome goes when the page is left. The Overview says "restart" for
+it too; "switch" is for another model.
 
 *Delete* is asked over the dimmed window ("Delete …?"), naming the file and size, with Keep and Delete for good at equal
 widths (Escape or a click beside it keeps, no key says yes, and the red one waits 0.4 s so a double click is no answer).

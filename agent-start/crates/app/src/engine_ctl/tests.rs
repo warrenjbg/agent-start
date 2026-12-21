@@ -711,6 +711,27 @@ fn unticked_apps_are_not_closed_and_skip_starts_without_closing() {
     assert!(pc.closed.lock().unwrap().is_empty(), "skipped: nothing closed");
 }
 
+/// The list goes from the window a moment after it is answered: a second answer in between does nothing.
+#[test]
+fn a_second_answer_to_the_close_list_does_nothing() {
+    for late in [EngineCtl::sweep_cancel, EngineCtl::sweep_skip] {
+        let (mut c, pc, _h) = ctl(None);
+        *pc.apps.lock().unwrap() = vec![app(100, "Editor", r"C:\Apps\editor.exe")];
+        *pc.close_records.lock().unwrap() = vec![record("Editor", r"C:\Apps\editor.exe", None)];
+        c.toggle();
+        pump(&mut c, "the list", |c| c.sweep.is_some());
+        c.sweep_go(); // the close's answer is not drained yet
+        late(&mut c);
+        assert_eq!(c.ui, Ui::Preparing, "the apps are still being closed");
+        assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 0, "not started before they are");
+        pump(&mut c, "the start", |c| matches!(c.ui, Ui::Starting(_)));
+        late(&mut c);
+        assert!(matches!(c.ui, Ui::Starting(_)), "{:?}", c.ui);
+        assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "one start");
+        assert_eq!(c.records.len(), 1, "the closed app is kept for the reopen");
+    }
+}
+
 #[test]
 fn a_failed_start_goes_back_to_off_with_its_reason_and_its_log() {
     let (mut c, pc, h) = ctl(None);

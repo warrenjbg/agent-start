@@ -709,6 +709,12 @@ fn choose_apps(win: &Win, ui: &AppWindow, dir: &std::path::Path, t: &str) {
     click(win, 100.0, first);
     click(win, 100.0, first + 68.0);
     let answers = LIST_Y + 47.0 + 6.0 + 102.0 + 40.0 + 6.0 + 16.0;
+    // the answers wait 0.4 s: a click meant for what was there before is none
+    click(win, 90.0, answers);
+    click(win, 240.0, answers);
+    assert_eq!(*log.borrow(), ["app 0", "app 2"], "too soon");
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    settle();
     click(win, 90.0, answers);
     click(win, 240.0, answers);
     click(win, 307.0, LIST_Y + 28.0);

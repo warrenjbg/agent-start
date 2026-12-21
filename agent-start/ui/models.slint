@@ -504,6 +504,12 @@ component Question inherits VerticalLayout {
 // total under their sizes, and the two answers.
 component AppsToClose inherits VerticalLayout {
     padding-top: 6px;
+    property <bool> ready;      // not at once: a click meant for what was here before closes no app
+    Timer {
+        interval: 400ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
     for app[i] in ModelsData.apps: TouchArea {
         height: 34px;
         mouse-cursor: pointer;
@@ -589,7 +595,7 @@ component AppsToClose inherits VerticalLayout {
             min-width: 1px;      // both as wide as each other
             preferred-width: 1px;
             label: "Restart anyway";
-            clicked => { ModelsData.apps-answer(1); }
+            clicked => { if root.ready { ModelsData.apps-answer(1); } }
         }
         Button {
             horizontal-stretch: 1;
@@ -598,7 +604,7 @@ component AppsToClose inherits VerticalLayout {
             kind: 0;
             label: ModelsData.apps-go;
             enabled: ModelsData.apps-go-on;
-            clicked => { ModelsData.apps-answer(0); }
+            clicked => { if root.ready { ModelsData.apps-answer(0); } }
         }
     }
 }
