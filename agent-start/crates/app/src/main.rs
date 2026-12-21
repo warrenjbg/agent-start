@@ -903,7 +903,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
                 ui.invoke_sweep_toggle(i);
             }
         });
-        let ww = ui.as_weak();
+        let (ww, rd) = (ui.as_weak(), redraw.clone());
         w.on_apps_answer(move |i| {
             let Some(ui) = ww.upgrade() else { return };
             match i {
@@ -911,6 +911,7 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
                 1 => ui.invoke_sweep_skip(),
                 _ => ui.invoke_sweep_cancel(),
             }
+            rd();
         });
     }
     {
@@ -2499,22 +2500,43 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
+    let drop_sweep = |ui: &AppWindow, ctl: &RefCell<EngineCtl>| {
+        if ctl.borrow().sweep.is_none() {
+            ui.set_sweep_open(false);
+            if ui.global::<ModelsData>().get_apps().row_count() > 0 {
+                ui.global::<ModelsData>().set_apps(ModelRc::default());
+            }
+        }
+    };
     ui.on_sweep_go({
         let (ctl, weak) = (ctl.clone(), ui.as_weak());
         move || {
             if let Some(ui) = weak.upgrade() {
                 ctl.borrow_mut().reopen_after = ui.get_reopen_after();
+                ctl.borrow_mut().sweep_go();
+                drop_sweep(&ui, &ctl);
+            } else {
+                ctl.borrow_mut().sweep_go();
             }
-            ctl.borrow_mut().sweep_go();
         }
     });
     ui.on_sweep_skip({
-        let ctl = ctl.clone();
-        move || ctl.borrow_mut().sweep_skip()
+        let (ctl, weak) = (ctl.clone(), ui.as_weak());
+        move || {
+            ctl.borrow_mut().sweep_skip();
+            if let Some(ui) = weak.upgrade() {
+                drop_sweep(&ui, &ctl);
+            }
+        }
     });
     ui.on_sweep_cancel({
-        let ctl = ctl.clone();
-        move || ctl.borrow_mut().sweep_cancel()
+        let (ctl, weak) = (ctl.clone(), ui.as_weak());
+        move || {
+            ctl.borrow_mut().sweep_cancel();
+            if let Some(ui) = weak.upgrade() {
+                drop_sweep(&ui, &ctl);
+            }
+        }
     });
     ui.on_toggle_engine({
         let toggle = toggle.clone();
@@ -2840,7 +2862,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if std::mem::take(&mut c.quit_req) {
                 let _ = slint::quit_event_loop(); // Exit: the engine is off, or the user chose to leave it running
             }
+            let mut show_overview = false;
             if std::mem::take(&mut c.show_window_req) {
+                show_overview = c.exit_ask && ui.get_view() != 0;
                 ui.window().set_minimized(false); // a second start finds the window minimised: it comes back
                 let _ = ui.show(); // the controller asked for the window (an old toast's button, a question)
                 agent_start_system::singleton::bring_forward("Agent Start");
@@ -3237,6 +3261,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let (bars, value) = first_token_bars(&c.metrics.first_token_series());
             ui.set_first_token(ModelRc::new(VecModel::from(bars)));
             ui.set_first_token_value(value.into());
+            drop(c);
+            if show_overview {
+                ui.invoke_navigate(0); // exit question lives on Overview
+            }
         }
     };
     tick();

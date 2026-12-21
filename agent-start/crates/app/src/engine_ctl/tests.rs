@@ -730,6 +730,24 @@ fn a_second_answer_to_the_close_list_does_nothing() {
         assert_eq!(pc.sup().starts.load(Ordering::SeqCst), 1, "one start");
         assert_eq!(c.records.len(), 1, "the closed app is kept for the reopen");
     }
+    // while a model switch is queued or closed apps from the previous model are kept for reopening
+    for late in [EngineCtl::sweep_cancel, EngineCtl::sweep_skip] {
+        let (mut c, pc, _h) = ctl(None);
+        let editor = record("Editor", r"C:\Apps\editor.exe", None);
+        let chat = record("Chat", r"C:\Apps\chat.exe", None);
+        serve_after_sweep(&mut c, &pc, vec![app(100, "Editor", r"C:\Apps\editor.exe")], vec![editor]);
+        *pc.apps.lock().unwrap() = vec![app(101, "Chat", r"C:\Apps\chat.exe")];
+        *pc.close_records.lock().unwrap() = vec![chat];
+        c.apply_config(model_write(MODEL_B), "b".into()).unwrap();
+        pc.sup().fire_stopped(released(0.0));
+        pump(&mut c, "the switch's list", |c| c.sweep.is_some());
+        c.sweep_go(); // close worker running; keep_records is true
+        c.apply_config(model_write(MODEL_A), "a".into()).unwrap(); // queued while closing
+        late(&mut c);
+        assert!(c.queued_switch.is_some(), "late answer does not drop a queued switch");
+        assert!(pc.launched.lock().unwrap().is_empty(), "kept apps were not reopened early");
+        assert_eq!(c.records.len(), 1, "the previous model's closed app is still kept");
+    }
 }
 
 #[test]
