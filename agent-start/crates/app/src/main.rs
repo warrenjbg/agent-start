@@ -984,11 +984,15 @@ fn open_models(ui: &AppWindow, slot: &ModelsSlot, ctl: &Rc<RefCell<EngineCtl>>, 
             let shown = ww.upgrade().is_some_and(|ui| ui.window().is_visible()) && !cc.borrow().closed();
             if shown {
                 let ctl = ctl.borrow();
-                let serves = (ctl.ui == Ui::Serving).then_some(ctl.ready_at);
+                let pids = ctl.tree_pids.lock().map(|p| p.clone()).unwrap_or_default();
+                let engine = agent_start_core::engines::backend_of(ctl.cfg());
+                // Basalt ties its start log to its processes' start time: wait for the status worker's first pids
+                let serves = (ctl.ui == Ui::Serving && (engine != "basalt" || !pids.is_empty()))
+                    .then_some(ctl.ready_at);
                 changed |= run.borrow_mut().follow(serves, || run_fit::Ask {
-                    engine: agent_start_core::engines::backend_of(ctl.cfg()).to_string(),
+                    engine: engine.to_string(),
                     cfg: ctl.cfg().clone(),
-                    pids: ctl.tree_pids.lock().map(|p| p.clone()).unwrap_or_default(),
+                    pids,
                 });
             }
             if changed {

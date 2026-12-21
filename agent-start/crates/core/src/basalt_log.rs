@@ -174,8 +174,8 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
     let name = bare(crate::ntpath::basename(&pack).rsplit_once('.')?.0);
     let reserve = ram_reserve_gib(launch)?;
     let mut speeds = Vec::new();
-    // the start with the free RAM nearest to now's: how far off, its need, its day, whether its reserve was another
-    let mut nearest: Option<(f64, f64, Day, bool)> = None;
+    // the start with the free RAM nearest to now's: (how far off, its free, its need, its day, reserve differed)
+    let mut nearest: Option<(f64, f64, f64, Day, bool)> = None;
     let mut runs = 0;
     for (day, text) in logs {
         let Some(run) = read_run(text).filter(|r| bare(&r.model) == name && same_settings(r, launch)) else { continue };
@@ -190,17 +190,18 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
         let need = if run.ssd > 0.0 { run.free + run.ssd } else { run.free.min(run.ram + run.floor) };
         speeds.extend(run.tps.filter(|_| run.ssd > 0.0).map(|tps| Speed { tps, missing: run.ssd, on: Some(*day) }));
         let off = (run.free - avail_gib).abs();
-        // as near as another one: the later start stays
-        if nearest.is_none_or(|(o, ..)| off < o) {
-            nearest = Some((off, need + reserve - then, *day, (reserve - then).abs() > 1e-9));
+        // as near as another one (within float rounding): the later start stays
+        if nearest.is_none_or(|(o, ..)| off + 1e-9 < o) {
+            nearest = Some((off, run.free, (need + reserve - then).max(0.0), *day, (reserve - then).abs() > 1e-9));
         }
         runs += 1;
         if runs == LATEST {
             break;
         }
     }
-    let (_, need, day, shifted) = nearest?;
+    let (off, from, need, day, shifted) = nearest?;
     let on = Some(day);
+    let notes = if off > 5.0 { vec![format!("Based on a start with {from:.1} GB free")] } else { Vec::new() };
     Some(Answer {
         verdict: if need <= avail_gib {
             Verdict::Ram
@@ -211,7 +212,7 @@ pub fn measured(logs: &[(Day, String)], launch: &[String], avail_gib: f64, vram_
         ram: Amount { need: Some(need), free: Some(avail_gib), about: true },
         largest: None,
         source: if shifted { Source::Adjusted { runs: 1, on } } else { Source::Measured { runs: 1, on } },
-        notes: Vec::new(),
+        notes,
     })
 }
 
@@ -277,10 +278,16 @@ mod tests {
         }
         // the start of 14:18, not among them, left 8.5 GiB there
         assert!((short(44.3) - 8.5).abs() < 0.11, "{}", short(44.3));
-        // as near to two: the later one
+        // as near to two: the later one (also when decimal subtraction differs by 1e-15)
         let two = [(day(21), log("46.0", "5.0")), (day(20), log("48.0", "4.0"))];
         assert!((need(&two, LAUNCH).unwrap() - 52.0).abs() < 0.01, "47.5 is nearer to 48.0");
         assert!((measured(&two, &v(LAUNCH), 47.0, None).unwrap().ram.need.unwrap() - 51.0).abs() < 0.01);
+        let dec = [(day(21), log("45.2", "7.0")), (day(20), log("44.6", "8.0"))];
+        assert!((measured(&dec, &v(LAUNCH), 44.9, None).unwrap().ram.need.unwrap() - 52.2).abs() < 0.01);
+        // far from the nearest past start: noted in Details
+        let far = measured(&logs, &v(LAUNCH), 60.0, None).unwrap();
+        assert_eq!(far.notes, ["Based on a start with 47.2 GB free"]);
+        assert!(measured(&logs, &v(LAUNCH), 45.0, None).unwrap().notes.is_empty());
     }
 
     #[test]
@@ -334,6 +341,10 @@ mod tests {
         // no flag: Basalt's own 2 GiB
         let a = need(&logs, &LAUNCH.replace("--ram-reserve-mib 6144", "")).unwrap();
         assert!((a - 51.8).abs() < 0.01, "{a}");
+        // a huge past reserve lowered: never negative
+        let huge = [(day(20), LOG.replace("ram-reserve=6144MiB", "ram-reserve=65536MiB"))];
+        let a = need(&huge, &LAUNCH.replace("--ram-reserve-mib 6144", "")).unwrap();
+        assert_eq!(a, 0.0, "{a}");
     }
 
     #[test]
