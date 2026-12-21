@@ -52,6 +52,15 @@ def bat_text(sdir: Path, n: str, port: int = 8080, python: Path | None = None) -
             f'"--config" "{sdir}\\strata-{n}.json" "--port" "{port}" "--open"\r\nif errorlevel 1 pause\r\n')
 
 
+def base_python() -> Path:
+    """A base Python folder of this user's own for the fake venvs. Not sys.base_prefix: on a PC where every account
+    may change that one (GitHub's runners), the search rightly refuses the install."""
+    home = TMP / "base-python"
+    (home / "Lib").mkdir(parents=True, exist_ok=True)
+    (home / "python.exe").touch()
+    return home
+
+
 def make_strata(parent: Path, name: str, models=("a",), with_python: bool = True, with_server: bool = True) -> Path:
     """Fake Strata install (same layout as tests/test_ui_smoke.py make_strata)."""
     sdir = parent / name
@@ -62,7 +71,7 @@ def make_strata(parent: Path, name: str, models=("a",), with_python: bool = True
     if with_python:
         (sdir / ".venv" / "Scripts" / "python.exe").write_text("", encoding="utf-8")
         # a found install's interpreter must look like a real venv (strata_finder.python_install_problem)
-        (sdir / ".venv" / "pyvenv.cfg").write_text(f"home = {sys.base_prefix}\n", encoding="utf-8")
+        (sdir / ".venv" / "pyvenv.cfg").write_text(f"home = {base_python()}\n", encoding="utf-8")
     for n in models:
         (sdir / f"strata-{n}.json").write_text(json.dumps({"model_name": f"model-{n}"}), encoding="utf-8")
         (sdir / f"run-{n}.bat").write_text(bat_text(sdir, n), encoding="utf-8", newline="")

@@ -226,7 +226,8 @@ fn real_junctions_are_never_listed_or_deleted() {
 fn the_delete_handle_checks_again() {
     let t = Tmp::new("handle");
     let p = t.write("Models/h.gguf", &[b'h'; 40]);
-    let ps = p.to_string_lossy().into_owned();
+    // the resolved path, as the checks before a delete hand it over (the temp folder may be a short name, RUNNER~1)
+    let ps = WinModelFs.realpath(&p.to_string_lossy()).unwrap();
     let st = WinModelFs.lstat(&ps).unwrap();
     use agent_start_core::ntpath::normcase;
     let same = |q: &str| normcase(&strip_prefix(q)) == normcase(&ps);
