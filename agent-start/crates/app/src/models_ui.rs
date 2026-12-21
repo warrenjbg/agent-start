@@ -82,8 +82,10 @@ fn models_use(c: &Rc<RefCell<models_ctl::ModelsCtl>>, ctl: &Rc<RefCell<EngineCtl
         }
         let old = ctl.borrow().ready_at;
         let res = ctl.borrow_mut().apply_config(write, label.clone());
-        if restarts && res.is_ok() {
-            restart.borrow_mut().begin(&label, old);
+        if res.is_ok() {
+            // the model in use starts again with its change; another model of the same engine takes the row over,
+            // and a line an earlier restart left is not this pick's to show
+            restart.borrow_mut().used(restarts, &label, old);
         }
         res
     } else {

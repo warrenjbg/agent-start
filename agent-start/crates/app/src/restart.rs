@@ -144,6 +144,17 @@ impl Restart {
         self.run = None;
     }
 
+    /// A Use went through on the engine in use. `restarts`: the picked model is the one in use, which starts
+    /// again with its changed settings and is followed from here; else another model of the same engine took the
+    /// row over, and any line an earlier restart left behind is not this pick's to show: dropped.
+    pub fn used(&mut self, restarts: bool, label: &str, old: Option<Instant>) {
+        if restarts {
+            self.begin(label, old);
+        } else {
+            self.forget();
+        }
+    }
+
     fn is_mine(&self, act: Option<&StopAct>) -> bool {
         matches!((act, &self.run), (Some(StopAct::Switch(_, l)), Some(r)) if !r.over && *l == r.label)
     }
@@ -455,6 +466,22 @@ mod tests {
         let mut r = begun(Some(Instant::now()));
         r.forget();
         assert!(r.line().is_none());
+    }
+
+    #[test]
+    fn a_use_on_another_model_drops_the_line_an_earlier_restart_left() {
+        let old = Instant::now();
+        // an earlier restart of this model ended well; its line is still up on the row
+        let mut r = begun(Some(old));
+        r.see(&Seen { ready_at: Some(old + Duration::from_secs(9)), ..seen(Ui::Serving) });
+        assert_eq!(text(&r), "Restarted");
+        // a Use of another model on the same engine goes through: that line is not this pick's to show
+        r.used(false, "Gemma", None);
+        assert!(r.line().is_none(), "a stale finished line does not stay on the newly selected row");
+        // and a Use of the model in use still begins its own follow
+        let mut fresh = Restart { ask: true, state_path: PathBuf::new(), run: None };
+        fresh.used(true, "Qwen4", Some(old));
+        assert!(fresh.active() && text(&fresh) == "Turning the engine off");
     }
 
     #[test]
